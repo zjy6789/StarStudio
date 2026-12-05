@@ -4,7 +4,7 @@
 
 ## 安装候选
 
-本地安装包：`dist/StarStudio-0.24.8-beta.1-Windows-x64-Setup.exe`，约 121 MiB。双击安装，按 Windows / Adobe 正常提示完成，再从 Photoshop 增效工具打开 Star Studio。它仍是 Beta 候选，不表示已完成正式安装验收或已经发布到 GitHub Releases。
+本地安装包：`dist/StarStudio-0.24.8-beta.1-Windows-x64-Setup.exe`，约 121 MiB。双击安装，按 Windows / Adobe 正常提示完成，再从 Photoshop 增效工具打开 Star Studio。本版已于 2026-12-05 [发布到 GitHub Releases](https://github.com/zjy6789/StarStudio/releases/tag/v0.24.8-beta.1)，标记为预发布；正式安装与未验证场景的边界仍按下文说明。
 
 复用此前已抽取核对的同一安装包，本次重新确认其中 23 个公开插件文件与当前源码逐字节相同，并核对安装包大小和 SHA-256。包内文档是原打包时的快照，后续验收进展以当前仓库为准。配套第三方源码归档和 `SHA256SUMS.txt` 同在 `dist/`；StarNet 仍由用户按 README 从官方获取。
 
@@ -23,3 +23,7 @@
 DNG 裁剪副本重新打开、FITS16 舍入确认的完整鼠标流程、float64 灰度 FITS 原生流程，以及其他 PS 版本、全新机器安装和部分扩展工具的实拍画质仍未完整验证。保留这些边界，不宣称所有场景通过；后续以实际使用反馈优先修复核心功能。
 
 上轮曾临时把 Photoshop RGB 策略从“关”改为“保留嵌入的配置文件”，工作空间为 image P3。恢复记录尚未完成；2026-12-05 Photoshop 未运行，本次没有为此启动或操作 Photoshop。当前实际设置需要下次使用时复核。
+
+## 发布核对
+
+标签 `v0.24.8-beta.1` 指向源码检查点 `20af84dc61d0da9f92fa9de55743626d07f59e87`。匿名接口已确认公开可见，三个附件均上传完成，GitHub 返回的 SHA-256 与本地一致。校验文件仅列本版安装包与配套源码归档。未合并或改写 main 分支。
