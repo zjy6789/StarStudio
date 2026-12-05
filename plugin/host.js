@@ -81,7 +81,8 @@ async function upload(doc, layer, api, report) {
 
 async function write(doc, key, meta, name, api, report, context, existingLayer) {
   const layer = existingLayer || await doc.createLayer({name});
-  const rowsPerBlock = Math.min(512, Math.max(1, Math.floor(8*1024*1024/(meta.width*meta.components*4))));
+  // Fewer native writes, bounded below the bridge's 64 MiB float-block limit.
+  const rowsPerBlock = Math.min(512, Math.max(1, Math.floor(32*1024*1024/(meta.width*meta.components*4))));
   for (let y=0; y<meta.height; y+=rowsPerBlock) {
     if (context.isCancelled) throw new Error('用户取消了操作。');
     const rows = Math.min(rowsPerBlock, meta.height-y);
@@ -92,6 +93,11 @@ async function write(doc, key, meta, name, api, report, context, existingLayer) 
       raw = meta.size===8 ? new Uint8Array(floats.length) : new Uint16Array(floats.length);
       const multiplier = meta.size===8?255:65535;
       for (let i=0; i<raw.length; i++) raw[i] = Math.round(floats[i]*multiplier);
+    }
+    if(meta.opaque && meta.components%2===0) {
+      raw=raw.slice();
+      const alpha=meta.size===8?255:meta.size===16?65535:1;
+      for(let i=meta.components-1;i<raw.length;i+=meta.components)raw[i]=alpha;
     }
     const imageData = await imaging.createImageDataFromBuffer(raw, {
       width:meta.width, height:rows, components:meta.components, colorSpace:meta.colorSpace,
@@ -254,6 +260,25 @@ async function uploadSelection(doc, api, report) {
   } catch(error) {await api('/images/'+id,undefined,false,'DELETE');throw error;}
 }
 
+async function applySelection(doc, key, meta, invert, api, report, modalContext=null) {
+  if(doc.width!==meta.width || doc.height!==meta.height) throw new Error('画布尺寸已变化，请重新生成蒙版。');
+  const put=async context=>{
+    const block=Math.max(1,Math.floor(8*1024*1024/(meta.width*4)));
+    for(let y=0;y<meta.height;y+=block) {
+      if(context.isCancelled) throw new Error('用户取消了操作。');
+      const rows=Math.min(block,meta.height-y);
+      const data=new Float32Array(await api('/images/'+key+'?y='+y+'&rows='+rows,undefined,true));
+      if(data.length!==meta.width*rows) throw new Error('蒙版数据尺寸不符。');
+      if(invert) for(let i=0;i<data.length;i++) data[i]=1-data[i];
+      const imageData=await imaging.createImageDataFromBuffer(data,{width:meta.width,height:rows,components:1,colorSpace:'Grayscale',fullRange:true});
+      try {await imaging.putSelection({documentID:doc.id,imageData,replace:y===0,targetBounds:{left:0,top:y}});}
+      finally {imageData.dispose();}
+      report((y+rows)/meta.height);
+    }
+  };
+  return modalContext?put(modalContext):transaction(doc,'应用保护选区',put);
+}
+
 async function uploadBackground(doc,layer,api,report) {
   if(doc.bitsPerChannel===constants.BitsPerChannelType.THIRTYTWO) return upload(doc,layer,api,report);
   // PS 27.1 can fail when getPixels directly requests 32-bit from an integer
@@ -286,7 +311,7 @@ async function floatDocument(meta,title,api,report,context) {
   } catch(error) {await doc.closeWithoutSaving();throw error;}
 }
 
-async function canvasBackgroundPreview(state,key,meta,title,api,report,label='背景校正') {
+async function canvasBackgroundPreview(state,key,meta,title,api,report,label='背景校正',editableBase=false) {
   return core.executeAsModal(async context=>{
     let doc=app.documents.find(d=>d.id===state?.docID);
     let created=false;
@@ -297,9 +322,16 @@ async function canvasBackgroundPreview(state,key,meta,title,api,report,label='�
     const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'更新'+label+'预览'});
     try {
       let layer=doc.layers.find(l=>l.id===state.layerID);
-      if(key && key!==state.image) layer=await write(doc,key,{...meta,size:32},title,api,report,context,layer);
+      if(key && key!==state.image) layer=await write(doc,key,{...meta,size:32,opaque:editableBase},title,api,report,context,layer);
+      if(layer && editableBase) {
+        const original=doc.layers.find(l=>l.id===state.originalID);
+        original.opacity=100;original.fillOpacity=100;original.blendMode=constants.BlendMode.NORMAL;
+        layer.opacity=100;layer.fillOpacity=100;layer.blendMode=constants.BlendMode.NORMAL;
+        layer.move(original,constants.ElementPlacement.PLACEBEFORE);
+        layer.isClippingMask=true;
+      }
       if(layer) {layer.name=title;layer.visible=!!key;}
-      doc.layers.find(l=>l.id===state.originalID).visible=!key;
+      doc.layers.find(l=>l.id===state.originalID).visible=editableBase || !key;
       await context.hostControl.resumeHistory(history);
       app.activeDocument=doc;
       return {...state,layerID:layer?.id,image:key};
@@ -311,17 +343,75 @@ async function canvasBackgroundPreview(state,key,meta,title,api,report,label='�
   },{commandName:label+'预览'});
 }
 
-async function applyBackgroundResult(meta,key,api,report,{label='背景校正',suffix='_gradient_corrected'}={}) {
+async function applyBackgroundResult(meta,key,api,report,{label='背景校正',suffix='_gradient_corrected',editableBase=false}={}) {
   return core.executeAsModal(async context=>{
     const {doc,original}=await floatDocument(meta,meta.name+' · '+label,api,report,context);
     const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'应用'+label});
     try {
-      const layer=await write(doc,key,{...meta,size:32},meta.name+suffix,api,report,context);
-      await archiveLayer(doc,original);
+      const layer=await write(doc,key,{...meta,size:32,opaque:editableBase},meta.name+suffix,api,report,context);
+      if(editableBase) {
+        original.opacity=100;original.fillOpacity=100;original.blendMode=constants.BlendMode.NORMAL;
+        layer.opacity=100;layer.fillOpacity=100;layer.blendMode=constants.BlendMode.NORMAL;
+        layer.move(original,constants.ElementPlacement.PLACEBEFORE);
+        layer.isClippingMask=true;original.visible=true;
+      } else await archiveLayer(doc,original);
       await context.hostControl.resumeHistory(history);
       app.activeDocument=doc;return doc;
     } catch(error) {await context.hostControl.resumeHistory(history,false);await doc.closeWithoutSaving();throw error;}
   },{commandName:'创建32位'+label+'副本'});
+}
+
+async function openStackLayers(skyFile,referenceFile,summary) {
+  const fs=require('uxp').storage.localFileSystem,action=require('photoshop').action;
+  let folder,result,error,cleanupWarning='';const copies=[];
+  try {
+    folder=await (await fs.getTemporaryFolder()).createFolder('starstudio-stack-'+Date.now());
+    for(const file of [skyFile,referenceFile])copies.push(await file.copyTo(folder));
+    result=await core.executeAsModal(async()=>{
+      const previous=app.activeDocument,before=new Set(Array.from(app.documents,d=>d.id)),opened=[];
+      let doc,complete=false;
+      try {
+        for(const file of copies) {
+          const response=await action.batchPlay([{_obj:'open',null:{_path:fs.createSessionToken(file),_kind:'local'},_options:{dialogOptions:'dontDisplay'}}],{});
+          if(response[0]?._obj==='error')throw new Error(response[0].message);
+          const input=app.activeDocument;
+          if(before.has(input.id))throw new Error('未能独立打开堆栈临时副本；用户文档未修改。');
+          opened.push(input);
+          if(input.width!==summary.shape[1] || input.height!==summary.shape[0] || input.bitsPerChannel!==constants.BitsPerChannelType.THIRTYTWO || input.mode!==constants.DocumentMode.RGB || input.colorProfileName!==summary.layers.profile)
+            throw new Error('堆栈分层输入尺寸、32位或线性颜色配置不符。');
+        }
+        doc=await opened[0].duplicate('Star Studio · 天空与参考地景',true);
+        app.activeDocument=doc;
+        if(doc.layers[0].isBackgroundLayer) {
+          const promoted=await action.batchPlay([{_obj:'set',_target:[{_ref:'layer',_property:'background'},{_ref:'document',_id:doc.id}],to:{_obj:'layer'},_options:{dialogOptions:'dontDisplay'}}],{});
+          if(promoted[0]?._obj==='error')throw new Error(promoted[0].message);
+        }
+        const sky=doc.layers[0];sky.name='天空 · '+summary.frames+'帧对齐堆栈';sky.visible=true;
+        const reference=await opened[1].layers[0].duplicate(doc);
+        reference.name='参考地景 · 中间单帧（未对齐，未堆栈降噪）';reference.visible=false;
+        reference.opacity=100;reference.blendMode=constants.BlendMode.NORMAL;
+        reference.move(sky,constants.ElementPlacement.PLACEBEFORE);
+        app.activeDocument=doc;
+        const selected=await action.batchPlay([{_obj:'select',_target:[{_ref:'layer',_id:sky.id}],makeVisible:false}],{});
+        if(selected[0]?._obj==='error')throw new Error(selected[0].message);
+        complete=true;return doc;
+      } finally {
+        if(!complete && doc)await doc.closeWithoutSaving();
+        for(const input of opened)await input.closeWithoutSaving();
+        if(complete)app.activeDocument=doc;
+        else if(previous && app.documents.some(d=>d.id===previous.id))app.activeDocument=previous;
+      }
+    },{commandName:'打开天空与参考地景分层'});
+  } catch(e) {error=e;}
+  finally {
+    if(folder)try {
+      for(const copy of copies)await copy.delete();
+      if((await folder.getEntries()).length)throw new Error('临时目录含其他条目，已保留。');
+      await folder.delete();
+    }catch(e){cleanupWarning='临时副本清理未完成：'+(e.message || String(e));}
+  }
+  if(error)throw new Error((error.message || String(error))+(cleanupWarning?'；'+cleanupWarning:''));
+  return {doc:result,cleanupWarning};
 }
 
 function findLayer(doc, id) {
@@ -374,4 +464,4 @@ async function applyStarResult({doc,source,background,blend,result,meta,previous
   });
 }
 
-module.exports = {app, core, imaging, constants, layers, findLayer, archiveLayer, documentInfo, upload, write, starBlendModes, starEncoding, setStarBlendMode, canvasStarPreview, transaction, applyStarResult, uploadSelection, uploadBackground, canvasBackgroundPreview, applyBackgroundResult, canvasFloatPreview:canvasBackgroundPreview, applyFloatResult:applyBackgroundResult};
+module.exports = {app, core, imaging, constants, layers, findLayer, archiveLayer, documentInfo, upload, write, starBlendModes, starEncoding, setStarBlendMode, canvasStarPreview, transaction, applyStarResult, uploadSelection, applySelection, uploadBackground, canvasBackgroundPreview, applyBackgroundResult, canvasFloatPreview:canvasBackgroundPreview, applyFloatResult:applyBackgroundResult, openStackLayers};

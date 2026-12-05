@@ -15,14 +15,34 @@ from scipy.spatial import cKDTree
 
 from .stack_io import ordered_paths, read_frame, preview_png, write_result, RAW_EXTENSIONS
 from .calibration import Calibration, selected_paths
+from .stack_layers import layer_targets, save_layers
+from .stack_quality import coverage_report, composition_preview, file_sha256
 
 MODES = {'mean', 'median', 'sigma', 'maximum', 'minimum'}
 cv2.setNumThreads(min(8, cv2.getNumberOfCPUs()))
 
 
-def inspect(paths):
+class FrameAlignmentError(ValueError):
+    def __init__(self, file, reason, records):
+        super().__init__(f'{Path(file).name} 对齐失败：{reason}')
+        self.failed_file = file
+        self.alignment = list(records)
+
+
+def selected_reference(files, reference):
+    if reference is None:
+        return len(files)//2
+    if isinstance(reference,str):
+        selected = str(Path(reference).resolve()).casefold()
+        for index, file in enumerate(files):
+            if file.casefold() == selected:
+                return index
+    raise ValueError('基准帧必须是本组所选照片之一。')
+
+
+def inspect(paths, reference=None):
     files = ordered_paths(paths)
-    index = len(files)//2
+    index = selected_reference(files,reference)
     image, meta = read_frame(files[index])
     h, w = image.shape[:2]
     return {'paths':files, 'reference':index, 'name':Path(files[index]).name, 'width':w, 'height':h,
@@ -141,6 +161,9 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
     mode = request.get('mode','mean')
     if mode not in MODES:
         raise ValueError('未知堆栈模式。')
+    quality = request.get('qualityReport',False)
+    if not isinstance(quality,bool):
+        raise ValueError('质量报告选项必须为开关值。')
     output = Path(request['output']).resolve()
     format = request.get('format','dng')
     if format not in {'dng','tiff16','tiff32','fits16','fits32'}:
@@ -156,15 +179,19 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
         raise ValueError('亮场素材不能同时作为校准场，请检查文件选择。')
     if str(output).casefold() in inputs:
         raise ValueError('输出不能覆盖堆栈素材。')
+    layered = request.get('referenceGround',False)
+    if not isinstance(layered,bool):
+        raise ValueError('参考地景选项必须为开关值。')
+    layer_files = layer_targets(output,format) if layered else None
     photoshop_output = output
-    if format in {'fits16','fits32'}:
+    if format in {'fits16','fits32'} and not layered:
         photoshop_output = Path(request.get('photoshopOutput',output.with_name(output.stem+'_PS.tif'))).resolve()
         if photoshop_output.suffix.lower() != '.tif' or not photoshop_output.parent.is_dir():
             raise ValueError('Photoshop 临时结果需要存在的文件夹与 .tif 扩展名。')
         if str(photoshop_output).casefold() in inputs or photoshop_output.exists():
             raise ValueError(f'供 Photoshop 打开的 TIFF 已存在：{photoshop_output}。请使用另一个输出名称。')
     strokes = request.get('mask',[])
-    reference_index = len(files)//2
+    reference_index = selected_reference(files,request.get('reference'))
     started = time.monotonic()
     records = []
     def check():
@@ -200,7 +227,7 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
             fixed = stationary_points(catalogs[reference_index],catalogs[0],catalogs[len(files)-1])
         targets = moving_points(catalogs[reference_index],fixed)
         if len(targets) < 6:
-            raise ValueError('基准帧有效星点不足，请调整蒙版或检查照片。')
+            raise FrameAlignmentError(files[reference_index],'基准帧有效星点不足，请调整蒙版或检查照片。',records)
         reference_map = np.lib.format.open_memmap(work/'reference.npy',mode='w+',dtype='<f4',shape=shape)
         reference_map[:] = reference
         del reference
@@ -230,7 +257,7 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
                     try:
                         matrix, detail = register(moving_points(points,fixed),targets)
                     except Exception as e:
-                        raise ValueError(f'{Path(path).name} 对齐失败：{e}') from e
+                        raise FrameAlignmentError(path,str(e),records) from e
                 records.append({'file':path,**detail})
                 aligned = np.lib.format.open_memmap(work/f'frame-{i}.npy',mode='w+',dtype='<f4',shape=shape) if mode in {'median','sigma'} else None
                 if aligned is not None:
@@ -279,19 +306,32 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
                 message('保存堆栈结果…')
                 check()
                 calibration_info = calibration.summary() if calibration else None
-                encoding = write_result(output,result,meta,format,calibration=calibration_info)
-                if format in {'fits16','fits32'}:
-                    # Native Photoshop does not read FITS. Preserve the requested
-                    # astronomical file and open a full float32 temporary TIFF.
-                    check()
-                    write_result(photoshop_output,result,meta,'tiff32')
                 summary = {'output':str(output),'reference':files[reference_index],'frames':len(files),'mode':mode,
-                           'format':format,'shape':list(shape),'seconds':round(time.monotonic()-started,2),
+                           'format':format,'shape':list(shape),
                            'fixedFeatures':len(fixed),'coverageMin':int(count.min()),'coverageMax':int(count.max()),
-                           'encoding':encoding,'alignment':records,'color':meta,
+                           'alignment':records,'color':meta,
                            'resampling':'Lanczos4 once; reference is not resampled',
-                           'photoshopOutput':str(photoshop_output),'calibration':calibration_info}
-                output.with_suffix(output.suffix+'.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
+                           'calibration':calibration_info}
+                if quality:
+                    message('生成几何覆盖与配准报告…')
+                    summary['quality'] = coverage_report(count,len(files),check)
+                    composition = composition_preview(result,meta,summary['quality']['crop'])
+                if layered:
+                    summary = save_layers(layer_files,result,reference_map,meta,format,summary,started,check)
+                else:
+                    encoding = write_result(output,result,meta,format,calibration=calibration_info)
+                    if format in {'fits16','fits32'}:
+                        # Native Photoshop does not read FITS. Preserve the requested
+                        # astronomical file and open a full float32 temporary TIFF.
+                        check()
+                        write_result(photoshop_output,result,meta,'tiff32')
+                    if quality:
+                        summary['quality']['sourceSHA256'] = file_sha256(output,check)
+                    summary.update(encoding=encoding,photoshopOutput=str(photoshop_output),seconds=round(time.monotonic()-started,2))
+                    output.with_suffix(output.suffix+'.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
+                if quality:
+                    summary['recordSHA256'] = file_sha256(output.with_suffix(output.suffix+'.json'))
+                    summary['compositionPreview'] = composition
                 progress(1)
                 return summary
             finally:

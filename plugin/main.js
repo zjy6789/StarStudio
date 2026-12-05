@@ -6,7 +6,7 @@ let docID = null, layerList = [], busy = false, updatingPickers=false;
 let currentPage='stack', serviceReady=false, documentSnapshot=null, panelVisible=true;
 let settingsFile=null, settingsWrite=Promise.resolve();
 let modelInfo=null, acceptedLicenses=[];
-let stackUI=null, processUI=null, prepareUI=null, backgroundUI=null, stretchUI=null;
+let stackUI=null, processUI=null, prepareUI=null, backgroundUI=null, stretchUI=null, maskUI=null, colorUI=null, denoiseUI=null, residualUI=null;
 const pickerValues = {};
 let blendSourceKey=null;
 const photoStages=new Map();
@@ -58,11 +58,16 @@ function inputState() {
     : '天空对齐不保护地景清晰度；地景精修仍可使用 Photoshop 蒙版。';
 }
 function modelState(error='') {
-  $('modelState').textContent=!modelExecutable()?'StarNet 未配置；仍可堆栈和加工已有星点层。'
-    : error?'StarNet 无法就绪：'+error+'。请完整解压官方 CLI 并重新选择程序；其他工具仍可使用。'
-    : !modelInfo?'StarNet 尚未检查；选择程序后自动检查。'
-    : modelInfo.modern&&!acceptedLicenses.includes(modelInfo.license_sha256)?'StarNet 程序已找到，许可待确认。展开模型设置，查看并同意许可。'
-    : 'StarNet 程序与许可已就绪；模型及设备将在实际执行时由引擎检查。';
+  let message;
+  if(!modelExecutable())message='StarNet 未配置；仍可堆栈和加工已有星点层。';
+  else if(error)message=(error.startsWith('找不到 StarNet')?'StarNet 缺少程序：':'StarNet 无法就绪：')+error+'。请完整解压官方 CLI 并重新选择程序；其他工具仍可使用。';
+  else if(!modelInfo)message='StarNet 尚未检查；选择程序后自动检查。';
+  else if(!modelInfo.installation)message='后台未提供模型文件检查；请更新处理组件后重开面板。堆栈等功能仍可使用。';
+  else if(!modelInfo.installation.modelPath)message='StarNet 缺少模型文件：'+(modelInfo.modern?'StarNet2_weights.onnx':'starnet2_weights.pb')+'。请完整解压官方包，不要仅复制EXE。';
+  else if(!modelInfo.installation.ready)message='StarNet 缺少许可文件 LICENSE.txt；请保留原发行包许可，完整解压后重新检查。';
+  else if(modelInfo.modern&&!acceptedLicenses.includes(modelInfo.license_sha256))message='StarNet 程序/模型文件已找到，许可待确认。展开模型设置，查看并同意许可。';
+  else message='StarNet 程序/模型文件检查就绪'+(modelInfo.modern?'，许可已接受':'（CPU兼容版）')+'；运行库及GPU/CPU以实际推理反馈为准。';
+  $('modelState').textContent=message;
 }
 async function checkModel() {
   const executable=modelExecutable();modelInfo=null;modelState();
@@ -72,6 +77,20 @@ async function checkModel() {
     if(modelExecutable()!==executable) return;
     modelInfo=info;modelState();
   } catch(e) {if(modelExecutable()===executable) modelState(e.message);}
+}
+async function findModel(automatic=false) {
+  const before=modelExecutable();
+  const candidate=await api('/starnet-discover',{current:before});
+  if(modelExecutable()!==before)return;
+  if(!candidate.executable) {
+    if(!automatic)status('已知位置没有通过模型/许可文件检查的候选；可完整解压官方CLI后手动选择程序。');
+    return;
+  }
+  if(candidate.installation?.ready!==true)throw new Error('后台未返回已通过文件检查的候选；未修改当前路径。');
+  $('executable').value=candidate.executable;
+  modelInfo=null;$('modelLicense').classList.remove('expanded');
+  await checkModel();if(settingsFile)await saveModelSettings();
+  if(!automatic)status((candidate.preserved?'已保留当前程序路径':'已填写通过文件检查的候选路径')+'；不代表已验证推理或GPU。新版许可仍需明确确认。');
 }
 
 function status(message, error=false) { $('status').textContent=message; $('status').className=error?'error':''; }
@@ -113,18 +132,18 @@ function workingDocument() {
   if(!doc) throw new Error('请打开源照片。');
   return host.documentInfo(doc);
 }
-function isPreview(id) { return id!=null && (id===processUI?.previewDocumentID() || id===backgroundUI?.previewDocumentID() || id===stretchUI?.previewDocumentID()); }
+function isPreview(id) { return id!=null && (id===processUI?.previewDocumentID() || id===backgroundUI?.previewDocumentID() || id===stretchUI?.previewDocumentID() || id===colorUI?.previewDocumentID() || id===denoiseUI?.previewDocumentID() || residualUI?.isPreview(id)); }
 function refresh(followActive=false) {
   const doc=workingDocument();
   const previous=doc.id===docID;
   layerList=host.layers(doc); docID=doc.id;
   const options=layerList.map(x=>({label:x.name, value:x.id}));
-  for (const id of ['source','processSource','processBackground','backgroundSource']) {
+  for (const id of ['source','processSource','processBackground','backgroundSource','residualOriginal','residualModel']) {
     const old=previous?value(id):null;
     if(id==='source') {
       const active=doc.activeLayers[0]?.id;
       choose(id,options,followActive?active:options.some(x=>x.value===old)?old:active);
-    } else choose(id,[{label:id==='processBackground'?'不使用背景图层':id==='backgroundSource'?'选择照片或背景图层':'选择星点图层',value:null},...options],options.some(x=>x.value===old)?old:null);
+    } else choose(id,[{label:id==='processBackground'?'不使用背景图层':id==='backgroundSource'?'选择照片或背景图层':id==='residualOriginal'?'选择分离前原图':id==='residualModel'?'未提供模型参考':'选择星点图层',value:null},...options],options.some(x=>x.value===old)?old:null);
   }
   refreshBlendModes(doc);
   $('documentName').textContent=doc.title+' · '+doc.width+' × '+doc.height;
@@ -141,11 +160,17 @@ function refreshBlendModes(doc,restore=false) {
   if(restore || key!==blendSourceKey) selected=relation.known?relation.mode:source?.blendMode===host.constants.BlendMode.LINEARDODGE?'linearDodge':relation.mode;
   blendSourceKey=key;
   choose('processBlend',modes.map(mode=>({label:labels[mode],value:mode})),modes.includes(selected)?selected:modes.includes('screen')?'screen':encoding==='gray'?'linearLight':'linearDodge');
+  const current=value('processBlend');
+  $('processBlendHint').textContent=!source
+    ? '请选择星点图层；匹配混合依据本会话记录或手动确认的分离关系。'
+    : !relation.known?'当前混合：'+labels[current]+'；分离关系未知，请在高级选项中手动确认。'
+    : current===relation.mode?'与分离关系匹配：'+labels[current]+'。'
+    : '当前自定义混合：'+labels[current]+'；关系匹配模式：'+labels[relation.mode]+'。可恢复匹配混合。';
   $('processBlend').disabled=busy || encoding==='gray';
   $('processEncodingHint').textContent=encoding==='gray'
     ? '灰底修正星点使用线性光。加工只调整正星点，负差值保留；请保留来源图层的线性光模式。'
     : encoding==='signed'?'32 位浮点保留负差值；修正星点建议使用线性减淡（添加）。':'';
-  $('processPairHint').textContent=source?(relation.known?'已确认分离关系；可恢复匹配混合。':'外来星点来源关系未知；可在「分离关系」指定滤色、相加或灰底修正。')+' 仍可手动选择其他星点和背景。':'手动选择星点与可选背景，或显式使用刚分离的结果。';
+  $('processPairHint').textContent=source?(relation.known?'已确认分离关系；可恢复匹配混合。':'外来星点来源关系未知；可在高级选项中指定滤色、相加或灰底修正。')+' 仍可手动选择其他星点和背景。':'手动选择星点与可选背景，或显式使用刚分离的结果。';
 }
 function snapshot() {
   if (!host.app.documents.some(d=>!isPreview(d.id))) return null;
@@ -160,6 +185,7 @@ function updateActions() {
   for(const id of ['useSeparation','useLastSeparation','viewStarless']) $(id).disabled=busy || !pair;
   $('restoreMatchedBlend').disabled=busy || value('processSource')==null;
   $('extract').disabled=busy || !layerList.length;
+  $('acceptModelLicense').disabled=busy || !modelInfo?.license_sha256;
   const float=doc?.bitsPerChannel===host.constants.BitsPerChannelType.THIRTYTWO;
   if(float) $('decomposition').selectedIndex=1;
   $('decomposition').disabled=busy || $('preserveModelBackground').checked || float;
@@ -169,6 +195,10 @@ function updateActions() {
   if(prepareUI) prepareUI.updateActions(busy);
   if(backgroundUI) backgroundUI.updateActions(busy);
   if(stretchUI) stretchUI.updateActions(busy);
+  if(maskUI) maskUI.updateActions(busy);
+  if(colorUI) colorUI.updateActions(busy);
+  if(denoiseUI) denoiseUI.updateActions(busy);
+  if(residualUI) residualUI.updateActions(busy);
 }
 function syncLayers() {
   if (busy || processUI?.isModalBusy()) return;
@@ -178,16 +208,25 @@ function syncLayers() {
     documentSnapshot=next;
     if (!next) {
       docID=null; layerList=[];
-      for (const id of ['source','processSource','processBackground','backgroundSource']) choose(id,[],null);
+      for (const id of ['source','processSource','processBackground','backgroundSource','residualOriginal','residualModel']) choose(id,[],null);
       $('documentName').textContent='未打开照片'; if(!['stack','prepare','stretch'].includes(currentPage)) status('请先打开一张照片。');
+      $('processBlendHint').textContent='请选择星点图层；匹配混合依据本会话记录或手动确认的分离关系。';
       if(processUI) processUI.sync(next,old);
       if(backgroundUI) backgroundUI.sync(next,old);
+      if(maskUI) maskUI.sync(next,old);
+      if(colorUI) colorUI.sync(next,old);
+      if(denoiseUI) denoiseUI.sync(next,old);
+      if(residualUI) residualUI.sync(next,old);
       updateActions(); return;
     }
     const changed=!old || old.id!==next.id;
     refresh(changed || old.active!==next.active);
     if(processUI) processUI.sync(next,old);
     if(backgroundUI) backgroundUI.sync(next,old);
+    if(maskUI) maskUI.sync(next,old);
+    if(colorUI) colorUI.sync(next,old);
+    if(denoiseUI) denoiseUI.sync(next,old);
+    if(residualUI) residualUI.sync(next,old);
     if (changed && !['stack','prepare','stretch'].includes(currentPage)) status('选择图层后即可处理。');
     updateActions();
   } catch(e) { status(e.message,true); updateActions(); }
@@ -221,12 +260,13 @@ function showPage(page) {
   syncLayers();
   if(page==='stack') status('选择一批照片或文件夹；无需在 Photoshop 中打开素材。');
   if(page==='prepare') status('选择未拉伸的 Star Studio 32位线性TIFF母版，先检查范围，再创建独立副本。');
-  if(page==='stretch') status('选择T4准备副本，建议参数后仅预览；保存并应用是独立操作。');
+  if(page==='stretch') status('选择原线性TIFF母版或T4副本，建议参数后仅预览；保存并应用是独立操作。');
   if(page==='process') status('选择星点图层和可选背景，自动在 Photoshop 中预览。');
   if(page==='background') status('选择已显影照片或无星背景，生成建议并检查主体保护。');
   processUI?.pageChanged();
 }
 async function restoreModelSettings() {
+  let userPath=false;
   const folder=await require('uxp').storage.localFileSystem.getDataFolder();
   settingsFile=(await folder.getEntries()).find(x=>x.name==='model-settings.json');
   if (settingsFile) {
@@ -234,6 +274,7 @@ async function restoreModelSettings() {
     if(content) {
       const settings=JSON.parse(content);
       const executable=settings.engineMode===1 && settings.cpuExecutable?settings.cpuExecutable:settings.executable;
+      userPath=!!executable;
       if(executable) $('executable').value=executable;
       acceptedLicenses=settings.acceptedLicenses || [];
       for(const id of ['stride','decomposition']) $(id).selectedIndex=settings[id];
@@ -244,6 +285,7 @@ async function restoreModelSettings() {
     settingsFile=await folder.createFile('model-settings.json');
     await saveModelSettings();
   }
+  return userPath;
 }
 function saveModelSettings() {
   const settings={executable:$('executable').value,acceptedLicenses};
@@ -258,6 +300,7 @@ function modelExecutable() {
 }
 async function readModelLicense() {
   modelInfo=await api('/starnet-info',{executable:modelExecutable()});
+  if(modelInfo.modern && !modelInfo.license_sha256){modelState();throw new Error('缺少可读的 StarNet2 许可文件，请完整解压官方包后重试。');}
   $('licenseText').textContent=modelInfo.license || '此 CPU 兼容版沿用原发行包许可，请阅读引擎目录中的 LICENSE。';
   $('acceptModelLicense').checked=acceptedLicenses.includes(modelInfo.license_sha256);
   $('acceptModelLicense').parentElement.style.display=modelInfo.modern?'block':'none';
@@ -273,8 +316,13 @@ async function job(request, started=()=>{}) {
   while(true) {
     const state=await api('/jobs/'+id);
     report(state.progress);
-    if (state.state==='error') throw new Error(state.error);
-    if (state.state==='canceled') throw new Error('处理已取消。');
+    if (state.state==='error') {
+      const error=new Error(state.error);
+      error.jobState=state.state;
+      if(state.failedFile){error.failedFile=state.failedFile;error.alignment=state.alignment || [];}
+      throw error;
+    }
+    if (state.state==='canceled') throw Object.assign(new Error('处理已取消。'),{jobState:state.state});
     if (state.state==='done') return state.result;
     status(state.state==='queued'?'等待本地处理…':(state.message || '本地处理…')+' '+Math.round(state.progress*100)+'%');
     await new Promise(resolve=>setTimeout(resolve, 700));
@@ -291,6 +339,8 @@ async function run(action) {
 async function extract() {
   if(!modelExecutable()) throw new Error('请先展开「星点提取模型」，填写当前引擎程序路径。下载与安装步骤见 README。');
   modelInfo=await api('/starnet-info',{executable:modelExecutable()});
+  modelState();
+  if(modelInfo.installation?.ready!==true)throw new Error($('modelState').textContent);
   if(modelInfo.modern && !acceptedLicenses.includes(modelInfo.license_sha256)) {
     $('modelSettings').classList.add('expanded');
     await readModelLicense();
@@ -313,7 +363,17 @@ async function extract() {
   const mode=meta.size===32 || value('decomposition')===1?'add':'screen';
   const preserveModelBackground=$('preserveModelBackground').checked;
   const starEncoding=meta.size===32?'signed':'gray';
-  const result=await job({op:'extract',image:meta.id,executable:modelExecutable(),license_sha256:modelInfo.license_sha256,stride,mode,preserveModelBackground,starEncoding});
+  let result;
+  try {
+    result=await job({op:'extract',image:meta.id,executable:modelExecutable(),license_sha256:modelInfo.license_sha256,stride,mode,preserveModelBackground,starEncoding});
+  } catch(error) {
+    // A lost HTTP reply does not prove that the worker stopped using this input.
+    if(error.jobState==='error' || error.jobState==='canceled') {
+      try {await api('/images/'+meta.id,undefined,false,'DELETE');}
+      catch(cleanup) {console.error('释放分离缓存失败',cleanup);}
+    }
+    throw error;
+  }
   const writeStarted=Date.now();
   status('写回背景和星点图层…');
   let bg,stars;
@@ -346,13 +406,18 @@ async function extract() {
 for (const id of ['decomposition','stride']) $(id).selectedIndex=0;
 $('photoStage').selectedIndex=0;$('photoScene').selectedIndex=0;
 $('processRelation').selectedIndex=0;
-$('processRelationOptions').addEventListener('click',()=>$('processRelationSettings').classList.toggle('expanded'));
+$('processRelationOptions').addEventListener('click',()=>{
+  const opened=!$('processRelationSettings').classList.contains('expanded');
+  $('processRelationSettings').classList.toggle('expanded',opened);
+  $('processRelationOptions').setAttribute('aria-expanded',String(opened));
+  $('processRelationOptions').textContent='高级混合与分离关系 '+(opened?'▴':'▾');
+});
 $('useSeparation').addEventListener('click',()=>run(useSeparation));
 $('useLastSeparation').addEventListener('click',()=>run(useSeparation));
 $('restoreMatchedBlend').addEventListener('click',()=>{
   try {
     const {doc,layer}=selectedLayer('processSource');
-    if(!starRelation(doc,layer).known) throw new Error('此图层的分离关系未知，请先展开「手动指定分离关系」确认。');
+    if(!starRelation(doc,layer).known) throw new Error('此图层的分离关系未知，请展开「高级混合与分离关系」，手动确认来源。');
     refreshBlendModes(doc,true);processUI.pageChanged();
   } catch(e) {status(e.message,true);}
 });
@@ -397,8 +462,13 @@ $('chooseExecutable').addEventListener('click',()=>run(async()=>{
   await checkModel();
 }));
 $('readModelLicense').addEventListener('click',()=>run(readModelLicense));
+$('findExecutable').addEventListener('click',()=>run(()=>findModel()));
+$('modelOfficialHelp').addEventListener('click',()=>run(async()=>{
+  const result=await require('uxp').shell.openExternal('https://starnetastro.com/cli-tools/starnet/','打开StarNet官方CLI下载与完整安装说明；不会自动下载安装。');
+  if(result)throw new Error('打开官方说明未完成：'+result);
+}));
 $('acceptModelLicense').addEventListener('change',()=>{
-  if(!modelInfo?.modern) return;
+  if(!modelInfo?.modern || !modelInfo.license_sha256) return;
   acceptedLicenses=acceptedLicenses.filter(x=>x!==modelInfo.license_sha256);
   if($('acceptModelLicense').checked) acceptedLicenses.push(modelInfo.license_sha256);
   modelState();
@@ -408,8 +478,12 @@ $('extract').addEventListener('click',()=>run(extract));
 stretchUI=require('./protected-stretch.js').setup({run,api,job,status,report,isBusy:()=>busy,onSource:doc=>{photoStages.set(doc.id,'linear');refresh();documentSnapshot=snapshot();},onApplied:(doc,nonlinear)=>{photoStages.set(doc.id,nonlinear?'developed':'linear');refresh();documentSnapshot=snapshot();}});
 prepareUI=require('./linear-preparation.js').setup({run,api,job,status,isBusy:()=>busy,onPrepared:file=>stretchUI.setLastPrepared(file),onOpened:doc=>{photoStages.set(doc.id,'linear');refresh();}});
 backgroundUI=require('./background.js').setup({run,api,job,status,report,selectedLayer,useActive,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
-stackUI=require('./stack.js').setup({run,api,job,status,onSaved:(file,format)=>prepareUI.setLastMaster(file,format)});
+stackUI=require('./stack.js').setup({run,api,job,status,onSaved:(file,format)=>prepareUI.setLastMaster(file,format),onLayeredOpened:doc=>{photoStages.set(doc.id,'linear');refresh();documentSnapshot=snapshot();}});
 processUI=require('./star-processing.js').setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,starEncoding:(doc,layer)=>starRelation(doc,layer).encoding,refreshBlendModes:()=>refreshBlendModes(workingDocument()),ensureService,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,currentPage:()=>currentPage});
+maskUI=require('./protection-masks.js').setup({run,api,job,status,report,selectedLayer,workingDocument,starRelation,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers});
+colorUI=require('./sky-color.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
+denoiseUI=require('./background-denoise.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
+residualUI=require('./residual-compare.js').setup({run,api,status,report,selectedLayer,value,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,onOpened:(doc,source)=>{photoStages.set(doc.id,photoStages.get(source.id) || 'unknown');refresh();documentSnapshot=snapshot();}});
 syncLayers();
 setInterval(syncLayers,800);
 document.addEventListener('uxpcommand',event=>{
@@ -417,5 +491,9 @@ document.addEventListener('uxpcommand',event=>{
   if(event.commandId==='uxphidepanel') panelVisible=false;
 });
 setInterval(()=>{if(panelVisible && serviceReady && !busy) api('/health').catch(()=>{serviceReady=false;});},20000);
-run(async()=>{await restoreModelSettings();inputState();await checkModel();status('处理当前照片，或从多张原片开始；也可直接使用页签。');});
+run(async()=>{
+  const userPath=await restoreModelSettings();inputState();await checkModel();
+  if(!userPath && modelInfo?.installation?.ready!==true)try{await findModel(true);}catch(error){modelState(error.message);}
+  status('处理当前照片，或从多张原片开始；也可直接使用页签。');
+});
 module.exports={api,extract,refresh};

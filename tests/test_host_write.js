@@ -3,6 +3,52 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const test=require('node:test');
 
+test('full-size float selection writes tiles to the source document in one history step',async()=>{
+  const width=1048577,doc={id:31,width,height:2},events=[];
+  const imaging={createImageDataFromBuffer:async(data,options)=>{
+    assert.equal(options.components,1);assert.equal(options.colorSpace,'Grayscale');assert.equal(options.width,width);assert.equal(options.height,1);
+    assert.equal('colorProfile' in options,false);assert.equal(data[0],.75);assert.equal(data.at(-1),.5);
+    return {dispose(){events.push('dispose');}};
+  },putSelection:async options=>events.push({id:options.documentID,replace:options.replace,top:options.targetBounds.top})};
+  const context={module:{exports:{}},Float32Array,require:()=>({imaging,core:{executeAsModal:async action=>action({hostControl:{
+    suspendHistory:async()=>{events.push('suspend');return 1;},resumeHistory:async(...args)=>events.push(args)}})}})};
+  vm.runInNewContext(fs.readFileSync('plugin/host.js','utf8'),context);
+  const api=async(path,body,binary)=>{assert.equal(binary,true);const values=new Float32Array(width).fill(.25);values[width-1]=.5;return values.buffer;};
+  await context.module.exports.applySelection(doc,'mask',{width,height:2},true,api,()=>{});
+  assert.deepEqual(JSON.parse(JSON.stringify(events)),['suspend',{id:31,replace:true,top:0},'dispose',{id:31,replace:false,top:1},'dispose',[1]]);
+});
+
+test('failed selection write disposes data and rolls history back; wrong canvas never writes',async()=>{
+  let disposed=0,resume,started=0;
+  const context={module:{exports:{}},Float32Array,require:()=>({imaging:{createImageDataFromBuffer:async()=>({dispose(){disposed++;}}),putSelection:async()=>{throw new Error('native rejected');}},
+    core:{executeAsModal:async action=>{started++;return action({hostControl:{suspendHistory:async()=>7,resumeHistory:async(...args)=>{resume=args;}}});}}})};
+  vm.runInNewContext(fs.readFileSync('plugin/host.js','utf8'),context);
+  const apply=context.module.exports.applySelection,api=async()=>new Float32Array([.25]).buffer;
+  await assert.rejects(apply({id:1,width:1,height:1},'mask',{width:1,height:1},false,api,()=>{}),/native rejected/);
+  assert.equal(disposed,1);assert.deepEqual(resume,[7,false]);
+  await assert.rejects(apply({width:2,height:1},'mask',{width:1,height:1},false,api,()=>{}),/尺寸/);assert.equal(started,1);
+});
+
+test('precise selection can join an existing modal for an atomic new-document workflow',async()=>{
+  let writes=0;
+  const context={module:{exports:{}},Float32Array,require:()=>({core:{executeAsModal:async()=>{throw new Error('nested modal');}},imaging:{
+    createImageDataFromBuffer:async data=>{assert.equal(data[0],.125);return {dispose(){}};},putSelection:async()=>{writes++;}}})};
+  vm.runInNewContext(fs.readFileSync('plugin/host.js','utf8'),context);
+  const apply=context.module.exports.applySelection,api=async()=>new Float32Array([.125]).buffer;
+  await apply({id:9,width:1,height:1},'selection',{width:1,height:1},false,api,()=>{},{isCancelled:false});assert.equal(writes,1);
+  await assert.rejects(apply({id:9,width:1,height:1},'selection',{width:1,height:1},false,api,()=>{},{isCancelled:true}),/取消/);
+  assert.equal(writes,1);
+});
+
+test('clipped effect writes opaque alpha without changing downloaded weights or colors',async()=>{
+  const source=new Float32Array([-.1,.2,1.5,.25]),before=source.slice();let written;
+  const context={module:{exports:{}},Float32Array,require:()=>({imaging:{
+    createImageDataFromBuffer:async(raw)=>{written=raw.slice();return {dispose(){}};},putPixels:async()=>{}}})};
+  vm.runInNewContext(fs.readFileSync('plugin/host.js','utf8'),context);
+  await context.module.exports.write({id:1},'effect',{size:32,width:1,height:1,components:4,colorSpace:'RGB',opaque:true},'effect',async()=>source.buffer,()=>{},{},{id:2});
+  assert.deepEqual(Array.from(written),[before[0],before[1],before[2],1]);assert.deepEqual(source,before);
+});
+
 test('a failed float input read deletes its incomplete upload',async()=>{
   const deleted=[],constants={BitsPerChannelType:{EIGHT:8,SIXTEEN:16},DocumentMode:{RGB:'RGB'}};
   const context={module:{exports:{}},require:()=>({constants,imaging:{getPixels:async()=>{throw new Error('read failed');}}}),Float32Array};
@@ -88,3 +134,42 @@ for(const size of [8,16,32]) for(const profile of ['Display P3','Star Studio Lin
     assert.equal(written,true);assert.equal(disposed,true);
   });
 }
+
+for(const size of [8,16,32]) test(`${size}-bit wide writes preserve full tiles and the final short row within bounded transfers`,async()=>{
+  const width=6000,height=350,components=4,requests=[],writes=[];
+  let top=0,disposed=0;
+  const value=index=>Math.fround(size===32?(index%997)/997-.125:(index%997)/997);
+  const context={module:{exports:{}},Float32Array,Uint8Array,Uint16Array,require:()=>({imaging:{
+    createImageDataFromBuffer:async(raw,options)=>{
+      assert.equal(options.width,width);assert.equal(options.components,components);assert.equal(options.fullRange,true);assert.equal(options.colorProfile,'');
+      assert.equal(raw.length,width*options.height*components);
+      assert.equal(raw.constructor,size===8?Uint8Array:size===16?Uint16Array:Float32Array);
+      for(let i=0;i<raw.length;i++){
+        const expected=size===32?value(top*width*components+i):Math.round(value(top*width*components+i)*(size===8?255:65535));
+        if(raw[i]!==expected)assert.fail('Pixel mismatch at '+(top*width*components+i));
+      }
+      return {dispose(){disposed++;}};
+    },putPixels:async options=>{assert.equal(options.replace,top===0);assert.equal(options.targetBounds.top,top);writes.push(top);}}})};
+  vm.runInNewContext(fs.readFileSync('plugin/host.js','utf8'),context);
+  const api=async path=>{
+    const q=new URL('http://localhost'+path).searchParams;top=Number(q.get('y'));const rows=Number(q.get('rows'));
+    assert.ok(rows>0&&rows<=512&&top+rows<=height);
+    const data=new Float32Array(width*rows*components);
+    assert.ok(data.byteLength<=32*1024*1024);
+    for(let i=0;i<data.length;i++)data[i]=value(top*width*components+i);
+    requests.push({top,rows});return data.buffer;
+  };
+  await context.module.exports.write({id:1},'pixels',{width,height,components,size,colorSpace:'RGB'},'pixels',api,()=>{},{isCancelled:false},{id:2});
+  assert.deepEqual(requests,[{top:0,rows:349},{top:349,rows:1}]);
+  assert.deepEqual(writes,[0,349]);assert.equal(disposed,2);
+});
+
+test('canceling a wide write after its first native tile disposes it and requests no later tiles',async()=>{
+  const width=6000,height=700,contextState={isCancelled:false};let requests=0,writes=0,disposed=0;
+  const context={module:{exports:{}},Float32Array,Uint8Array,Uint16Array,require:()=>({imaging:{
+    createImageDataFromBuffer:async()=>({dispose(){disposed++;}}),putPixels:async()=>{writes++;contextState.isCancelled=true;}}})};
+  vm.runInNewContext(fs.readFileSync('plugin/host.js','utf8'),context);
+  const api=async path=>{requests++;const rows=Number(new URL('http://localhost'+path).searchParams.get('rows'));return new Float32Array(width*rows*4).buffer;};
+  await assert.rejects(context.module.exports.write({id:1},'pixels',{width,height,components:4,size:16,colorSpace:'RGB'},'pixels',api,()=>{},contextState,{id:2}),/取消/);
+  assert.equal(requests,1);assert.equal(writes,1);assert.equal(disposed,1);
+});

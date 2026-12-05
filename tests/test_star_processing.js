@@ -49,7 +49,7 @@ function deferred() {
   return {promise,resolve};
 }
 
-function processingHarness() {
+function processingHarness(setupOverrides={}) {
   const elements=new Map(),timers=new Map(),calls={uploads:[],jobs:[],native:[],deleted:[],unsafeDeletes:[],outputs:[],status:[]};
   const values={processSource:null,processBackground:null,processBlend:'screen'};
   const jobs=new Map(),images=new Set();
@@ -97,6 +97,8 @@ function processingHarness() {
   };
   const harness={elements,timers,calls,values,jobs,images,doc,host,layers,cancelDelayed:false,createGate:null,pollGate:null};
   async function api(path,body,binary,method='GET') {
+    calls.api??=[];calls.api.push({path,method:body!==undefined?'POST':method});
+    if(path==='/images' || path==='/star-sources') {const id='input'+(++imageID);images.add(id);return {id};}
     if(path==='/jobs') {
       const id='job'+(calls.jobs.length+1),entry={id,state:'running',progress:.25,request:body};
       calls.jobs.push(entry);jobs.set(id,entry);
@@ -109,8 +111,8 @@ function processingHarness() {
       const gate=harness.pollGate;harness.pollGate=null;if(gate)await gate.promise;
       return {state:entry.state,progress:entry.progress,result:entry.result,error:entry.error};
     }
-    if(path.startsWith('/images/') && method==='DELETE') {
-      const key=path.slice(8);
+    if((path.startsWith('/images/') || path.startsWith('/star-sources/')) && method==='DELETE') {
+      const key=path.split('/')[2];
       if(calls.jobs.some(j=>j.request.image===key && ['running','queued'].includes(j.state)))calls.unsafeDeletes.push(key);
       images.delete(key);calls.deleted.push(key);return {ok:true};
     }
@@ -126,7 +128,7 @@ function processingHarness() {
     run:async action=>{
       busy=true;for(const el of elements.values())el.disabled=true;
       try{await ui.pause();await action();}finally{busy=false;for(const el of elements.values())el.disabled=false;ui.updateActions();ui.resume();}
-    }};
+    },...setupOverrides};
   ui=context.module.exports.setup(options);harness.ui=ui;
   harness.emit=(id,event,value)=>{if(value!==undefined){if(id in values)values[id]=value;else document.getElementById(id).value=value;}return document.getElementById(id).listeners[event]?.();};
   harness.flush=async()=>{await new Promise(setImmediate);};
@@ -153,6 +155,22 @@ test('gray correction layers send their encoding and retain Linear Light in prev
   assert.equal(h.calls.native.at(-1).blend,'linearLight');
   await h.emit('processExecute','click');await h.flush();
   assert.equal(h.calls.outputs.at(-1).blendMode,'linearLight');
+});
+
+test('signed star input uses its dedicated upload and cleanup route in preview and direct apply',async()=>{
+  for(const direct of [false,true]) {
+    const h=processingHarness();
+    h.doc.bitsPerChannel='thirtytwo';
+    let input;
+    h.host.upload=async(doc,layer,api)=>{const {id}=await api('/images',{width:1,height:1,components:4});input=id;return {id,size:32};};
+    h.values.processSource=11;h.elements.get('glowEnabled').checked=true;
+    if(direct) await h.emit('processExecute','click');
+    else {h.emit('glowEnabled','change');await h.tick(180);}
+    assert.equal(h.calls.api[0].path,'/star-sources');
+    if(!direct){h.finish(h.calls.jobs[0].id);await h.tick(150);await h.ui.pause();}
+    h.values.processSource=null;h.ui.resume();await h.tick(180);await h.flush();
+    assert.ok(h.calls.api.some(r=>r.path==='/star-sources/'+input&&r.method==='DELETE'));
+  }
 });
 
 test('selecting stars opens original native full-resolution preview without reading pixels or running the backend',async()=>{
@@ -265,6 +283,15 @@ test('delayed duplicate picker changes do not cancel an unchanged pending native
   h.emit('processSource','change',11);h.emit('processBlend','change','screen');h.emit('processBackground','change',null);await h.flush();
   gate.resolve();await h.flush();
   assert.equal(callbacks,1);assert.equal(h.calls.native.length,1);assert.equal(h.ui.previewDocumentID(),90);assert.equal(h.calls.status.some(x=>x.error),false);
+});
+
+test('changing advanced blend still refreshes its summary and native preview without recomputing pixels',async()=>{
+  const seen=[];
+  const h=processingHarness({refreshBlendModes:()=>seen.push(h.values.processBlend)});
+  h.emit('processSource','change',11);await h.flush();
+  h.emit('processBlend','change','lighten');await h.flush();
+  assert.equal(seen.at(-1),'lighten');assert.equal(h.calls.native.at(-1).blend,'lighten');
+  assert.equal(h.values.processSource,11);assert.equal(h.calls.jobs.length,0);assert.equal(h.calls.uploads.length,0);
 });
 
 test('executing before the changed-settings preview completes adopts the actual final result in the preview cache',async()=>{
@@ -388,4 +415,210 @@ test('failed native preview updates keep the previous picture labeled as failed 
   assert.equal(h.calls.status.at(-1).error,true);
   h.host.canvasStarPreview=native;h.emit('processBlend','change','linearDodge');await h.flush();
   assert.match(h.elements.get('processPreviewHint').textContent,/未启用加工/);
+});
+
+test('an invalid background stops pixel work and cannot be applied before the selection is corrected',async()=>{
+  const h=processingHarness();
+  h.emit('processSource','change',11);await h.flush();
+  h.emit('processBackground','change',11);
+  h.elements.get('glowEnabled').checked=true;h.emit('glowEnabled','change');await h.tick(180);
+  assert.match(h.elements.get('processPreviewHint').textContent,/选择无效.*背景与星点/);
+  assert.equal(h.elements.get('processExecute').disabled,true);
+  assert.equal(h.elements.get('processOriginal').disabled,true);
+  assert.equal(h.calls.uploads.length,0);assert.equal(h.calls.jobs.length,0);
+  await assert.rejects(h.emit('processExecute','click'),/背景与星点请选择不同图层/);
+  assert.equal(h.calls.uploads.length,0);assert.equal(h.calls.jobs.length,0);assert.equal(h.calls.outputs.length,0);
+});
+
+test('an invalid background cancels pending processing without restarting or deleting its live source',async()=>{
+  const h=processingHarness();h.cancelDelayed=true;await h.enableGlow();
+  h.emit('processBackground','change',11);await h.flush();
+  assert.equal(h.jobs.get('job1').cancel,true);
+  await h.tick(180);assert.equal(h.calls.jobs.length,1);assert.equal(h.images.has('input1'),true);
+  h.finish('job1','canceled');await h.tick(150);await h.tick(180);
+  assert.equal(h.calls.jobs.length,1);assert.deepEqual(h.calls.unsafeDeletes,[]);
+  h.emit('processBackground','change',12);await h.flush();await h.tick(180);
+  assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.jobs[1].request.image,'input1');
+  assert.equal(h.calls.uploads.length,1);h.finish('job2');await h.tick(150);
+  assert.match(h.elements.get('processPreviewHint').textContent,/已更新/);
+  assert.equal(h.elements.get('processExecute').disabled,false);
+});
+
+test('correcting an invalid background restores the cached result and never publishes a superseded composition',async()=>{
+  const h=processingHarness(),native=h.host.canvasStarPreview,gate=deferred();
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  h.host.canvasStarPreview=async(...args)=>{
+    if(args[3]?.layer.id===13) {
+      await gate.promise;
+      if(!args.at(-1)()){const error=new Error('Superseded');error.stale=true;throw error;}
+    }
+    return native(...args);
+  };
+  h.emit('processBackground','change',13);await h.flush();
+  h.emit('processBackground','change',11);await h.flush();gate.resolve();await h.flush();
+  assert.match(h.elements.get('processPreviewHint').textContent,/选择无效/);
+  assert.doesNotMatch(h.elements.get('processPreviewHint').textContent,/已更新/);
+  h.emit('processBackground','change',12);await h.flush();await h.tick(180);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob1');
+  assert.equal(h.calls.native.at(-1).background,12);
+  assert.equal(h.calls.jobs.length,1);assert.equal(h.calls.uploads.length,1);
+  assert.match(h.elements.get('processPreviewHint').textContent,/已更新/);
+});
+
+test('invalid selection while a job is being created cancels that job as soon as its id arrives',async()=>{
+  const h=processingHarness(),gate=deferred();h.createGate=gate;h.cancelDelayed=true;
+  await h.enableGlow();h.emit('processBackground','change',11);await h.flush();
+  gate.resolve();await h.flush();assert.equal(h.jobs.get('job1').cancel,true);
+  h.finish('job1','canceled');await h.tick(150);await h.tick(180);
+  assert.equal(h.calls.jobs.length,1);assert.deepEqual(h.calls.unsafeDeletes,[]);
+  assert.match(h.elements.get('processPreviewHint').textContent,/选择无效/);
+});
+
+test('a result completing before cancellation is discarded when the background selection is invalid',async()=>{
+  const h=processingHarness(),gate=deferred();h.pollGate=gate;
+  await h.enableGlow();h.finish('job1');h.emit('processBackground','change',11);await h.flush();
+  gate.resolve();await h.flush();await h.tick(180);
+  assert.equal(h.images.has('resultjob1'),false);assert.equal(h.images.has('input1'),true);
+  assert.equal(h.calls.jobs.length,1);assert.deepEqual(h.calls.unsafeDeletes,[]);
+  assert.match(h.elements.get('processPreviewHint').textContent,/选择无效/);
+  h.emit('processBackground','change',12);await h.flush();await h.tick(180);
+  assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.uploads.length,1);
+});
+
+test('execution rechecks background after processing and releases its unused result if that layer disappeared',async()=>{
+  let h;
+  h=processingHarness({job:async()=>{
+    h.layers.delete(12);h.images.add('finished');return {image:'finished',curve:[0,1]};
+  }});
+  h.values.processSource=11;h.values.processBackground=12;h.elements.get('glowEnabled').checked=true;
+  await assert.rejects(h.emit('processExecute','click'),/No selected layer/);
+  assert.equal(h.calls.outputs.length,0);assert.equal(h.images.has('finished'),false);
+  assert.equal(h.images.has('input1'),true);assert.ok(h.calls.deleted.includes('finished'));
+});
+
+test('leaving the processing page while starting the service skips uploads until returning',async()=>{
+  let page='process';const gate=deferred();
+  const h=processingHarness({currentPage:()=>page,ensureService:()=>gate.promise});
+  await h.enableGlow();page='stack';h.ui.pageChanged();gate.resolve();await h.flush();
+  assert.equal(h.calls.uploads.length,0);assert.equal(h.calls.jobs.length,0);
+  page='process';h.ui.pageChanged();await h.tick(180);
+  assert.equal(h.calls.uploads.length,1);assert.equal(h.calls.jobs.length,1);
+  h.finish('job1');await h.tick(150);
+  assert.match(h.elements.get('processPreviewHint').textContent,/已更新/);
+});
+
+test('a full layer upload finishing after page exit stays reusable without starting obsolete work',async()=>{
+  let page='process';const h=processingHarness({currentPage:()=>page}),gate=deferred(),upload=h.host.upload;
+  h.host.upload=async(...args)=>{const result=await upload(...args);await gate.promise;return result;};
+  await h.enableGlow();page='stack';h.ui.pageChanged();gate.resolve();await h.flush();
+  assert.equal(h.calls.jobs.length,0);assert.equal(h.images.has('input1'),true);
+  assert.deepEqual(h.calls.deleted,[]);
+  page='process';h.ui.pageChanged();await h.tick(180);
+  assert.equal(h.calls.uploads.length,1);assert.equal(h.calls.jobs[0].request.image,'input1');
+  h.finish('job1');await h.tick(150);assert.deepEqual(h.calls.unsafeDeletes,[]);
+});
+
+test('a layer upload completing off-page does not overwrite another tool progress',async()=>{
+  let page='process';const progress=[],gate=deferred();
+  const h=processingHarness({currentPage:()=>page,report:x=>progress.push(x)}),upload=h.host.upload;
+  h.host.upload=async(...args)=>{args[3](.1);const result=await upload(...args);await gate.promise;args[3](1);return result;};
+  await h.enableGlow();assert.deepEqual(progress,[.1]);
+  page='stack';h.ui.pageChanged();gate.resolve();await h.flush();
+  assert.deepEqual(progress,[.1]);assert.equal(h.calls.jobs.length,0);assert.equal(h.images.has('input1'),true);
+  page='process';h.ui.pageChanged();await h.tick(180);
+  assert.equal(h.calls.uploads.length,1);h.finish('job1');await h.tick(150);
+  assert.ok(progress.includes(.25),'Current processing still reports progress');
+});
+
+test('a superseded native preview write does not report progress on another page',async()=>{
+  let page='process';const progress=[],gate=deferred();
+  const h=processingHarness({currentPage:()=>page,report:x=>progress.push(x)});
+  h.emit('processSource','change',11);await h.flush();const native=h.host.canvasStarPreview;
+  h.host.canvasStarPreview=async(...args)=>{
+    args[6](.1);await gate.promise;args[6](1);
+    if(!args[7]()){const error=new Error('Superseded');error.stale=true;throw error;}
+    return native(...args);
+  };
+  h.emit('processBlend','change','lighten');await h.flush();assert.deepEqual(progress,[.1]);
+  page='stack';h.ui.pageChanged();gate.resolve();await h.flush();
+  assert.deepEqual(progress,[.1]);
+  page='process';h.ui.pageChanged();await h.flush();assert.deepEqual(progress,[.1,.1,1]);
+});
+
+test('direct execution still reports upload progress while automatic preview is paused',async()=>{
+  const progress=[],h=processingHarness({report:x=>progress.push(x)}),upload=h.host.upload;
+  h.host.upload=async(...args)=>{args[3](.5);return upload(...args);};
+  h.emit('processSource','change',11);h.elements.get('glowEnabled').checked=true;
+  await h.emit('processExecute','click');assert.ok(progress.includes(.5));assert.equal(h.calls.outputs.length,1);
+});
+
+test('a task id arriving after page exit is canceled without reporting progress on another page',async()=>{
+  let page='process';const h=processingHarness({currentPage:()=>page}),gate=deferred();
+  h.createGate=gate;h.cancelDelayed=true;await h.enableGlow();
+  page='stack';h.ui.pageChanged();const statusCount=h.calls.status.length;
+  gate.resolve();await h.flush();
+  assert.equal(h.jobs.get('job1').cancel,true);
+  assert.equal(h.calls.status.length,statusCount);assert.equal(h.images.has('input1'),true);
+  assert.equal(h.calls.jobs.length,1);
+  h.finish('job1','canceled');await h.tick(150);await h.tick(180);
+  assert.equal(h.calls.jobs.length,1);assert.deepEqual(h.calls.unsafeDeletes,[]);
+  page='process';h.ui.pageChanged();await h.tick(180);
+  assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.uploads.length,1);
+  h.finish('job2');await h.tick(150);
+});
+
+test('a task completing before page-exit cancellation is discarded and returning restarts automatically',async()=>{
+  let page='process';const h=processingHarness({currentPage:()=>page}),gate=deferred();
+  h.pollGate=gate;await h.enableGlow();h.finish('job1');
+  page='stack';h.ui.pageChanged();const displayed=h.calls.native.length,statusCount=h.calls.status.length;
+  gate.resolve();await h.flush();await h.tick(180);
+  assert.equal(h.images.has('resultjob1'),false);assert.equal(h.images.has('input1'),true);
+  assert.equal(h.calls.native.length,displayed);assert.equal(h.calls.status.length,statusCount);
+  page='process';h.ui.pageChanged();await h.tick(180);
+  assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.uploads.length,1);
+  h.finish('job2');await h.tick(150);
+  assert.match(h.elements.get('processPreviewHint').textContent,/已更新/);
+});
+
+test('an old processing error arriving after page exit does not overwrite another tool status',async()=>{
+  let page='process';const h=processingHarness({currentPage:()=>page}),gate=deferred();
+  h.pollGate=gate;await h.enableGlow();
+  page='stack';h.ui.pageChanged();
+  h.jobs.get('job1').state='error';h.jobs.get('job1').error='Old page failure';
+  const statusCount=h.calls.status.length;
+  gate.resolve();await h.flush();
+  assert.equal(h.calls.status.length,statusCount);assert.deepEqual(h.calls.unsafeDeletes,[]);
+  page='process';h.ui.pageChanged();h.emit('process_glow_strength_range','input',2);await h.tick(180);
+  assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.uploads.length,1);
+  h.finish('job2');await h.tick(150);
+  assert.match(h.elements.get('processPreviewHint').textContent,/已更新/);
+});
+
+test('page exit while old native readers finish skips the next source upload',async()=>{
+  let page='process';const h=processingHarness({currentPage:()=>page}),gate=deferred(),native=h.host.canvasStarPreview;
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  h.host.canvasStarPreview=async(...args)=>{
+    await gate.promise;
+    if(!args.at(-1)()){const error=new Error('Superseded');error.stale=true;throw error;}
+    return native(...args);
+  };
+  h.emit('processBackground','change',13);await h.flush();
+  h.emit('processSource','change',12);await h.tick(180);
+  page='stack';h.ui.pageChanged();gate.resolve();await h.flush();
+  assert.equal(h.calls.uploads.length,1);assert.equal(h.calls.jobs.length,1);
+  assert.deepEqual(h.calls.deleted,['resultjob1','input1']);assert.deepEqual(h.calls.unsafeDeletes,[]);
+  page='process';h.ui.pageChanged();await h.tick(180);
+  assert.equal(h.calls.uploads.length,2);assert.equal(h.calls.uploads[1].layerID,12);
+  h.finish('job2');await h.tick(150);
+});
+
+test('an upload waiting to enter the modal callback checks the page before reading pixels',async()=>{
+  let page='process';const h=processingHarness({currentPage:()=>page}),gate=deferred();
+  h.host.core.executeAsModal=async action=>{await gate.promise;return action({});};
+  await h.enableGlow();page='stack';h.ui.pageChanged();gate.resolve();await h.flush();
+  assert.equal(h.calls.uploads.length,0);assert.equal(h.calls.jobs.length,0);
+  page='process';h.ui.pageChanged();await h.tick(180);
+  assert.equal(h.calls.uploads.length,1);assert.equal(h.calls.jobs.length,1);
+  h.finish('job1');await h.tick(150);
+  assert.match(h.elements.get('processPreviewHint').textContent,/已更新/);
 });

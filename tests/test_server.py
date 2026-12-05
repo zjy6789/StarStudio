@@ -62,6 +62,63 @@ def test_canvas_preview_reuses_storage_and_replaces_changed_size(tmp_path):
     assert not (tmp_path / f"{key}.npy").exists()
 
 
+def test_signed_star_upload_preserves_values_and_isolates_ordinary_jobs(tmp_path):
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.token, server.store = 'test', Store(tmp_path)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def api(path, body=None, method='GET', binary=False):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(f'http://127.0.0.1:{server.server_port}'+path, data,
+            headers={'X-Star-Token': 'test'}, method='POST' if data is not None else method)
+        with opener.open(request, timeout=30) as response:
+            return response.read() if binary else json.load(response)
+    try:
+        shape = dict(width=2, height=1, components=4)
+        raw = np.array([[[-.125, .5, 1, .75], [-1, 1e-30, 0, 1]]], dtype='<f4')
+        key = api('/star-sources', shape)['id']
+        assert api(f'/star-sources/{key}?y=0&rows=1', raw.tobytes()) == {'ready': True}
+        np.testing.assert_array_equal(np.frombuffer(api(f'/star-sources/{key}?y=0&rows=1', binary=True), dtype='<f4').view('u4'), raw.ravel().view('u4'))
+        with pytest.raises(urllib.error.HTTPError):
+            api(f'/images/{key}?y=0&rows=1', binary=True)
+        for encoding in ('black', 'gray'):
+            job = wait_for_job(server.store, server.store.job(dict(op='processStars', image=key, settings={}, starEncoding=encoding)))
+            assert job['state'] == 'error'
+        rejected = wait_for_job(server.store, server.store.job(dict(op='extract', image=key)))
+        assert rejected['state'] == 'error' and '专用来源' in rejected['error']
+        done = wait_for_job(server.store, server.store.job(dict(op='processStars', image=key, settings={}, starEncoding='signed')))
+        assert done['state'] == 'done', done
+        np.testing.assert_array_equal(server.store.get(done['result']['image']).view('u4'), raw.view('u4'))
+        api('/star-sources/'+key, method='DELETE')
+        assert key not in server.store.images and not server.store.processing_cache
+    finally:
+        server.shutdown(); server.server_close(); thread.join(timeout=30)
+
+
+@pytest.mark.parametrize('channel,value', [(0, -1.01), (2, 1.01), (0, float('nan')), (1, float('inf')), (3, -.01), (3, 1.01)])
+def test_signed_star_upload_rejects_invalid_block_without_advancing(tmp_path, channel, value):
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.token, server.store = 'test', Store(tmp_path)
+    thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def post(path, body):
+        request = urllib.request.Request(f'http://127.0.0.1:{server.server_port}'+path, body, headers={'X-Star-Token': 'test'})
+        return opener.open(request, timeout=30)
+    try:
+        with post('/star-sources', b'{"width":1,"height":1,"components":4}') as response:
+            key = json.load(response)['id']
+        raw = np.array([[[.1, .2, .3, 1]]], dtype='<f4'); raw[0, 0, channel] = value
+        with pytest.raises(urllib.error.HTTPError) as error:
+            post(f'/star-sources/{key}?y=0&rows=1', raw.tobytes())
+        assert error.value.code == 400
+        entry = server.store.images[key]
+        assert entry['rows'] == 0 and not entry['ready']
+        np.testing.assert_array_equal(entry['data'], 0)
+    finally:
+        server.shutdown(); server.server_close(); thread.join(timeout=30)
+
+
 def wait_for_job(store, key):
     deadline = time.monotonic() + 5
     while store.jobs[key]["state"] in ("queued", "running") and time.monotonic() < deadline:
@@ -121,6 +178,125 @@ def test_jobs_http_rejects_bad_bodies_and_recovers(tmp_path):
         with urllib.request.urlopen(health, timeout=3) as response:
             manifest = json.loads((Path(__file__).resolve().parents[1] / "plugin/manifest.json").read_text(encoding="utf-8"))
             assert json.load(response) == {"ok": True, "version": manifest["version"]}
+    finally:
+        server.shutdown(); server.server_close(); thread.join(timeout=3)
+
+
+def test_starnet_http_endpoints_authenticate_before_inspecting_paths(tmp_path, monkeypatch):
+    calls = []
+    def inspect(path):
+        calls.append(('info', path))
+        return {'installation': {'ready': False, 'missing': ['StarNet2_weights.onnx']}}
+    def discover(current):
+        calls.append(('discover', current))
+        return {'executable': None}
+    monkeypatch.setattr('backend.server.starnet_info', inspect)
+    monkeypatch.setattr('backend.starnet_install.discover_starnet', discover)
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.token = 'test-token'
+    server.store = Store(tmp_path)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def post(path, body, token=None):
+        headers = {'Content-Type': 'application/json'}
+        if token is not None:
+            headers['X-Star-Token'] = token
+        request = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/{path}',
+                                         data=body, headers=headers)
+        return opener.open(request, timeout=3)
+    try:
+        for path in ['starnet-info', 'starnet-discover']:
+            for token in [None, 'incorrect-token']:
+                with pytest.raises(urllib.error.HTTPError) as error:
+                    post(path, b'', token)
+                assert error.value.code == 403
+                assert json.load(error.value)['error']
+        assert calls == []
+        with post('starnet-info', b'{"executable":"test-starnet2.exe"}', server.token) as response:
+            assert json.load(response)['installation']['ready'] is False
+        with post('starnet-discover', b'{"current":"test-starnet++.exe"}', server.token) as response:
+            assert json.load(response) == {'executable': None}
+        assert calls == [('info', 'test-starnet2.exe'), ('discover', 'test-starnet++.exe')]
+        assert server.store.jobs == {}
+    finally:
+        server.shutdown(); server.server_close(); thread.join(timeout=3)
+
+
+def test_ordinary_upload_distinguishes_nonfinite_and_finite_hdr_without_accepting_or_clipping(tmp_path):
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.token = 'test-token'
+    server.store = Store(tmp_path)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def post(path, payload):
+        request = urllib.request.Request(f'http://127.0.0.1:{server.server_port}'+path,
+            data=payload, headers={'X-Star-Token': server.token})
+        return opener.open(request, timeout=3)
+    try:
+        for value in [float('nan'), float('inf'), -float('inf'), -.125, 1.25]:
+            with post('/images', b'{"width":2,"height":1,"components":3}') as response:
+                key = json.load(response)['id']
+            image = np.full((1, 2, 3), .3, dtype='<f4')
+            image[0, 1, 2] = value
+            with pytest.raises(urllib.error.HTTPError) as error:
+                post(f'/images/{key}?y=0&rows=1', image.tobytes())
+            assert error.value.code == 400
+            message = json.load(error.value)['error']
+            assert ('非有限值' in message) == (not np.isfinite(value))
+            assert ('保留原图/母版' in message) == bool(np.isfinite(value))
+            entry = server.store.images[key]
+            assert entry['ready'] is False and entry['rows'] == 0
+            np.testing.assert_array_equal(entry['data'], 0)
+            valid = np.array([[[0., .1, 1.], [.25, .5, .75]]], dtype='<f4')
+            with post(f'/images/{key}?y=0&rows=1', valid.tobytes()) as response:
+                assert json.load(response) == {'ready': True}
+            np.testing.assert_array_equal(server.store.get(key).view('u4'), valid.view('u4'))
+    finally:
+        server.shutdown(); server.server_close(); thread.join(timeout=3)
+
+
+def test_starnet_http_reports_incomplete_installation_and_preserves_current_cpu(tmp_path, monkeypatch):
+    modern = tmp_path / 'modern'
+    modern.mkdir()
+    exe = modern / 'starnet2.exe'
+    exe.write_bytes(b'test executable')
+    (modern / 'LICENSE.txt').write_text('Test license', encoding='utf-8')
+    cpu = tmp_path / 'cpu'
+    cpu.mkdir()
+    current = cpu / 'starnet++.exe'
+    current.write_bytes(b'test executable')
+    (cpu / 'starnet2_weights.pb').write_bytes(b'test weights')
+    monkeypatch.setattr('backend.starnet_install.known_locations', lambda: [exe])
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.token = 'test-token'
+    server.store = Store(tmp_path / 'jobs')
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def post(path, body):
+        request = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/{path}',
+            data=json.dumps(body).encode(), headers={'X-Star-Token': server.token, 'Content-Type': 'application/json'})
+        return opener.open(request, timeout=3)
+    try:
+        with post('starnet-info', {'executable': str(exe)}) as response:
+            info = json.load(response)
+        assert info['installation']['ready'] is False
+        assert info['installation']['missing'] == ['StarNet2_weights.onnx']
+        assert info['license'] == 'Test license'
+        assert len(info['license_sha256']) == 64
+        with post('starnet-discover', {'current': str(current)}) as response:
+            selected = json.load(response)
+        assert selected['executable'] == str(current)
+        assert selected['modern'] is False
+        assert selected['preserved'] is True
+        assert selected['installation']['ready'] is True
+        with pytest.raises(urllib.error.HTTPError) as error:
+            post('starnet-info', {'executable': str(tmp_path / 'missing.exe')})
+        assert error.value.code == 400
+        assert json.load(error.value)['error']
+        assert server.store.jobs == {}
     finally:
         server.shutdown(); server.server_close(); thread.join(timeout=3)
 
@@ -195,7 +371,7 @@ def test_canceled_running_processing_discards_result(tmp_path, monkeypatch):
     store = Store(tmp_path)
     key = store.save(np.full((8, 12, 3), .2, dtype=np.float32))
     started, finish = threading.Event(), threading.Event()
-    def process(image, settings, workdir, scale, progress, cache):
+    def process(image, settings, workdir, scale, progress, cache, canceled):
         started.set()
         assert finish.wait(3)
         return image.copy(), {"reconstructedStars": 0}
@@ -211,11 +387,39 @@ def test_canceled_running_processing_discards_result(tmp_path, monkeypatch):
     assert len(list(tmp_path.glob("*.npy"))) == 1
 
 
+def test_running_processing_cancellation_reaches_expensive_work_before_later_blurs(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    image = np.full((8, 12, 3), .2, dtype=np.float32)
+    key = store.save(image)
+    started, cancel_sent = threading.Event(), threading.Event()
+    obsolete = []
+    def blur(source, sigma, **kwargs):
+        started.set()
+        assert cancel_sent.wait(3)
+        if kwargs.get('canceled', lambda: False)():
+            raise InterruptedError('canceled inside blur')
+        obsolete.append(sigma)
+        return np.zeros_like(source)
+    monkeypatch.setattr('backend.star_processing.gaussian_halo', blur)
+    job_id = store.job(dict(op='processStars', image=key, settings={'glow': {'enabled': True}}))
+    assert started.wait(3)
+    store.jobs[job_id]['cancel'] = True
+    cancel_sent.set()
+    job = wait_for_job(store, job_id)
+    assert job['state'] == 'canceled' and 'result' not in job
+    assert not obsolete, 'Canceled work still completed old Gaussian passes'
+    assert 'glow' not in store.processing_cache
+    assert set(store.images) == {key}
+    np.testing.assert_array_equal(store.get(key), image)
+    following = wait_for_job(store, store.job(dict(op='processStars', image=key, settings={})))
+    assert following['state'] == 'done', following
+
+
 def test_processing_cache_tracks_one_source_and_releases_deleted_input(tmp_path, monkeypatch):
     store = Store(tmp_path)
     inputs = [store.save(np.full((8, 12, 3), value, dtype=np.float32)) for value in (.2, .4)]
     prior = []
-    def process(image, settings, workdir, scale, progress, cache):
+    def process(image, settings, workdir, scale, progress, cache, canceled):
         prior.append(cache.get("glow"))
         cache["glow"] = {"halo": image.copy()}
         return image.copy(), {"reconstructedStars": 0}

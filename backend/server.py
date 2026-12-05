@@ -32,17 +32,22 @@ class Store:
         self.processing_cache = {}
         self.background_models = {}
         self.stretch_sources, self.stretch_results = {}, {}
+        self.protection_masks = {}
+        self.color_models = {}
+        self.denoise_models = {}
 
-    def create(self, w, h, c):
+    def create(self, w, h, c, purpose="image", *, dtype="<f4"):
         if not (0 < w <= 65536 and 0 < h <= 65536 and w*h <= 250_000_000 and c in (1, 2, 3, 4)):
             raise ValueError("无效图像尺寸")
         key = uuid.uuid4().hex
-        a = np.lib.format.open_memmap(self.path / f"{key}.npy", mode="w+", dtype="<f4", shape=(h, w, c))
-        self.images[key] = {"data": a, "rows": 0, "ready": False}
+        a = np.lib.format.open_memmap(self.path / f"{key}.npy", mode="w+", dtype=dtype, shape=(h, w, c))
+        self.images[key] = {"data": a, "rows": 0, "ready": False, "purpose": purpose}
         return key
 
-    def get(self, key):
+    def get(self, key, purpose="image"):
         entry = self.images[key]
+        if entry["purpose"] != purpose:
+            raise ValueError("专用来源不能用于普通图像作业")
         if not entry["ready"]:
             raise ValueError("图像上传尚未完成")
         return entry["data"]
@@ -67,6 +72,11 @@ class Store:
         return key
 
     def delete(self, key):
+        self.protection_masks.pop(key, None)
+        self.color_models.pop(key, None)
+        denoise = self.denoise_models.pop(key, None)
+        if denoise and denoise.get("candidate"):
+            self.delete(denoise["candidate"]["image"])
         self.background_models.pop(key, None)
         self.stretch_sources.pop(key, None)
         self.stretch_results.pop(key, None)
@@ -94,11 +104,21 @@ class Store:
                         from .stacking import stack, inspect
                         if operation == "stackInspect":
                             job["message"] = "读取基准帧预览…"
-                            job["result"] = inspect(request["paths"])
+                            job["result"] = inspect(request["paths"],request.get("reference"))
                         else:
                             def message(text):
                                 job["message"] = text
                             job["result"] = stack(request,self.path,progress,message,lambda:job.get("cancel",False))
+                    elif operation == "stackCrop":
+                        from .stack_crop import crop_stack
+                        job["message"] = "校验母版并保存裁剪副本…"
+                        job["result"] = crop_stack(request,progress,lambda:job.get("cancel",False))
+                    elif operation in ("fitsInspect", "fitsImport"):
+                        from .fits_import import inspect_fits, import_fits
+                        job["message"] = "检查单张FITS数据…" if operation == "fitsInspect" else "保存独立32位线性TIFF…"
+                        canceled = lambda: job.get("cancel", False)
+                        job["result"] = (inspect_fits(request, progress, canceled) if operation == "fitsInspect"
+                                         else import_fits(request, progress, canceled))
                     elif operation in ("prepareInspect", "prepareLinear"):
                         from .linear_preparation import inspect_master, prepare_master
                         job["message"] = "检查线性母版…" if operation == "prepareInspect" else "创建独立的32位范围准备副本…"
@@ -106,15 +126,15 @@ class Store:
                         job["result"] = (inspect_master(request["path"], progress, canceled) if operation == "prepareInspect"
                                          else prepare_master(request, progress, canceled))
                     elif operation in ("stretchInspect", "stretchCheck", "stretchRender", "stretchSave"):
-                        from .protected_stretch import inspect_prepared, prepared_data, check_source, render_stretch, save_stretch
+                        from .protected_stretch import inspect_input, input_data, check_source, render_stretch, save_stretch
                         canceled = lambda: job.get("cancel", False)
                         job["message"] = {"stretchInspect": "读取线性准备副本并建议参数…", "stretchCheck": "检查准备副本是否变化…",
                                           "stretchRender": "计算受保护拉伸…", "stretchSave": "保存独立32位拉伸副本…"}[operation]
                         if operation == "stretchInspect":
-                            info = inspect_prepared(request["path"], request.get("confirmedLinear"), progress, canceled)
+                            info = inspect_input(request["path"], request.get("confirmedLinear"), progress, canceled)
                             image_id = None
                             try:
-                                with prepared_data(info["path"]) as (image, record):
+                                with input_data(info["path"], info.get("inputKind")) as (image, record):
                                     image_id = self.save(image)
                                 check_source(info)
                                 if canceled():
@@ -180,6 +200,114 @@ class Store:
                             except Exception:
                                 self.delete(output_id)
                                 raise
+                    elif operation in ("denoiseFit", "denoiseRender"):
+                        from .background_denoise import noise_model, filter_delta, mix_denoise
+                        from .star_processing import number
+                        image_id = request["image"]
+                        image = self.get(image_id, "denoise-source")
+                        canceled = lambda: job.get("cancel", False)
+                        if canceled():raise InterruptedError("背景降噪已取消")
+                        if operation == "denoiseFit":
+                            previous = self.denoise_models.pop(image_id, None)
+                            if previous and previous.get("candidate"):
+                                self.delete(previous["candidate"]["image"])
+                            scope, target = request.get("scope", "selection"), request.get("target")
+                            if scope == "selection" and not target:
+                                raise ValueError("请先读取背景作用选区")
+                            if scope not in ("selection", "starless") or (scope == "starless" and request.get("confirmedStarless") is not True):
+                                raise ValueError("整层处理需明确确认为无星背景")
+                            target = target if scope == "selection" else None
+                            job["message"] = "估计背景局部噪声…"
+                            model = noise_model(image, self.get(target) if target else None, progress, canceled)
+                            self.denoise_models[image_id] = dict(model=model, target=target)
+                            job["result"] = model
+                        else:
+                            if image_id not in self.denoise_models:
+                                raise ValueError("噪声模型已失效，请重新读取生成")
+                            entry = self.denoise_models[image_id];options = request["options"]
+                            detail = number(options, "detail", .5, 0, 1)
+                            strength = number(options, "strength", .5, 0, 1)
+                            correlated = options.get("correlated", False)
+                            if not isinstance(correlated, bool):raise ValueError("相关色噪选项必须为布尔值")
+                            model = dict(entry["model"], sigma=entry["model"]["backgroundSigma"] if correlated else entry["model"]["sigma"])
+                            if options.get("mode", "chroma") not in ("chroma", "joint") or (color_count(image) == 1 and options.get("mode", "chroma") != "joint"):
+                                raise ValueError("灰度请使用亮度降噪；RGB可选择仅色噪或联合模式")
+                            view = request.get("view", "result")
+                            target = self.get(entry["target"]) if entry["target"] else None
+                            cached = entry.get("candidate")
+                            reused = bool(cached and cached["detail"] == detail and cached["sigma"] == model["sigma"])
+                            computed = False
+                            if strength and model["sigma"] and view == "result" and not reused:
+                                job["message"] = "按背景小块计算NLM；取消在当前块完成后生效…"
+                                candidate_id = self.create(image.shape[1], image.shape[0], color_count(image), "denoise-delta", dtype="<f8")
+                                try:
+                                    candidate = self.images[candidate_id]
+                                    details = filter_delta(image, model, candidate["data"], detail, target, lambda x:progress(.85*x), canceled)
+                                    candidate["data"].flush();candidate.update(ready=True, rows=image.shape[0])
+                                    entry["candidate"] = dict(image=candidate_id, sigma=model["sigma"], **details)
+                                except Exception:
+                                    self.delete(candidate_id);raise
+                                if cached:self.delete(cached["image"])
+                                cached = entry["candidate"];computed = True
+                            job["message"] = "混合完整尺寸降噪预览…"
+                            output_id = self.create(image.shape[1], image.shape[0], image.shape[2])
+                            try:
+                                output = self.images[output_id]
+                                stats = mix_denoise(image, model, self.get(cached["image"], "denoise-delta") if cached else None,
+                                    output["data"], options, target, view, lambda x:progress(.85+.15*x if computed else x), canceled)
+                                output["data"].flush();output.update(ready=True, rows=image.shape[0])
+                                job["result"] = dict(image=output_id, stats=stats, filterReused=reused)
+                            except Exception:
+                                self.delete(output_id);raise
+                    elif operation in ("colorFit", "colorRender"):
+                        from .sky_color import fit_color, render_color
+                        image_id = request["image"]
+                        image = self.get(image_id, "color-source")
+                        canceled = lambda: job.get("cancel", False)
+                        if operation == "colorFit":
+                            self.color_models.pop(image_id, None)
+                            job["message"] = "分析指定天空背景颜色…"
+                            protection = request.get("protection")
+                            model = fit_color(image, self.get(request["sampling"]), self.get(protection) if protection else None, progress, canceled)
+                            self.color_models[image_id] = dict(model=model, protection=protection)
+                            job["result"] = model
+                        else:
+                            job["message"] = "计算完整尺寸受保护颜色…"
+                            if image_id not in self.color_models:
+                                raise ValueError("颜色模型已失效，请重新生成取样建议")
+                            cached = self.color_models[image_id]
+                            output_id = self.create(image.shape[1], image.shape[0], image.shape[2])
+                            try:
+                                entry = self.images[output_id]
+                                stats = render_color(image, cached["model"], entry["data"], request["options"],
+                                                     self.get(cached["protection"]) if cached["protection"] else None,
+                                                     request.get("view", "result"), progress, canceled)
+                                entry["data"].flush()
+                                entry.update(ready=True, rows=image.shape[0])
+                                job["result"] = dict(image=output_id, stats=stats)
+                            except Exception:
+                                self.delete(output_id)
+                                raise
+                    elif operation in ("maskGenerate", "maskSave"):
+                        from .protection_masks import make_mask, save_mask
+                        canceled = lambda: job.get("cancel", False)
+                        if operation == "maskGenerate":
+                            job["message"] = "生成完整尺寸保护蒙版…"
+                            options = request["options"]
+                            purpose = "image" if options.get("mode") == "subject" else "mask-source"
+                            image, details = make_mask(self.get(request["image"], purpose), options, progress, canceled)
+                            output_id = self.save(image)
+                            if canceled():
+                                self.delete(output_id)
+                                raise InterruptedError("蒙版生成已取消")
+                            self.protection_masks[output_id] = details
+                            job["result"] = dict(details, image=output_id)
+                        else:
+                            job["message"] = "保存32位灰度蒙版副本…"
+                            image_id = request["image"]
+                            if image_id not in self.protection_masks:
+                                raise ValueError("蒙版结果已失效，请重新生成")
+                            job["result"] = save_mask(self.get(image_id), self.protection_masks[image_id], request["output"], canceled)
                     elif operation == "processStars":
                         from .star_processing import process_stars, curve_values
                         if job.get("cancel"):
@@ -193,7 +321,9 @@ class Store:
                             self.processing_cache.clear()
                             self.processing_cache["source"] = source
                         options = {"encoding": encoding} if encoding != "black" else {}
-                        output, details = process_stars(self.get(request["image"]), request["settings"],
+                        options["canceled"] = lambda: job.get("cancel", False)
+                        purpose = "star-source" if encoding == "signed" and self.images[request["image"]]["purpose"] == "star-source" else "image"
+                        output, details = process_stars(self.get(request["image"], purpose), request["settings"],
                                                        self.path, scale, progress, self.processing_cache, **options)
                         if job.get("cancel"):
                             job["state"] = "canceled"
@@ -252,9 +382,11 @@ class Store:
                         raise ValueError("未知操作")
                     job.update(state="done", progress=1)
             except Exception as e:
-                if operation in ("processStars", "prepareInspect", "prepareLinear", "backgroundFit", "backgroundRender", "stretchInspect", "stretchCheck", "stretchRender", "stretchSave") and job.get("cancel"):
+                if operation in ("fitsInspect", "fitsImport", "denoiseFit", "denoiseRender", "colorFit", "colorRender", "maskGenerate", "maskSave", "stackCrop", "processStars", "prepareInspect", "prepareLinear", "backgroundFit", "backgroundRender", "stretchInspect", "stretchRender", "stretchSave") and job.get("cancel"):
                     job["state"] = "canceled"
                 else:
+                    if operation == "stack" and getattr(e,"failed_file",None):
+                        job.update(failedFile=e.failed_file,alignment=e.alignment)
                     job.update(state="error", error=str(e))
         threading.Thread(target=run, daemon=True).start()
         return key
@@ -307,11 +439,16 @@ class Handler(BaseHTTPRequestHandler):
             if length < 0 or length > 64*1024*1024:
                 raise ValueError("请求过大，请分块上传")
             body = self.rfile.read(length) if self.command == "POST" else b""
-            if self.command == "POST" and parts == ["images"]:
+            image_purposes = {"images": "image", "mask-sources": "mask-source", "color-sources": "color-source", "denoise-sources": "denoise-source", "star-sources": "star-source"}
+            if self.command == "POST" and len(parts) == 1 and parts[0] in image_purposes:
                 r = json.loads(body)
-                self.reply({"id": store.create(int(r["width"]), int(r["height"]), int(r["components"]))})
-            elif len(parts) == 2 and parts[0] == "images":
+                self.reply({"id": store.create(int(r["width"]), int(r["height"]), int(r["components"]),
+                                              image_purposes[parts[0]])})
+            elif len(parts) == 2 and parts[0] in image_purposes:
                 key = parts[1]
+                purpose = image_purposes[parts[0]]
+                if store.images[key]["purpose"] != purpose:
+                    raise ValueError("图像来源类型与入口不符")
                 if self.command == "POST":
                     entry = store.images[key]
                     a = entry["data"]
@@ -321,7 +458,14 @@ class Handler(BaseHTTPRequestHandler):
                     if len(body) != rows*a.shape[1]*a.shape[2]*4:
                         raise ValueError("图像块字节数不符")
                     block = np.frombuffer(body, dtype="<f4").reshape(rows, a.shape[1], a.shape[2])
-                    validate_image(block)
+                    if purpose == "star-source":
+                        from .star_processing import validate_star_source
+                        validate_star_source(block)
+                    elif purpose != "image":
+                        from .protection_masks import validate_source
+                        validate_source(block)
+                    else:
+                        validate_image(block)
                     a[y:y+rows] = block
                     entry["rows"] += rows
                     entry["ready"] = entry["rows"] == a.shape[0]
@@ -329,7 +473,7 @@ class Handler(BaseHTTPRequestHandler):
                         a.flush()
                     self.reply({"ready": entry["ready"]})
                 elif self.command == "GET":
-                    a = store.get(key)
+                    a = store.get(key, purpose)
                     y, rows = int(q.get("y", 0)), int(q.get("rows", 128))
                     if y < 0 or rows <= 0 or y+rows > a.shape[0] or rows*a.shape[1]*a.shape[2]*4 > 64*1024*1024:
                         raise ValueError("无效图像块范围")
@@ -339,6 +483,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply({"ok": True})
             elif self.command == "POST" and parts == ["starnet-info"]:
                 self.reply(starnet_info(json.loads(body)["executable"]))
+            elif self.command == "POST" and parts == ["starnet-discover"]:
+                from .starnet_install import discover_starnet
+                self.reply(discover_starnet(json.loads(body).get("current", "")))
             elif self.command == "POST" and parts == ["jobs"]:
                 self.reply({"id": store.job(json.loads(body))})
             elif len(parts) == 2 and parts[0] == "jobs" and self.command in ("GET", "DELETE"):
