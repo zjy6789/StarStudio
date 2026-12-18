@@ -113,24 +113,16 @@ function writeRows(meta) {
   return Math.min(512, Math.max(1, Math.floor(32*1024*1024/(meta.width*meta.components*4))));
 }
 
-async function readStarResult(result, meta, api, isCurrent) {
-  // Only negotiate for PS16 output. Retain no response buffers after the
-  // write finishes. Larger images keep the bounded streaming path.
-  if(result?.packed16!==true || meta.size!==16 || meta.starEncoding==='signed' ||
-     meta.width*meta.height*meta.components*2>200*1024*1024) return null;
-  const bands=[],step=writeRows(meta);
+async function readStripes(height,step,fetchStripe) {
   // Let one stripe travel while the bridge packs the next. Drain both
   // requests before the controller can release the shared result.
-  let next=0,failed=null;
+  let next=0,failed=null,stopped=false;
   async function read() {
     try {
-      while(!failed && next<meta.height) {
-        if(!isCurrent()) throw Object.assign(new Error('预览设置已更新。'),{stale:true});
-        const y=next,rows=Math.min(step,meta.height-y);
+      while(!failed && !stopped && next<height) {
+        const y=next;
         next+=step;
-        const buffer=await api('/images/'+result.image+'?y='+y+'&rows='+rows+'&format=u16',undefined,true);
-        if(buffer.byteLength!==meta.width*rows*meta.components*2) throw Error('星点结果数据长度不符，请检查后台版本。');
-        bands[y/step]=new Uint16Array(buffer);
+        if(!await fetchStripe(y,Math.min(step,height-y))) stopped=true;
       }
     } catch(error) {
       if(!failed) failed=error || new Error('星点结果读取失败。');
@@ -138,6 +130,22 @@ async function readStarResult(result, meta, api, isCurrent) {
   }
   await Promise.all([read(),read()]);
   if(failed) throw failed;
+  return !stopped;
+}
+
+async function readStarResult(result, meta, api, isCurrent) {
+  // Only negotiate for PS16 output. Retain no response buffers after the
+  // write finishes. Larger images keep the bounded streaming path.
+  if(result?.packed16!==true || meta.size!==16 || meta.starEncoding==='signed' ||
+     meta.width*meta.height*meta.components*2>200*1024*1024) return null;
+  const bands=[],step=writeRows(meta);
+  await readStripes(meta.height,step,async(y,rows)=>{
+    if(!isCurrent()) throw Object.assign(new Error('预览设置已更新。'),{stale:true});
+    const buffer=await api('/images/'+result.image+'?y='+y+'&rows='+rows+'&format=u16',undefined,true);
+    if(buffer.byteLength!==meta.width*rows*meta.components*2) throw Error('星点结果数据长度不符，请检查后台版本。');
+    bands[y/step]=new Uint16Array(buffer);
+    return true;
+  });
   return bands;
 }
 
@@ -241,12 +249,15 @@ async function readStarBasis(image,meta,api,isCurrent,neutral=false,exact=null,a
     return bands;
   }
   if(neutral) bands[0]=null;
-  for(let end=neutral?1:0;end<=1;end++) for(let y=0;y<height;y+=step) {
-    if(!isCurrent()) return null;
-    const rows=Math.min(height-y,step);
-    const buffer=await api('/star-basis/'+image+'?end='+end+'&y='+y+'&rows='+rows+query,undefined,true);
-    if(!isCurrent() || buffer.byteLength!==width*rows*6) return null;
-    bands[end].push({y,rows,raw:new Uint16Array(buffer)});
+  for(let end=neutral?1:0;end<=1;end++) {
+    const complete=await readStripes(height,step,async(y,rows)=>{
+      if(!isCurrent()) return false;
+      const buffer=await api('/star-basis/'+image+'?end='+end+'&y='+y+'&rows='+rows+query,undefined,true);
+      if(!isCurrent() || buffer.byteLength!==width*rows*6) return false;
+      bands[end][y/step]={y,rows,raw:new Uint16Array(buffer)};
+      return true;
+    });
+    if(!complete) return null;
   }
   return bands;
 }

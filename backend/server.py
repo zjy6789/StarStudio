@@ -214,11 +214,11 @@ class Store:
 
     def basis_band(self, key, end, y, rows, mode=None):
         from .star_processing import star_basis_band, star_basis_changes
-        # Do not queue stale stripes behind a new processing job.
-        if not self.worker.acquire(blocking=False):
-            raise ValueError("预览缓存正在更新")
-        try:
-            with self.basis_lock:
+        # Serialize packing with other stripes, never wait for a new job.
+        with self.basis_lock:
+            if not self.worker.acquire(blocking=False):
+                raise ValueError("预览缓存正在更新")
+            try:
                 basis = self.basis
                 if not basis or basis['image'] != key:
                     raise ValueError("预览缓存已失效")
@@ -241,8 +241,8 @@ class Store:
                         return b'\xff'*4
                     return len(changes).to_bytes(4, 'little')+changes.tobytes()
                 return star_basis_band(image, self.processing_cache, params, end, slice(y, y+rows))
-        finally:
-            self.worker.release()
+            finally:
+                self.worker.release()
 
     def status(self, key, wait):
         job = self.jobs[key]

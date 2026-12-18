@@ -895,6 +895,42 @@ test('dense endpoints use ordinary full bands and bad sparse offsets never reach
   assert.equal(h.writes.length,0);
 });
 
+test('full RGB16 basis overlaps two reads per endpoint and keeps each stripe at its own row',async()=>{
+  const h=setup(),meta={...h.meta,width:8,height:1025},pending=[],reads=[];
+  const api=path=>new Promise(resolve=>{
+    const params=new URL('http://localhost'+path).searchParams;
+    const y=+params.get('y'),rows=+params.get('rows'),end=+params.get('end');
+    reads.push([end,y]);
+    pending.push(()=>resolve(new Uint16Array(8*3*rows).fill(end*2000+y).buffer));
+  });
+  const task=h.host.readStarBasis('id',meta,api,()=>true);
+  for(const end of [0,1]) {
+    await new Promise(setImmediate);
+    assert.deepEqual(reads.splice(0),[[end,0],[end,512]]);
+    pending[1]();
+    await new Promise(setImmediate);
+    assert.deepEqual(reads.splice(0),[[end,1024]]);
+    pending[2]();pending[0]();pending.length=0;
+  }
+  const bands=await task;
+  for(const end of [0,1]) {
+    assert.deepEqual(Array.from(bands[end],b=>[b.y,b.rows,b.raw[0]]),
+      [[0,512,end*2000],[512,512,end*2000+512],[1024,1,end*2000+1024]]);
+  }
+});
+
+test('a truncated RGB16 basis drains the pending stripe before giving up',async()=>{
+  const h=setup(),meta={...h.meta,width:8,height:1025};
+  let calls=0,finish,settled=false;
+  const api=async()=>++calls===1?new ArrayBuffer(4):new Promise(resolve=>{finish=resolve;});
+  const task=h.host.readStarBasis('id',meta,api,()=>true,true).then(bands=>{settled=true;return bands;});
+  await new Promise(setImmediate);
+  assert.equal(calls,2);assert.equal(settled,false);
+  finish(new Uint16Array(8*3*512).buffer);
+  assert.equal(await task,null);
+  assert.equal(calls,2);
+});
+
 test('partial, stale or oversized preview downloads cannot start an installation',async()=>{
   const h=setup();let reads=0,current=true;
   const read=(meta,api)=>h.host.readStarBasis('id',meta,api,()=>current);

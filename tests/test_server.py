@@ -667,6 +667,38 @@ def test_changed_basis_only_for_negotiated_packed_results_of_current_source(tmp_
         store.basis_band(key, 'changes', 0, 1)
 
 
+def test_two_basis_reads_serialize_but_do_not_wait_for_a_new_job(tmp_path, monkeypatch):
+    from backend import star_processing
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+    store = Store(tmp_path)
+    src = store.save(np.ones((8, 12, 4), dtype=np.float32))
+    result = wait_for_job(store, store.job(dict(op="processStars", image=src, reductionBasis=True,
+                                                 settings={'reduction': {'enabled': True}})))['result']
+    key = result['image']
+    started, finish = threading.Event(), threading.Event()
+    original = star_processing.star_basis_band
+
+    def stripe(*args):
+        started.set()
+        assert finish.wait(5)
+        return original(*args)
+
+    monkeypatch.setattr(star_processing, 'star_basis_band', stripe)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(store.basis_band, key, 1, 0, 5)
+        assert started.wait(3)
+        second = pool.submit(store.basis_band, key, 1, 5, 3)
+        try:
+            with pytest.raises(TimeoutError):
+                second.result(timeout=.1)
+        finally:
+            finish.set()
+        assert first.result().shape == (5, 12, 3)
+        assert second.result().shape == (3, 12, 3)
+    with store.worker, pytest.raises(ValueError, match='正在更新'):
+        store.basis_band(key, 1, 0, 5)
+
+
 @pytest.mark.parametrize("delete_source", [True, False])
 def test_reduction_basis_deletion_waits_only_for_inflight_stripe(tmp_path, monkeypatch, delete_source):
     from backend import star_processing

@@ -172,3 +172,12 @@ Windows 只监控当前测试进程。通过 [PDH](https://learn.microsoft.com/e
 
 - joint-band-cpu19.json，四轮交错，生成整幅 16 位辉光层中位数 575→184 ms，最大缩星层 404→212 ms。仅采用原位运算和通道转换分别为 378 / 251 ms。各轮像素 SHA-256 一致。另有只读缓存、大条带、不整除行宽、稀疏和稠密共存等自动化用例。
 - pair-joint-full19 / stripe-joint-full19，真实控制器和 HTTP，模拟 Photoshop，均使用 tools.p0_flow --glow --switch-tools --verify。第一次写完到两层都准备好 1940→1316 ms，第二次只更新辉光 892→583 ms，后台累计峰值工作集均约 2429 MiB。7 次改强度、切换卡片、查看原图及复制精算层没有额外像素传输。三张快速层和两次测试的末次结果摘要逐一相同。单组观测，不含实际画布。
+
+### 传输与无损压缩对照
+
+参考 [OpenEXR ZIP 预处理](https://github.com/AcademySoftwareFoundation/openexr/blob/main/src/lib/OpenEXRCore/internal_zip.c)、[Apache Parquet 的字节拆分](https://github.com/apache/parquet-format/blob/master/Encodings.md) 的高低字节分流思路。取同一张实拍的两个 RGB16 端点，每层 146,991,360 字节，每次切 329 行。逐带使用 zlib 1.3.1 级别 1，改变测试顺序共两遍，每块反向恢复逐值核对。只比较原始流和按字节平面拆开的流，未使用 EXR 预测器或引入文件格式。
+
+- compression19.json。原始压缩后缩星 47.3 MB、光场 55.6 MB，单层编码耗时 1276–1408 ms。先拆分后分别 39.7、38.4 MB，编码 1056–1087 ms、解码和还原 500–523 ms。仅编码已慢于本机不压缩传完整层，未加入产品。没有测 UXP 解压，不能外推至所有编解码器。
+- 保留现有精度、条带上限和顺序。复用正式结果的双请求读法，一块传送时打包下一块。服务端让短读在同一把锁内依次打包，处理作业占用时立即放弃快速图层。客户端核对长度、按行归位，出错或过期时收齐已发出的请求后再释放。稀疏增量涉及原始缓存的复用和退回整图，保留串行。
+- basis-transfer19.json。真实后端、同一份预热结果、Node 24.14 各执行四次 366c0c6 与新读取函数，轮换先后次序，计到读入数组为止，计时后逐层核对 SHA-256。两层 1032→614 ms、单独辉光 477→283 ms，均取中位数。这里包含按块打包，不含 PS 操作。
+- overlap-joint-full19.json，与 stripe-joint-full19.json 比较，控制器到真实 HTTP、模拟 PS 写回且含校验。首次精算写完到双层就绪 1316→922 ms，随后辉光刷新 583→411 ms。末次改动至局部写入 254 ms、全图 3144 ms。与最初的 pair-joint-full19 相比，输入、参数、3 张快速层、末次精算和传输字节数全部相同。无面板、无画布，不能当作可见延迟。
