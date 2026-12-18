@@ -55,6 +55,46 @@ def test_joint_uses_full_frame_guard_and_light_for_every_crop(tmp_path):
     assert not (tmp_path/'bad').exists()
 
 
+def test_blind_pairs_retain_the_full_frame_profile_and_match_the_original_pixel_views(tmp_path):
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    stars = np.tile((points()*65535).astype(np.uint16), (3, 2, 1))
+    sky = np.full_like(stars, 8732)
+    for name, pixels in [('stars', stars), ('StarStudio-P0-sky', sky)]:
+        tifffile.imwrite(tmp_path/(name+'.tif'), pixels, photometric='rgb', iccprofile=icc)
+    out = tmp_path/'盲比'
+    report = measure(tmp_path, out, [(15, 8, 311, 270), (182, 205, 160, 128)],
+                     start=.35, end=.45, glow=.5, joint=True, blind=True)
+    full = {}
+    for variant in ('A', 'B'):
+        with tifffile.TiffFile(out/'blind'/(variant+'.tif')) as file:
+            assert file.pages[0].tags.valueof(34675) == icc
+            values = file.asarray()
+            assert values.shape == stars.shape and values.dtype == np.uint16
+            full[variant] = values
+    assert not np.array_equal(full['A'], full['B'])
+    delta = np.abs(full['A'].astype(np.int32)-full['B'])
+    stats = report['fullDifference16']
+    assert stats['channels'] == stars.size and stats['max'] == delta.max()
+    assert stats['mean'] == pytest.approx(delta.mean())
+    answer = json.loads((out/'answers.json').read_text(encoding='utf8'))
+    assert set(answer) == {'full', 'view-01.tif', 'view-02.tif'}
+    for row in report['rows']:
+        name = row['file']
+        x, y, r, b = row['box']
+        _, _, fast, exact = np.split(tifffile.imread(out/name), 4, axis=1)
+        for letter, half in zip('AB', np.split(tifffile.imread(out/'blind'/name), 2, axis=1)):
+            first = (letter == answer[name]) == ('A' == answer['full'])
+            np.testing.assert_array_equal(half, full['A' if first else 'B'][y:b, x:r])
+            np.testing.assert_allclose(half, exact if answer[name] == letter else fast, atol=1, rtol=0)
+    with pytest.raises(ValueError, match='joint'):
+        measure(tmp_path, tmp_path/'no', [(0, 0, 120, 150)], blind=True)
+    assert not (tmp_path/'no').exists()
+    with pytest.raises(ValueError, match='reject'):
+        measure(tmp_path, tmp_path/'blocked', [(0, 0, 120, 150)], start=0., end=1.,
+                radius=4., glow=.5, joint=True, blind=True)
+    assert not (tmp_path/'blocked').exists()
+
+
 @pytest.mark.parametrize('empty', [False, True])
 def test_quality_compares_one_sky_profile_and_native_pixel_crops_without_touching_source(tmp_path, empty):
     icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
