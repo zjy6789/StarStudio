@@ -120,3 +120,16 @@ Photoshop 脚本 tools.p0_host --size 1024 --vary-glow，host39/host-17976031366
 2026-12-18，在 RGB16 实拍图切换端点时，隐藏组被删除，两个可见的 Normal 子层却出现在文档顶层。中心 768² 有 1,769,341 个通道值改变，最大误差 56,479。与 [Adobe 开发者社区的复现](https://forums.creativeclouddeveloper.com/t/deleting-a-group-doesnt-delete-group-contents/2875) 及 [2025 年的后续报告](https://forums.creativeclouddeveloper.com/t/whats-the-most-reliable-way-to-remove-a-layer-and-all-its-contents/11320) 一致。[Layer 接口](https://developer.adobe.com/photoshop/uxp/ps_reference/classes/layer/) 暴露组的子层列表。这里的组只有本插件临时建立的一层深度，因此直接取子层快照、逐个删除、最后移除空组，不依赖选择状态或未公开的删除选项。只作用于通过所有权检查的预览文档，整个操作仍在一次可回滚事务内。
 
 测试替身同步模拟组被解散时子层上浮。修改前切换背景和重建快速组两个断言失败。修改后实机连续更换缩星、辉光、缩星和联动端点，四次准备期间中心与全精度画面逐像素相同，正式应用后一次撤销恢复源合成。记录位于本地 `host43/host-1797605601529.json` 和 `host43/host-1797605653511.json`。
+
+## 可直接对读的缩星和辉光实现
+
+在 2026-12-18 复核 [StarBeautifier 源码](https://github.com/adrianranfft/StarBeautifier/blob/c6c4adce174994e687688c5dec7aab2da1665036/StarBeautifier.py) 和同一提交的 [GPLv3 许可](https://github.com/adrianranfft/StarBeautifier/blob/c6c4adce174994e687688c5dec7aab2da1665036/LICENSE)。这是一份依赖 Siril、星表和天球坐标的脚本，项目根目录也有 GPLv3 许可证。这里仅引用方案和试验入口，未把脚本、数据表、Siril 或新依赖加入插件。若以后取用源文件，须保留上游版权许可、标明改动、检查依赖的许可与发布条件。
+
+| 可复用的上游实现 | 建议在真实星野图中怎么比较 |
+| --- | --- |
+| [定位和测量](https://github.com/adrianranfft/StarBeautifier/blob/c6c4adce174994e687688c5dec7aab2da1665036/StarBeautifier.py#L517-L558)、[星表配准](https://github.com/adrianranfft/StarBeautifier/blob/c6c4adce174994e687688c5dec7aab2da1665036/StarBeautifier.py#L620-L697) | 亮度径向剖面用局部背景和同心环中位数，能减小邻星污染。常规 PS 图层不保证含 WCS，默认从缩星前的本地图层用 [SEP 分离邻星](https://sep.readthedocs.io/en/stable/api/sep.extract.html) 建立坐标与编号。无需发送拍摄位置或访问在线星表。对密集双星和边缘彗差另分组 |
+| [亮星保护与等比例缩放](https://github.com/adrianranfft/StarBeautifier/blob/c6c4adce174994e687688c5dec7aab2da1665036/StarBeautifier.py#L741-L787) | 借鉴只保护径向轮廓能解释的亮度，不把整片星区圈进蒙版。亮度幂律会同时压暗弱星，不能直接替换控制半径的缩星。与现有形态学方法及 [Siril 的缩星流程](https://siril.org/tutorials/star-reduction/) 在相近总通量或相近半光径下分别比较，避免把变暗当成变小 |
+| [按星等平滑筛选与缓存](https://github.com/adrianranfft/StarBeautifier/blob/c6c4adce174994e687688c5dec7aab2da1665036/StarBeautifier.py#L698-L735) | 未标定的照片用本图通量、峰值、形状和 [半光径](https://sep.readthedocs.io/en/stable/api/sep.flux_radius.html) 排序。不能把已拉伸 RGB 排名解释为物理星等。星点编号保持固定，记录缩星前后是否换了入选对象 |
+| [颜色、三尺度扩散和边缘处理](https://github.com/adrianranfft/StarBeautifier/blob/c6c4adce174994e687688c5dec7aab2da1665036/StarBeautifier.py#L805-L881) | 测量半径决定光晕尺寸，有限范围内平滑归零。上游的核心窗口均色在饱和、彩边及拥挤星区有风险。先用 [SEP 环形测光与分割掩码](https://sep.readthedocs.io/en/stable/api/sep.sum_circann.html) 排除邻星，借鉴 [Photutils 的局部背景估计](https://photutils.readthedocs.io/en/3.1.1/api/photutils.background.LocalBackground.html)，在未饱和环带检验不同方向的颜色一致性。没有可靠样本就使用中性光，不能以星名补色 |
+
+进入 P1 前先保存 P0 的同图精算、固定候选表、邻星与饱和标记、弱星峰值、通量、半光径、RGB 比例和耗时。以同一批输入比较上游原方法、现有方法和改进候选，分别给出密集和稀疏区的实拍原像素对照。没有目标星的图像作为误检对照。未经实测，不把这些候选的速度与画质写成产品承诺。
