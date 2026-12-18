@@ -7,6 +7,7 @@ from backend.algorithms import separate
 from backend.star_processing import process_stars
 from tools.p0_fixture import prepare, read_rgb16, script_source
 from tools.p0_host import prepare_host
+from tools.p0_regions import measure as measure_regions
 from tools.p0_visible import analyze
 
 
@@ -73,6 +74,22 @@ def test_standalone_host_exercise_includes_real_host_and_exact_crops(tmp_path, g
         np.testing.assert_array_equal(np.fromfile(out/f'exact-{amount}.u16', '<u2'),
                                       np.floor(expected.astype(np.float64)*65535+.5).ravel())
     assert all((out/f'end-{k}.u16').stat().st_size == 64*64*6 for k in (0, 1))
+
+
+def test_bounded_region_measurement_retains_only_aggregate_statistics(tmp_path):
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    path = tmp_path/'星点.tif'
+    pixels = np.random.default_rng(50).integers(0, 65536, (200, 215, 3), dtype=np.uint16)
+    tifffile.imwrite(path, pixels, photometric='rgb', iccprofile=profile)
+    report = measure_regions(path, [(85, 91)], radius=1, poll_ms=10)
+    rows = report['rows']
+    assert [r['name'] for r in rows] == ['first', 'reduction', 'changeHalo', 'strength', 'reductionWithGlow']
+    for row in rows:
+        assert row['doneMs'] > 0
+        if 'deliveredMs' in row:
+            assert 0 < row['readyMs'] <= row['deliveredMs'] <= row['doneMs']
+            assert row['bytes'] == 85*91*8 and row['maxCode'] == 0
+    np.testing.assert_array_equal(tifffile.imread(path), pixels)
 
 
 def test_visual_metric_requires_observed_changes_and_calibration():
