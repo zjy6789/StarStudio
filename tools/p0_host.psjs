@@ -112,10 +112,19 @@ try {
   const disk={};
   for(const name of ['input.f32','exact-35.u16','exact-70.u16','exact-70.f32','end-0.u16','end-1.u16'])
     disk[name]=await (await fs.getEntryWithUrl(root+'/'+name)).read({format:storage.formats.binary});
+  if(glow) for(let y=0;y<doc.height;y+=512) {
+    const name='changes-'+y+'.bin';
+    disk[name]=await (await fs.getEntryWithUrl(root+'/'+name)).read({format:storage.formats.binary});
+  }
   async function api(url) {
     report.reads++;
     const key=url.split('?')[0].split('/')[2];
     const end=/[?&]end=(\d)/.exec(url), y=Number(/[?&]y=(\d+)/.exec(url)[1]), rows=Number(/rows=(\d+)/.exec(url)[1]);
+    if(url.includes('end=changes')) {
+      const buffer=disk['changes-'+y+'.bin'];
+      report.changeBytes=(report.changeBytes || 0)+buffer.byteLength;
+      return buffer;
+    }
     const packed=url.includes('&format=u16');
     const name=end?'end-'+end[1]+'.u16':key+(packed?'.u16':'.f32'),stride=meta.width*(end?6:packed?8:16);
     return disk[name].slice(y*stride,(y+rows)*stride);
@@ -157,10 +166,11 @@ try {
   check(report.upload.diff.max===0 && packed.bytes<=legacy.bytes/2,'Equivalent PS16 upload');
   meta.sourceKey='P0:'+history;meta.layerID=stars.id;meta.starEncoding='black';
   const bg={doc,layer:sky,key:history};
-  const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:true});
-  let state=null,preview=null;
+  const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:true,basisChanges:glow && amount===35});
+  let state=null,preview=null,referenceBands;
   async function show(amount) {
-    state=await host.canvasStarPreview(state,amount?result(amount):null,meta,bg,'screen',api,noop,current);
+    state=await host.canvasStarPreview(state,amount?result(amount):null,meta,bg,'screen',api,noop,current,
+      bands=>{referenceBands=bands;});
     preview=app.documents.find(d=>d.id===state.docID);
     if(state.docID===doc.id || !preview) throw Error('Wrong preview document');
     owned.add(preview.id);
@@ -173,7 +183,17 @@ try {
   await step('warm');
   const neutral=!glow && (!interval || interval[0]===0);
   const before=report.reads,t0=Date.now();
-  const bands=await host.readStarBasis('exact-35',meta,api,current,neutral);
+  const bands=await host.readStarBasis('exact-35',meta,api,current,neutral,referenceBands);
+  if(glow) {
+    check(report.changeBytes>0,'Changed pixels fetched');
+    for(let end=0;end<=1;end++) {
+      const raw=new Uint16Array(disk['end-'+end+'.u16']);
+      for(const part of bands[end]) {
+        const offset=part.y*meta.width*3;
+        check(diff(part.raw,raw.subarray(offset,offset+part.rows*meta.width*3)).max===0,'Endpoint '+end+' stripe '+part.y);
+      }
+    }
+  }
   report.basisReads=report.reads-before;
   state.basis=await host.installStarBasis(state,'P0',bands,meta,current,interval?'glow':'reduction');
   report.warmMs=Date.now()-t0;

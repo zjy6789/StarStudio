@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import tifffile
 
-from backend.star_processing import encode16, process_stars, star_basis, star_basis_band
+from backend.star_processing import encode16, process_stars, star_basis, star_basis_band, star_basis_changes
 
 
 def prepare_host(folder, out, size=768, glow=False, vary_glow=False, region=False, save=False):
@@ -49,6 +49,11 @@ def prepare_host(folder, out, size=768, glow=False, vary_glow=False, region=Fals
                 basis = star_basis(pixels, settings, cache)
             for end in (0, 1):
                 star_basis_band(pixels, cache, basis, end, slice(None)).tofile(out/f'end-{end}.u16')
+            if glow:
+                for y in range(0, size, 512):
+                    changed = star_basis_changes(pixels, cache, basis, slice(y, y+512))
+                    raw = b'\xff'*4 if changed is None else len(changed).to_bytes(4, 'little')+changed.tobytes()
+                    (out/f'changes-{y}.bin').write_bytes(raw)
     template = Path(__file__).with_suffix('.psjs')
     host = (template.parents[1]/'plugin/host.js').read_text(encoding='utf8')
     script = template.read_text(encoding='utf8').replace('/* HOST_MODULE */', host)
