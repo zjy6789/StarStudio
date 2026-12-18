@@ -39,10 +39,20 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   }
   const remove=(key,path='/images')=>key?api(path+'/'+key,undefined,false,'DELETE').catch(()=>{}):Promise.resolve();
   const processingReport=progress=>{if(currentPage()==='process') report(progress);};
-  async function uploadSource(target) {
+  async function uploadSource(target,applying=false) {
     const path=target.info.starEncoding==='signed'?'/star-sources':'/images';
     const uploadAPI=(url,...args)=>api(url.replace(/^\/images(?=\/|$)/,path),...args);
-    return {...await host.upload(target.doc,target.layer,uploadAPI,processingReport),path};
+    const current=()=>applying || (!paused && !selectionError && currentPage()==='process' &&
+      desired?.enabled && desired.info.sourceKey===target.info.sourceKey && desired.info.starEncoding===target.info.starEncoding);
+    if(!current()) return null;
+    try {
+      const data=await host.upload(target.doc,target.layer,uploadAPI,processingReport,{history:target.history,current});
+      return {...data,path,starEncoding:target.info.starEncoding};
+    } catch(e) {
+      if(applying || !e.stale) throw e;
+      if(!paused && !selectionError && currentPage()==='process') schedule();
+      return null;
+    }
   }
   function selection() {
     const {doc,layer}=selectedLayer('processSource');
@@ -381,14 +391,11 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(last?.key===target.key) return;
       await ensureService();
       if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) return;
-      if(meta?.sourceKey!==target.info.sourceKey) {
+      if(meta?.sourceKey!==target.info.sourceKey || meta.starEncoding!==target.info.starEncoding) {
         await clearImages();
         if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) return;
         status('正在读取完整星点图层…');
-        meta=await native(()=>host.core.executeAsModal(()=>{
-          if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) return null;
-          return uploadSource(target);
-        },{commandName:'读取完整星点图层'}));
+        meta=await native(()=>uploadSource(target));
         if(meta===null) return;
         meta.sourceKey=target.info.sourceKey;
       }
@@ -433,9 +440,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     let output,result,temporary=false;
     try {
       if(target.enabled) {
-        if(meta?.sourceKey!==target.info.sourceKey) {
+        if(meta?.sourceKey!==target.info.sourceKey || meta.starEncoding!==target.info.starEncoding) {
           await clearImages();
-          meta=await native(()=>host.core.executeAsModal(()=>uploadSource(target),{commandName:'读取完整星点图层'}));
+          meta=await native(()=>uploadSource(target,true));
           meta.sourceKey=target.info.sourceKey;
         }
         result=last?.key===target.key?last.result:await job(starRequest(target));

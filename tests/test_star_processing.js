@@ -887,10 +887,40 @@ test('page exit while old native readers finish skips the next source upload',as
 test('an upload waiting to enter the modal callback checks the page before reading pixels',async()=>{
   let page='process';const h=processingHarness({currentPage:()=>page}),gate=deferred();
   h.host.core.executeAsModal=async action=>{await gate.promise;return action({});};
+  const upload=h.host.upload;
+  h.host.upload=async(...args)=>h.host.core.executeAsModal(()=>{
+    if(!args[4].current()) throw Object.assign(Error('stale'),{stale:true});
+    return upload(...args);
+  });
   await h.enableGlow();page='stack';h.ui.pageChanged();gate.resolve();await h.flush();
   assert.equal(h.calls.uploads.length,0);assert.equal(h.calls.jobs.length,0);
   page='process';h.ui.pageChanged();await h.tick(180);
   assert.equal(h.calls.uploads.length,1);assert.equal(h.calls.jobs.length,1);
   h.finish('job1');await h.tick(150);
   assert.match(h.elements.get('processPreviewHint').textContent,/已更新/);
+});
+
+test('star reads continue across slider changes but drop a different source before submitting',async()=>{
+  for(const change of ['strength','source','history']) {
+    const h=processingHarness(),gate=deferred(),upload=h.host.upload;
+    h.host.upload=async(...args)=>{
+      const snapshot=args[4];
+      await gate.promise;
+      if(!snapshot.current() || snapshot.history!==h.doc.activeHistoryState.id)
+        throw Object.assign(Error('stale'),{stale:true});
+      return upload(...args);
+    };
+    await h.enableGlow();
+    if(change==='strength')h.emit('process_glow_strength_range','input',2);
+    if(change==='source')h.emit('processSource','change',13);
+    if(change==='history')h.doc.activeHistoryState.id++;
+    gate.resolve();await h.flush();
+    assert.equal(h.calls.jobs.length,0);
+    assert.equal(h.calls.uploads.length,change==='strength'?1:0);
+    await h.tick(180);assert.equal(h.calls.jobs.length,1);assert.equal(h.calls.uploads.length,1);
+    assert.equal(h.calls.uploads[0].layerID,change==='source'?13:11);
+    if(change==='strength')assert.equal(h.calls.jobs[0].request.settings.glow.strength,2);
+    h.finish('job1');await h.tick(150);
+    assert.match(h.elements.get('processPreviewHint').textContent,/已更新/);
+  }
 });

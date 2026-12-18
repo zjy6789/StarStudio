@@ -22,41 +22,65 @@ function documentInfo(doc=app.activeDocument) {
   return doc;
 }
 
-async function upload(doc, layer, api, report) {
+async function upload(doc, layer, api, report, snapshot=null) {
   const width = doc.width, height = doc.height;
   const size = doc.bitsPerChannel === constants.BitsPerChannelType.EIGHT ? 8 : doc.bitsPerChannel === constants.BitsPerChannelType.SIXTEEN ? 16 : 32;
   const n = doc.mode === constants.DocumentMode.RGB ? 3 : 1;
   const components = n + 1;
-  const {id} = await api('/images', {width, height, components});
+  // Star processing reads a specific revision in short modal calls. Other
+  // callers already own a modal and continue to use the float protocol.
+  const request={width,height,components};
+  if(snapshot && size===16) request.upload16=true;
+  const {id,upload16}=await api('/images',request);
+  const packed=request.upload16 && upload16===true;
+  function check(context) {
+    if(context?.isCancelled) throw new Error('用户取消了操作。');
+    if(snapshot && (!snapshot.current() || doc.activeHistoryState.id!==snapshot.history)) {
+      const error=new Error('来源已变化，已停止读取星点图层。');error.stale=true;throw error;
+    }
+  }
   try {
   const bounds = layer.boundsNoEffects;
   const left = Math.max(0, Math.floor(bounds.left)), right = Math.min(width, Math.ceil(bounds.right));
   const top = Math.max(0, Math.floor(bounds.top)), bottom = Math.min(height, Math.ceil(bounds.bottom));
   if (right <= left || bottom <= top) throw new Error('所选图层在画布内没有像素。');
   let profile = '';
-  const rowsPerBlock = Math.min(512, Math.max(1, Math.floor(8*1024*1024/(width*components*4))));
+  const rowsPerBlock = Math.min(512, Math.max(1, Math.floor((packed?32:8)*1024*1024/(width*components*4))));
   for (let y=0; y<height; y+=rowsPerBlock) {
+    check();
     const rows = Math.min(rowsPerBlock, height-y);
-    const data = new Float32Array(width*rows*components);
+    let data,opaque=false;
     const t = Math.max(y, top), b = Math.min(y+rows, bottom);
-    if (t < b) {
-      const pixels = await imaging.getPixels({documentID:doc.id, layerID:layer.id,
-        sourceBounds:{left, top:t, right, bottom:b}, componentSize:size, applyAlpha:false});
+    async function read(context) {
+      check(context);
+      const options={documentID:doc.id,layerID:layer.id,
+        sourceBounds:{left,top:t,right,bottom:b},componentSize:size,applyAlpha:false};
+      if(snapshot) options.historyStateID=snapshot.history;
+      const pixels = await imaging.getPixels(options);
       try {
         const info = pixels.imageData;
         profile = info.colorProfile;
         const raw = await info.getData({chunky:true, fullRange:true});
-        const divisor = size===8 ? 255 : size===16 ? 65535 : 1;
+        const divisor = packed ? 1 : size===8 ? 255 : size===16 ? 65535 : 1;
         const actual = pixels.sourceBounds;
+        if(snapshot && (pixels.level!==0 || actual.left<left || actual.top<t ||
+           actual.left+info.width>right || actual.top+info.height>b || info.components!==(info.hasAlpha?components:n) ||
+           raw.length!==info.width*info.height*info.components || raw.BYTES_PER_ELEMENT*8!==size))
+          throw new Error('星点读取的像素范围或位深不符。');
+        if(packed && actual.left===0 && actual.top===y && info.width===width && info.height===rows) {
+          // Preserve all PS16 codes. Only omit alpha on a fully covered band.
+          opaque=!info.hasAlpha;data=raw.slice();return;
+        }
+        data=packed?new Uint16Array(width*rows*components):new Float32Array(width*rows*components);
         if (actual.left===0 && info.width===width && info.components===(info.hasAlpha?components:n)) {
           const offset=(actual.top-y)*width*components;
           if(info.hasAlpha) {
-            if(size===32) data.set(raw,offset);
+            if(packed || size===32) data.set(raw,offset);
             else for(let i=0;i<raw.length;i++) data[offset+i]=raw[i]/divisor;
           } else {
             for(let src=0,dst=offset;src<raw.length;src+=n,dst+=components) {
               for(let c=0;c<n;c++) data[dst+c]=raw[src+c]/divisor;
-              data[dst+n]=1;
+              data[dst+n]=packed?65535:1;
             }
           }
         } else {
@@ -64,12 +88,17 @@ async function upload(doc, layer, api, report) {
           const src = (yy*info.width+xx)*info.components;
           const dst = ((actual.top-y+yy)*width+actual.left+xx)*components;
           for (let c=0; c<n; c++) data[dst+c] = raw[src+c]/divisor;
-          data[dst+n] = info.hasAlpha ? raw[src+n]/divisor : 1;
+          data[dst+n] = info.hasAlpha ? raw[src+n]/divisor : packed?65535:1;
         }
         }
       } finally { pixels.imageData.dispose(); }
     }
-    await api('/images/'+id+'?y='+y+'&rows='+rows, data.buffer);
+    if(t>=b) data=packed?new Uint16Array(width*rows*components):new Float32Array(width*rows*components);
+    else if(snapshot) await core.executeAsModal(read,{commandName:'读取星点图层'});
+    else await read();
+    check();
+    const format=packed?'&format=u16'+(opaque?'&opaque=1':''):'';
+    await api('/images/'+id+'?y='+y+'&rows='+rows+format,data.buffer);
     report((y+rows)/height);
   }
   return {id, width, height, components, size, profile, colorSpace:n===3?'RGB':'Grayscale', docID:doc.id, layerID:layer.id, name:layer.name};

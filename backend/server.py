@@ -513,8 +513,12 @@ class Handler(BaseHTTPRequestHandler):
             image_purposes = {"images": "image", "mask-sources": "mask-source", "color-sources": "color-source", "denoise-sources": "denoise-source", "star-sources": "star-source"}
             if self.command == "POST" and len(parts) == 1 and parts[0] in image_purposes:
                 r = json.loads(body)
-                self.reply({"id": store.create(int(r["width"]), int(r["height"]), int(r["components"]),
-                                              image_purposes[parts[0]])})
+                components = int(r["components"])
+                key = store.create(int(r["width"]), int(r["height"]), components, image_purposes[parts[0]])
+                reply = {"id": key}
+                if parts[0] == "images" and r.get("upload16") is True and components in (2, 4):
+                    reply["upload16"] = store.images[key]["upload16"] = True
+                self.reply(reply)
             elif len(parts) == 2 and parts[0] in image_purposes:
                 key = parts[1]
                 purpose = image_purposes[parts[0]]
@@ -526,18 +530,30 @@ class Handler(BaseHTTPRequestHandler):
                     y, rows = int(q["y"]), int(q["rows"])
                     if entry["ready"] or y != entry["rows"] or rows <= 0 or y+rows > a.shape[0]:
                         raise ValueError("图像块必须按顺序完整上传")
-                    if len(body) != rows*a.shape[1]*a.shape[2]*4:
+                    packed = entry.get("upload16", False)
+                    if q.get("format", "f32") != ("u16" if packed else "f32"):
+                        raise ValueError("图像块传输格式与上传请求不符")
+                    opaque = packed and q.get("opaque") == "1"
+                    components = a.shape[2]-int(opaque)
+                    dtype = np.dtype("<u2" if packed else "<f4")
+                    if len(body) != rows*a.shape[1]*components*dtype.itemsize:
                         raise ValueError("图像块字节数不符")
-                    block = np.frombuffer(body, dtype="<f4").reshape(rows, a.shape[1], a.shape[2])
-                    if purpose == "star-source":
-                        from .star_processing import validate_star_source
-                        validate_star_source(block)
-                    elif purpose != "image":
-                        from .protection_masks import validate_source
-                        validate_source(block)
+                    block = np.frombuffer(body, dtype=dtype).reshape(rows, a.shape[1], components)
+                    if packed:
+                        # All possible full-range u16 samples are finite and normalized.
+                        np.divide(block, 65535, dtype=np.float32, out=a[y:y+rows, :, :components])
+                        if opaque:
+                            a[y:y+rows, :, -1] = 1
                     else:
-                        validate_image(block)
-                    a[y:y+rows] = block
+                        if purpose == "star-source":
+                            from .star_processing import validate_star_source
+                            validate_star_source(block)
+                        elif purpose != "image":
+                            from .protection_masks import validate_source
+                            validate_source(block)
+                        else:
+                            validate_image(block)
+                        a[y:y+rows] = block
                     entry["rows"] += rows
                     entry["ready"] = entry["rows"] == a.shape[0]
                     if entry["ready"]:

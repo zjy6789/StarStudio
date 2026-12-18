@@ -72,6 +72,32 @@ try {
   });
   const original=await capture(doc),history=doc.activeHistoryState.id;
   const current=()=>doc.activeHistoryState.id===history;
+  await step('upload');
+  async function readSource(snapshot) {
+    const channels=new Float32Array(doc.width*doc.height*4);
+    let bytes=0,index=0;
+    const api=async (path,body)=>{
+      if(path==='/images') return {id:'tmp',upload16:!!body.upload16};
+      if(!body) return;
+      bytes+=body.byteLength;
+      if(!path.includes('&format=u16')) {
+        channels.set(new Float32Array(body),index);index+=body.byteLength/4;
+      } else {
+        const opaque=path.includes('&opaque=1'),values=new Uint16Array(body);
+        for(let i=0;i<values.length;i++) {
+          channels[index++]=values[i]/65535;
+          if(opaque && index%4===3) channels[index++]=1;
+        }
+      }
+    };
+    await host.upload(doc,stars,api,noop,snapshot);
+    check(index===channels.length && current(),'Read whole source');
+    return {channels,bytes};
+  }
+  const legacy=await core.executeAsModal(()=>readSource(null),{commandName:'P0 source'});
+  const packed=await readSource({history,current});
+  report.upload={before:legacy.bytes,after:packed.bytes,diff:diff(legacy.channels,packed.channels)};
+  check(report.upload.diff.max===0 && packed.bytes<=legacy.bytes/2,'Equivalent PS16 upload');
   meta.sourceKey='P0:'+history;meta.layerID=stars.id;
   const bg={doc,layer:sky,key:history};
   const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:true});

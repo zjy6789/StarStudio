@@ -248,7 +248,8 @@ def test_full_cli_candidates_match_direct_calculation_across_bands(capsys, sourc
     assert source.read_bytes() == before
 
 
-def test_http_formal_job_matches_banded_cli_at_ps16_precision(capsys, tmp_path, source):
+@pytest.mark.parametrize('upload16', [False, True])
+def test_http_formal_job_matches_banded_cli_at_ps16_precision(capsys, tmp_path, source, upload16):
     out = tmp_path/'compare'
     result = cli(capsys, *compare(source, out), '--strengths', .39, '--radius', 1.6)
     input_pixels = tifffile.imread(source).astype(np.float32)/65535
@@ -265,10 +266,20 @@ def test_http_formal_job_matches_banded_cli_at_ps16_precision(capsys, tmp_path, 
         with client.open(req, timeout=10) as response:
             return response.read() if binary else json.load(response)
     try:
-        key = request('images', dict(width=w, height=h, components=4))['id']
+        setup = request('images', dict(width=w, height=h, components=4, upload16=upload16))
+        key = setup['id']
+        assert setup.get('upload16', False) is upload16
         rgba = np.ones((h, w, 4), dtype='<f4')
         rgba[..., :3] = input_pixels
-        request(f'images/{key}?y=0&rows={h}', rgba.tobytes())
+        if upload16:
+            codes = np.rint(rgba*65535).astype('<u2')
+            for top in range(0, h, 180):
+                rows = min(180, h-top)
+                reply = request(f'images/{key}?y={top}&rows={rows}&format=u16', codes[top:top+rows].tobytes())
+                assert reply['ready'] == (top+rows == h)
+            np.testing.assert_array_equal(server.store.get(key), rgba)
+        else:
+            request(f'images/{key}?y=0&rows={h}', rgba.tobytes())
         job = request('jobs', dict(op='processStars', image=key, settings=result['runs'][0]['settings'],
                                    reductionBasis=True, packed16=True, scale=1, starEncoding='black'))['id']
         deadline = time.monotonic()+10

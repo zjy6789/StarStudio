@@ -151,6 +151,58 @@ def test_star_u16_matches_full_range_uxp_without_changing_float_pixels(tmp_path,
             store.image_band(image, 'image', y, rows, fmt)
 
 
+def test_native_ps16_upload_roundtrips_every_code_and_rejects_malformed_stripes(tmp_path):
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.token, server.store = 'test', Store(tmp_path)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def post(path, body):
+        data = json.dumps(body).encode() if isinstance(body, dict) else body
+        req = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/'+path, data,
+                                     headers={'X-Star-Token': 'test'})
+        with client.open(req, timeout=10) as response:
+            return json.load(response)
+
+    try:
+        shape = dict(width=256, height=256, components=4)
+        old = post('images', shape)
+        assert 'upload16' not in old
+        special = post('star-sources', dict(shape, upload16=True))
+        assert 'upload16' not in special
+        new = post('images', dict(shape, upload16=True))
+        assert new['upload16'] is True
+        key = new['id']
+        codes = np.arange(65536, dtype='<u2').reshape(256, 256)
+        rgb = np.repeat(codes[..., None], 3, axis=2)
+        raw = rgb.tobytes()
+        for route, opts, data in [
+            ('images/'+old['id'], '&format=u16&opaque=1', raw),
+            ('star-sources/'+special['id'], '&format=u16&opaque=1', raw),
+            ('images/'+key, '&format=u16', raw),
+            ('images/'+key, '&format=u16&opaque=1', raw[:-2]),
+            ('images/'+key, '&format=f32', raw),
+            ('images/'+key, '&format=u8', raw)
+        ]:
+            with pytest.raises(urllib.error.HTTPError) as error:
+                post(route+'?y=0&rows=256'+opts, data)
+            assert error.value.code == 400
+            assert not server.store.images[key]['rows']
+        assert post(f'images/{key}?y=0&rows=256&format=u16&opaque=1', raw)['ready']
+        pixels = server.store.get(key)
+        np.testing.assert_array_equal(pixels[..., :3], (rgb.astype('f8')/65535).astype('f4'))
+        np.testing.assert_array_equal(pixels[..., 3], 1)
+        key = post('images', dict(shape, upload16=True, components=2))['id']
+        gray = np.stack([codes, 65535-codes], axis=-1)
+        assert post(f'images/{key}?y=0&rows=256&format=u16', gray.tobytes())['ready']
+        np.testing.assert_array_equal(server.store.get(key), (gray.astype('f8')/65535).astype('f4'))
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
 def test_star_u16_exact_at_and_around_every_rounding_boundary():
     from backend.star_processing import encode16
     middle = ((np.arange(65535)+.5)/65535).astype(np.float32)

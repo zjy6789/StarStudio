@@ -59,6 +59,71 @@ test('a failed float input read deletes its incomplete upload',async()=>{
   assert.deepEqual(deleted,['/images/temporary']);
 });
 
+for(const packed of [false,true]) for(const gray of [false,true]) for(const alpha of [false,true]) for(const cropped of [false,true]) {
+  test('star read releases modal before upload and preserves original samples '+[packed,gray,alpha,cropped],async()=>{
+    const n=gray?1:3,components=n+1;
+    const doc={width:7,height:3,id:15,bitsPerChannel:16,mode:gray?'Gray':'RGB',activeHistoryState:{id:14}};
+    const bounds=cropped?{left:2,top:1,right:5,bottom:3}:{left:0,top:0,right:7,bottom:3};
+    const width=bounds.right-bounds.left,height=bounds.bottom-bounds.top,channels=n+Number(alpha);
+    const raw=Uint16Array.from({length:width*height*channels},(_,i)=>i===0?65535:137*i);
+    const expected=new Uint16Array(doc.width*doc.height*components);
+    for(let i=0;i<width*height;i++) {
+      const offset=((bounds.top+Math.floor(i/width))*doc.width+bounds.left+i%width)*components;
+      expected.set(raw.subarray(i*channels,i*channels+channels),offset);
+      if(!alpha) expected[offset+n]=65535;
+    }
+    let modal=false,disposed=false,sent;
+    const core={executeAsModal:async read=>{
+      assert.equal(modal,false);modal=true;
+      try{return await read({});}finally{modal=false;}
+    }};
+    const imaging={getPixels:async options=>{
+      assert.equal(modal,true);assert.equal(options.componentSize,16);
+      assert.equal(options.historyStateID,14);
+      return {level:0,sourceBounds:bounds,imageData:{width,height,components:channels,hasAlpha:alpha,colorProfile:'Display P3',
+        getData:async options=>{assert.ok(options.fullRange);return raw.slice();},dispose(){disposed=true;}}};
+    }};
+    const constants={BitsPerChannelType:{EIGHT:8,SIXTEEN:16},DocumentMode:{RGB:'RGB'}};
+    const context={require:()=>({imaging,constants,core}),module:{exports:{}},Float32Array,Uint16Array};
+    vm.runInNewContext(fs.readFileSync('plugin/host.js','utf8'),context);
+    const api=async(path,body)=>{
+      assert.equal(modal,false);
+      if(path==='/images') {assert.equal(body.upload16,true);return {id:'pixels',upload16:packed};}
+      assert.equal(disposed,true);
+      assert.equal(path.includes('&format=u16'),packed);
+      assert.equal(path.includes('&opaque=1'),packed&&!alpha&&!cropped);
+      sent=packed?new Uint16Array(body):new Float32Array(body);
+    };
+    const meta=await context.module.exports.upload(doc,{id:17,boundsNoEffects:bounds},api,()=>{},
+      {history:14,current:()=>true});
+    assert.equal(meta.id,'pixels');
+    assert.deepEqual(sent,packed?(!alpha&&!cropped?raw:expected):Float32Array.from(expected,x=>x/65535));
+  });
+}
+
+test('a revision changed between star reads removes partial data before the next modal',async()=>{
+  const doc={width:3,height:1400,id:1,mode:'RGB',bitsPerChannel:16,activeHistoryState:{id:7}};
+  const boundsNoEffects={top:0,left:0,right:3,bottom:1400};
+  let count=0,deleted=false;
+  const core={executeAsModal:async action=>action({})};
+  const imaging={getPixels:async options=>{
+    count++;
+    return {sourceBounds:options.sourceBounds,level:0,imageData:{width:3,height:512,components:4,hasAlpha:true,
+      getData:async()=>new Uint16Array(3*512*4),dispose(){}}};
+  }};
+  const constants={BitsPerChannelType:{EIGHT:8,SIXTEEN:16},DocumentMode:{RGB:'RGB'}};
+  const context={require:()=>({imaging,constants,core}),module:{exports:{}},Float32Array,Uint16Array};
+  vm.runInNewContext(fs.readFileSync('plugin/host.js','utf8'),context);
+  const api=async(path,body,raw,method)=>{
+    if(path==='/images')return {id:'source',upload16:true};
+    if(method==='DELETE'){deleted=true;return;}
+    doc.activeHistoryState.id++;
+  };
+  await assert.rejects(context.module.exports.upload(doc,{id:2,boundsNoEffects},api,()=>{},
+    {history:7,current:()=>true}),/来源/);
+  assert.equal(count,1);assert.equal(deleted,true);
+});
+
 test('PS selection upload preserves offset coverage and normalizes its actual component size',async()=>{
   let disposed=false,sent;
   const context={module:{exports:{}},Float32Array,require:()=>({imaging:{getSelection:async options=>({sourceBounds:{left:1,top:1,right:3,bottom:3},imageData:{width:2,height:2,componentSize:16,
