@@ -254,7 +254,7 @@ test('a parameter change supersedes an in-flight native write even if the image 
   assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
 });
 
-async function reductionHarness({glow=false,overrides={},held,configure=()=>{}}={}) {
+async function reductionHarness({glow=false,overrides={},held,configure=()=>{},limit=1}={}) {
   const h=processingHarness(overrides);
   Object.assign(h.calls,{warm:[],quick:[],installed:[]});
   const preview=h.host.canvasStarPreview;
@@ -280,6 +280,7 @@ async function reductionHarness({glow=false,overrides={},held,configure=()=>{}}=
   h.complete=async id=>{
     h.finish(id);
     if(h.jobs.get(id).request.reductionBasis) h.jobs.get(id).result.reductionBasis=true;
+    if(glow) h.jobs.get(id).result.haloReuseLimit=limit;
     if(h.jobs.get(id).request.glowBasis) {
       const t=h.jobs.get(id).request.settings.glow.strength;
       h.jobs.get(id).result.glowBasis=[Math.max(0,t-1),Math.min(5,t+1)];
@@ -318,6 +319,27 @@ test('a burst has one native opacity operation and one replaceable latest value,
   h.drag(.95);await h.flush();await h.tick(180);
   assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
   assert.match(h.hint(),/已更新/);
+});
+
+test('reusing the halo is limited by distance from the exact value, never the previous drag event',async()=>{
+  const h=await reductionHarness({glow:true,limit:.065});
+  h.drag(.39);await h.flush();h.drag(.44);await h.flush();
+  assert.deepEqual(h.calls.quick.map(frame=>frame.strength),[.39]);
+  assert.match(h.hint(),/辉光变化较大/);
+  await h.tick(180);await h.complete('job2');
+  h.drag(.49);await h.flush();
+  assert.deepEqual(h.calls.quick.map(frame=>frame.strength),[.39,.49]);
+  h.drag(.36);await h.flush();
+  assert.equal(h.calls.quick.length,2);
+});
+
+test('invalid halo error information cannot enable an old halo after a large jump',async()=>{
+  for(const limit of [null,-1,3,NaN,'1']) {
+    const h=await reductionHarness({glow:true,limit});
+    h.drag(.94);await h.flush();assert.equal(h.calls.quick.length,0);
+    await h.tick(180);await h.complete('job2');
+    assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  }
 });
 
 test('reduction changes only reuse the last exact halo and refresh both endpoints after settling',async()=>{

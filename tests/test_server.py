@@ -525,6 +525,10 @@ def test_reduction_basis_is_opaque_rgb16_with_the_last_exact_halo(tmp_path, glow
     request = dict(op='processStars', image=src, settings=opts, reductionBasis=True)
     result = wait_for_job(store, store.job(request))['result']
     assert result['reductionBasis'] is True
+    if glow:
+        assert 0 < result['haloReuseLimit'] <= 1
+    else:
+        assert 'haloReuseLimit' not in result
     exact, _ = process_stars(data, opts, tmp_path)
     key = result['image']
     np.testing.assert_array_equal(store.get(key), exact)
@@ -689,6 +693,28 @@ def test_bad_or_unsuitable_region_requests_keep_the_normal_full_result(tmp_path,
         assert job['state'] == 'done', job
         assert store.get(job['result']['image']).shape == image.shape
         assert 'region' not in job and not store.star_regions
+
+
+@pytest.mark.parametrize('cancel', [False, True])
+def test_late_cancel_or_unavailable_basis_never_corrupts_the_exact_result(tmp_path, monkeypatch, cancel):
+    from backend import star_processing
+    store = Store(tmp_path)
+    source = np.ones((31, 35, 4), dtype=np.float32)
+    key = store.save(source)
+    def unavailable(*args):
+        if cancel:
+            next(iter(store.jobs.values()))['cancel'] = True
+        raise MemoryError()
+    monkeypatch.setattr(star_processing, 'star_basis', unavailable)
+    settings = dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=1.5))
+    job = wait_for_job(store, store.job(dict(op='processStars', image=key, resident=True,
+                                             reductionBasis=True, settings=settings)))
+    if cancel:
+        assert job['state'] == 'canceled' and 'result' not in job
+        assert list(store.images) == [key] and store.resident_bytes == 0
+    else:
+        assert job['state'] == 'done' and 'reductionBasis' not in job['result']
+        np.testing.assert_array_equal(store.get(job['result']['image']), source)
 
 
 def test_glow_basis_interval_and_endpoint_job_change_with_the_latest_result(tmp_path):

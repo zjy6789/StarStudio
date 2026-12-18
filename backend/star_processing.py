@@ -298,7 +298,61 @@ def apply_glow(rgb, halo, strength, canceled=lambda: False):
     _pixel_blocks(rgb.shape, 49152, block, canceled)
 
 
-def star_basis(image, settings, cache, mode='reduction'):
+def _peak_blur_bound(change, sigma):
+    """Bound a nonnegative blur by assigning every block its nearest kernel weight."""
+    radius = int(4*sigma+.5)
+    step = max(1, int(sigma/4))
+    if step == 1:
+        return float(cv2.GaussianBlur(change, (2*radius+1,)*2, sigma, borderType=cv2.BORDER_REFLECT).max())
+    cells = (radius+step-1)//step
+    pad = cells*step
+    h, w = change.shape
+    border = cv2.copyMakeBorder(change, pad, pad+(-h)%step, pad, pad+(-w)%step, cv2.BORDER_REFLECT)
+    grid = cv2.resize(border, (border.shape[1]//step, border.shape[0]//step), interpolation=cv2.INTER_AREA)
+    distance = np.maximum((np.abs(np.arange(-cells, cells+1))-1)*step+1, 0)
+    mass = np.exp(-.5*(np.arange(-radius, radius+1)/sigma)**2).sum()
+    kernel = np.exp(-.5*(distance/sigma)**2)*step/mass
+    blurred = cv2.sepFilter2D(grid, -1, kernel, kernel, borderType=cv2.BORDER_CONSTANT)
+    return float(blurred[cells:-cells, cells:-cells].max())
+
+
+def _halo_reuse_limit(image, reduction, glow, stage, canceled):
+    """Limit stale-light error, independently of the strength used to warm up."""
+    if not glow.get('strength'):
+        return 1.
+    key = (reduction['threshold'], reduction['protect'], glow['lower'], glow['upper'],
+           glow['softness'], glow['radius'], glow['spread'])
+    if stage.get('sensitivityKey') != key:
+        # Reduction scales all channels together. Bound the rate of change
+        # of each selected channel by the largest original channel's slope.
+        change = np.zeros_like(stage['lum'])
+        knee = glow['lower']-glow['softness']
+        def block(area):
+            rgb = image[area]
+            peak = np.maximum(np.maximum(rgb[..., 0], rgb[..., 1]), rgb[..., 2])
+            luma = stage['lum'][area]
+            ids = np.flatnonzero((peak > knee) & (luma > reduction['threshold']))
+            gain = _reduction_gain(luma.ravel()[ids], stage['eroded'][area].ravel()[ids],
+                                   1., reduction['threshold'], reduction['protect'])
+            change[area].reshape(-1)[ids] = peak.ravel()[ids]*np.maximum(0, 1-gain)
+        _pixel_blocks(image.shape, 262144, block, canceled)
+        spread, radius = glow['spread'], glow['radius']
+        check_cancel(canceled)
+        rate = (1-spread)*_peak_blur_bound(change, radius)
+        if spread:
+            check_cancel(canceled)
+            rate += spread*_peak_blur_bound(change, 3*radius)
+        # Include the low-end division guard and the optional upper smoothstep.
+        slope = max(1., (max(-knee, 0)+2e-5)**2/(4*glow['softness']*1e-5))
+        if glow['upper'] < 1:
+            slope += 1.5/glow['softness']
+        check_cancel(canceled)
+        stage.update(sensitivityKey=key, sensitivity=rate*slope)
+    # Display-only tolerance in working RGB. Opacity quantization is separate.
+    return min(1., .015/max(1e-12, stage['sensitivity']*glow['strength']))
+
+
+def star_basis(image, settings, cache, mode='reduction', canceled=lambda: False):
     """Describe one pair of preview endpoints without retaining extra images."""
     settings = normalize_settings(settings)
     active = settings.keys()
@@ -317,7 +371,9 @@ def star_basis(image, settings, cache, mode='reduction'):
             return None
         low = min(5.-width, max(0., settings['glow']['strength']-width/2))
         return dict(mode=mode, reduction=settings.get('reduction'), interval=[low, low+width])
-    return dict(mode=mode, reduction=settings['reduction'], glow=settings.get('glow', {}).get('strength'))
+    glow = settings.get('glow', {})
+    limit = _halo_reuse_limit(image, settings['reduction'], glow, cache['reduction'], canceled)
+    return dict(mode=mode, reduction=settings['reduction'], glow=glow.get('strength'), maxDelta=limit)
 
 
 def star_basis_band(image, cache, basis, end, rows):

@@ -88,7 +88,9 @@ def assess(stars, sky, box, setup, strength, folder):
     panels = [encode16(combine(background, s)) for s in (original, previous[crop], fast, exact[crop])]
     error = np.abs(panels[2].astype(np.int32)-panels[3])
     result = dict(box=box, detected=len(objects), isolated=int(isolated.sum()), target=target,
-                  opacity=opacity, exactVsInput=summarize(objects, reference, formal),
+                  opacity=opacity, cropReuseLimit=basis['maxDelta'],
+                  allowedOnCrop=abs(strength-setup['reduction']['strength'])<=basis['maxDelta'],
+                  exactVsInput=summarize(objects, reference, formal),
                   fastVsExact=summarize(objects, formal, quick),
                   compositeDifference16=dict(max=int(error.max()), mean=float(error.mean()),
                                              p999=float(np.percentile(error, 99.9)),

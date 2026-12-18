@@ -410,10 +410,17 @@ class Store:
                             self.images[job["result"]["image"]]["packed16"] = True
                             job["result"]["packed16"] = True
                         if want_basis:
-                            basis = star_basis(pixels, request["settings"], self.processing_cache, mode)
+                            try:
+                                basis = star_basis(pixels, request["settings"], self.processing_cache, mode, options['canceled'])
+                            except MemoryError:
+                                basis = None  # Keep the exact result if the optional preview won't fit.
+                            if job.get("cancel"):
+                                raise InterruptedError("星点加工已取消")
                             if basis is not None:
                                 self.basis = dict(image=job["result"]["image"], source=request["image"], params=basis)
                                 job["result"][mode+"Basis"] = basis.get('interval', True)
+                                if mode == 'reduction' and basis['glow'] is not None:
+                                    job["result"]["haloReuseLimit"] = basis['maxDelta']
                         if request.get("preview"):
                             import base64
                             rgb = output[..., :color_count(output)].copy()

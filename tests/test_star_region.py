@@ -73,6 +73,58 @@ def test_preview_uses_full_halo_and_erosion_when_only_strength_changes(tmp_path,
     assert preview_region(image, box, settings, tmp_path, cache, lambda: False) is None
 
 
+@pytest.mark.parametrize('radius,spread,lower,upper,softness,strength', [
+    (.5, 0, .2, 1., .1, 5.), (4, .35, .2, 1., .1, 5.), (12, .35, .2, 1., .1, 1.),
+    (36, 1., .27, 1., .1, 2.), (8, .25, .02, .7, .1, 2.), (3, .8, .03, 1., .5, 3.)
+])
+def test_combo_limits_previous_halo_reuse_before_it_can_dominate_the_new_cores(
+        tmp_path, radius, spread, lower, upper, softness, strength):
+    from backend.star_processing import star_basis, star_basis_band
+    image = np.zeros((163, 223, 4), dtype=np.float32)
+    image[..., 3] = 1
+    image[::11, ::7, :3] = .82, .55, .26
+    image[15:19, 4:7, :3] = 1, .4, .8
+    image[40:90, 60:150, :3] = np.random.default_rng(1).random((50, 90, 3))
+    options = dict(reduction=dict(enabled=True, strength=.35),
+                   glow=dict(enabled=True, radius=radius, spread=spread, strength=strength, lower=lower,
+                             upper=upper, softness=softness))
+    cache = processing_source({}, 'same')
+    process_stars(image, options, tmp_path, cache=cache)
+    basis = star_basis(image, options, cache)
+    limit = basis['maxDelta']
+    assert 0 < limit <= 1
+    if radius <= 4:
+        assert limit < .1
+    low, high = [star_basis_band(image, cache, basis, end, slice(None)).astype('f4')/65535 for end in [0, 1]]
+    for value in [max(0, .35-limit), min(1, .35+limit)]:
+        options['reduction']['strength'] = value
+        expected, _ = process_stars(image, options, tmp_path)
+        predicted = low+(high-low)*value
+        assert np.max(np.abs(predicted-expected[..., :3])) < .0161
+
+
+def test_reuse_limit_depends_on_the_photo_and_changing_selection_not_current_strength(tmp_path):
+    from backend.star_processing import star_basis
+    image = np.zeros((100, 120, 4), dtype=np.float32)
+    image[..., 3] = 1
+    image[50, 20, :3] = .55
+    cache = processing_source({}, 'same')
+    settings = dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=1, strength=1))
+    def limit():
+        process_stars(image, settings, tmp_path, cache=cache)
+        return star_basis(image, settings, cache)['maxDelta']
+    initial = limit()
+    assert 0 < initial < 1
+    settings['reduction']['strength'] = 1
+    assert limit() == initial
+    settings['glow']['strength'] = 2
+    assert limit() == pytest.approx(initial/2)
+    settings['glow']['lower'] = .9
+    assert limit() == 1.
+    settings['glow'].update(lower=.1, strength=0)
+    assert limit() == 1.
+
+
 def test_region_cache_never_overwrites_full_resolution_or_another_location(tmp_path):
     image = np.random.default_rng(11).random((203, 211, 4), dtype=np.float32)
     settings = dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=1.5))

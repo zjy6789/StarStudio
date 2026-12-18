@@ -86,6 +86,7 @@ def measure(source, views, radius=12, poll_ms=150):
                             row['expired'] = True
                     sleep(poll_ms/1000)
                 row.update(doneMs=(perf_counter()-t)*1000, processPeakBytes=peak_bytes())
+                row['haloReuseLimit'] = status['result'].get('haloReuseLimit')
                 result = status['result']['image']
                 try:
                     if patch:
