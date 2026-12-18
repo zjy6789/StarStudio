@@ -295,7 +295,7 @@ test('PS16 result bytes arrive before the modal, are reused for A/B, and have th
 });
 
 test('Apply can duplicate only the exact owned PS16 star layer, never a quick composite or an edit',async()=>{
-  for(const change of ['none','source','icc','layer','opacity','saved','history','quick','region','blend','result','closed','late']) {
+  for(const change of ['none','source','icc','untagged','layer','opacity','saved','history','quick','region','blend','result','closed','late']) {
     const h=setup(),doc=h.source,meta={...h.meta,starEncoding:'black',sourceKey:'source-v1'};
     const result={...h.result,packed16:true};
     const api=async path=>{
@@ -311,6 +311,7 @@ test('Apply can duplicate only the exact owned PS16 star layer, never a quick co
     preview.effect.duplicate=async target=>{copied++;assert.equal(target.id,doc.id);return duplicate(target);};
     if(change==='source') meta.sourceKey='source-v2';
     if(change==='icc') tab.colorProfileName='sRGB';
+    if(change==='untagged') Object.defineProperty(doc,'colorProfileName',{get(){throw Error('Unknown color profile');}});
     if(change==='layer') preview.effectID=h.original.id;
     if(change==='opacity') preview.effect.opacity=75;
     if(change==='saved') tab.path='kept.psd';
@@ -332,6 +333,19 @@ test('Apply can duplicate only the exact owned PS16 star layer, never a quick co
     assert.notEqual(output.layer.id,preview.effect.id);
     assert.equal(output.layer.blendMode,'screen');
   }
+});
+
+test('closing the preview during download does not recreate the tab when pixels arrive',async()=>{
+  const h=setup(),meta={...h.meta,starEncoding:'black'};
+  const state=await h.host.canvasStarPreview(null,null,meta,h.background,'screen',h.api,()=>{});
+  const tab=h.app.activeDocument;
+  const api=async()=>{
+    await tab.closeWithoutSaving();
+    return new ArrayBuffer(meta.width*meta.height*8);
+  };
+  await assert.rejects(h.host.canvasStarPreview(state,{...h.result,packed16:true},meta,h.background,'screen',
+    api,()=>{}),e=>e.stale===true);
+  assert.deepEqual(h.app.documents.map(d=>d.id),[h.source.id]);
 });
 
 test('interrupted or invalid packed result cannot create a preview tab or start a write',async()=>{

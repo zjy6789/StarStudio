@@ -456,6 +456,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
     }
     const previous=app.activeDocument;
     let doc=app.documents.find(d=>d.id===state?.docID);
+    if(existing && state && !doc) throw Object.assign(new Error('星点预览已关闭。'),{stale:true});
     if(doc && !ownsStarPreview(state,doc)) {doc=null;state=null;}
     if(doc && (state.sourceDocID!==source.id || doc.width!==source.width || doc.height!==source.height || doc.bitsPerChannel!==source.bitsPerChannel)) {
       await doc.closeWithoutSaving();doc=null;state=null;
@@ -795,7 +796,11 @@ async function applyStarResult({doc,source,background,blend,result,meta,preview,
        !meta.sourceKey || preview.originalKey!==JSON.stringify([doc.id,source.id,meta.sourceKey])) return null;
     const tab=app.documents.find(d=>d.id===preview.docID);
     if(!tab || tab.width!==doc.width || tab.height!==doc.height || tab.bitsPerChannel!==doc.bitsPerChannel ||
-       !doc.colorProfileName || tab.colorProfileName!==doc.colorProfileName || !ownsStarPreview(preview,tab)) return null;
+       !ownsStarPreview(preview,tab)) return null;
+    try {
+      const profile=doc.colorProfileName;
+      if(!profile || tab.colorProfileName!==profile) return null;
+    } catch(_) {return null;} // An unqueryable ICC still supports writing in document space.
     const layer=tab.layers.find(l=>l.id===preview.effectID);
     return layer && layer.id===preview.effect?.id && layer.kind===constants.LayerKind.NORMAL &&
       layer.blendMode===constants.BlendMode.SCREEN && layer.opacity===100 && layer.fillOpacity===100 ? layer : null;
