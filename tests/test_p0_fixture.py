@@ -49,6 +49,10 @@ def test_probe_uses_formal_algorithm_across_tile_seams_and_preserves_icc(tmp_pat
     assert '/* HOST_MODULE */' not in warm and 'P0_FIXTURE_URL' not in warm
     zoomed = script_source(out, timing_only=True, zoom=200)
     assert 'async function showStarBasis' in zoomed and 'const testZoom = 200;' in zoomed
+    drag = script_source(out, gesture=True, zoom=100)
+    assert 'function quickPreview' in drag and 'slider.listeners.input()' in drag
+    assert '/* PARAMETERS */' not in drag and '/* PROCESSING */' not in drag
+    assert 'bridge.json' not in drag and 'fetch(' not in drag
 
 
 def test_probe_rejects_untagged_sources(tmp_path):
@@ -213,3 +217,23 @@ def test_visual_metric_requires_observed_changes_and_calibration(tmp_path):
     with pytest.raises(ValueError, match='calibrated'):
         generate_replay([path], tmp_path/'wrong.html')
     assert not (tmp_path/'wrong.html').exists()
+
+
+def test_scheduled_latency_includes_queue_and_reports_skipped_requests():
+    trials = [dict(kind='duplicate', method='host', force=True, interval=480,
+                   frames=[dict(input=i*480, value=v) for i, v in enumerate((0, 100, 0))])]
+    samples = [[t, t+1, 99 if 480 <= t < 960 else 100] for t in range(0, 1440, 5)]
+    events = [dict(seq=i, value=v, planned=1999+50*i, input=2000+50*i, handled=2002+50*i)
+              for i, v in enumerate([0, 30, 50, 70, 100])]
+    frames = [dict(**e, start=e['input']+20, end=e['input']+90, shown=True) for e in events[::2]]
+    samples += [[t, t+1, 100 if t < 2180 else 99.5 if t < 2280 else 99] for t in range(2000, 2490, 5)]
+    trials.append(dict(kind='duplicate', method='host', force=True, interval=50, jobs=1, events=events, frames=frames))
+    traces = []
+    row = analyze(dict(trials=trials), samples, traces=traces)[1]
+    assert [row[k] for k in ['requests', 'submitted', 'transitions']] == [5, 3, 2]
+    assert row['dispatchMs'] == [1, 1, 1] and row['handlerMs'] == [2, 2, 2]
+    assert row['queueMs'] == [20, 20, 20] and row['hostMs'] == [70, 70, 70]
+    assert row['lowerAndUpperMs'] == [[75, 81], [75, 81]]
+    assert row['finalVisible'] and traces[0]['requests'][3] == [150, 70]
+    frames.pop()
+    assert not analyze(dict(trials=trials), samples)[1]['finalVisible']

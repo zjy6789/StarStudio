@@ -42,7 +42,7 @@ footer{margin:10px 0}output{font-family:Consolas,monospace}
 </section>
 <p>两条线相隔越远，当前画面与输入的时间差通常越大。拖动进度条可检查任意两秒。两条线都保留原始事件时间，未按帧数重新排齐。</p>
 <footer id="notes"></footer>
-<footer>脚本串行发出请求。Photoshop 重绘较慢时，脚本自身也会推迟下一次输入。青线记录实际请求，虚线是桌面一小片星区的平均亮度经两端标定后的读数，仅用于判断转场。每次变化落在相邻两次采样的时间范围内。统计只使用可匹配的变化。此图不含照片、录屏、面板事件、引擎计算和显示器物理响应。</footer>
+<footer>青线记录实际输入，虚线是桌面一小片星区的平均亮度经两端标定后的读数，仅用于判断转场。每次变化落在相邻两次采样的时间范围内。延迟统计只使用可匹配的变化。此图不含照片、录屏、真实面板事件、引擎计算和显示器物理响应。</footer>
 </main>
 <script>
 const runs=/* TRACES */[];
@@ -97,11 +97,14 @@ function tick(now){
 function select(index){
   pause();run=runs[index];const a=run.metrics;
   Array.from(el('tabs').children).forEach((button,i)=>button.setAttribute('aria-pressed',i===index));
-  el('caption').textContent=run.width+' × '+run.height+'　RGB 16 位　·　独立 Photoshop 标签　·　'+run.zoom+'% 视图　·　已预热';
+  el('caption').textContent=run.width+' × '+run.height+'　RGB '+(run.depth||16)+' 位　·　独立 Photoshop 标签　·　'+run.zoom+'% 视图　·　已预热';
   el('hz').textContent=a.identifiedPerSecond.toFixed(2);
   el('count').textContent=a.transitions+' / '+(a.requests-1);
   [el('median').textContent,el('tail').textContent]=a.lowerAndUpperMs.map(range=>range.map(v=>v.toFixed(1)).join(' – '));
   el('notes').textContent='记录 '+run.id+'　·　采样间隔中位数 '+a.sampleMs[0].toFixed(1)+' ms　·　请求持续 '+sec(a.elapsedMs)+'　·　目标间隔 '+a.interval+' ms';
+  el('notes').textContent+=a.submitted!=null?
+    '。脚本按时间表调用滑块处理函数，'+a.requests+' 次输入实际提交 '+a.submitted+' 帧。排队中位数 '+a.queueMs[0].toFixed(1)+' ms，'+(a.finalVisible?'末值已匹配。':'未确认末值。'):
+    '。脚本串行发出请求，重绘较慢时也会推迟下一次输入。';
   slider.max=Math.ceil(run.display[run.display.length-1][0]);t=0;draw();
 }
 runs.forEach((r,i)=>{const button=document.createElement('button');button.textContent=r.zoom+'%';

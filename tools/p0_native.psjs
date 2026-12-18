@@ -88,6 +88,7 @@ async function trial(doc,layer,kind,method,force,sequence,interval) {
   }
   await delay(250);
 }
+/* GESTURE_MODULE */
 async function runHost(source) {
   const original=source.activeHistoryState.id;
   const doc=await source.duplicate('StarStudio-P0-duplicate',false);
@@ -109,7 +110,9 @@ async function runHost(source) {
     check(doc.bitsPerChannel===(depthProbe===8?constants.BitsPerChannelType.EIGHT:constants.BitsPerChannelType.SIXTEEN) &&
       doc.layers.some(l=>l.id===group.id),'Disposable preview depth and group');
   }
-  const state={docID:doc.id,sourceDocID:source.id,basis:{high,group,effect,history:doc.activeHistoryState.id}};
+  const state={docID:doc.id,sourceDocID:source.id,image:'warm',effect,
+    backdrop:doc.layers.find(l=>l.id!==group.id && l.id!==effect.id),
+    basis:{high,low,group,effect,history:doc.activeHistoryState.id}};
   const frame={state,current:()=>source.activeHistoryState.id===original};
   if(testZoom) {
     await action.batchPlay([{_obj:'set',_target:[{_property:'zoom'},{_ref:'document',_id:doc.id}],
@@ -127,8 +130,9 @@ async function runHost(source) {
     {_ref:'document',_id:doc.id}],_options:{dialogOptions:'silent'}}],{});
   report.zoom=doc.zoom;report.view=view.viewInfo?.activeView?.globalBounds;report.activeTitle=doc.title;
   report.historyBefore=doc.historyStates.length;
-  await trial(doc,frame,'duplicate','host',true,[0,100,0,100,0],depthProbe?840:480);
-  await trial(doc,frame,'duplicate','host',true,
+  await trial(doc,frame,'duplicate','host',true,[0,100,0,100,0],depthProbe || typeof gesture==='function'?840:480);
+  if(typeof gesture==='function') await gesture(source,doc,state);
+  else await trial(doc,frame,'duplicate','host',true,
     Array.from({length:depthProbe?81:200},(_,i)=>i%20<=10?i%20*10:200-i%20*10),50);
   report.historyAfter=doc.historyStates.length;
   if(!await hostModule.exports.showStarBasis(state,0,frame.current)) throw Error('Final frame failed');

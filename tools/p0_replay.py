@@ -17,7 +17,7 @@ def recording(path):
         raise ValueError('Expected one calibrated run of the native host')
     trace = traces[0]
     trace.update(zoom=float(report['zoom']), width=int(report['width']), height=int(report['height']),
-                 id=int(report['started']))
+                 id=int(report['started']), depth=int(report.get('depthProbe', 16)))
     return trace
 
 

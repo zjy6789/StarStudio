@@ -1,0 +1,84 @@
+// Exercise the real range-input handler and coalescing logic inside a script.
+// Stand-ins for the controls, the already-warm document and its first job.
+// No window, HTTP requests, installation, config access or service launch.
+async function gesture(source,doc,state) {
+  const elements=new Map();
+  function element() {
+    return {value:'',checked:false,listeners:{},appendChild(){},setAttribute(){},
+      classList:{toggle(){},contains(){return false;}},
+      addEventListener(key,f){this.listeners[key]=f;}};
+  }
+  const document={createElement:element,getElementById(id){
+    if(!elements.has(id)) elements.set(id,element());
+    return elements.get(id);
+  }};
+  const get=document.getElementById;
+  const draws=[],events=[],errors=[];
+  let ready=false,owner=null,active=0,jobs=0,stopped=false;
+  const host={...hostModule.exports,
+    upload:async()=>({id:'src',width:doc.width,height:doc.height,size:16,components:4}),
+    starView:null,
+    canvasStarPreview:async(s,result)=>{owner={...state,image:result?.image,basis:s?.basis};return owner;},
+    readStarBasis:async()=>[],
+    installStarBasis:async(s,key)=>{ready=true;return {...state.basis,key};},
+    showStarBasis:async(s,value,current)=>{
+      const event=events[events.length-1];
+      if(active++ || !event || Math.abs(value-event.value/100)>.00001) throw Error('Overlapping or stale submission');
+      const draw={seq:event.seq,input:event.input,value:event.value,start:Date.now()};
+      draws.push(draw);
+      try {
+        draw.shown=await hostModule.exports.showStarBasis(s,value,current);
+        return draw.shown;
+      } catch(e){errors.push(String(e));throw e;}
+      finally {draw.end=Date.now();active--;}
+    }};
+  const mod={exports:{}};
+  ((module,require,btoa)=>{
+    /* PROCESSING */
+  })(mod,path=>path==='./host.js'?host:/* PARAMETERS */null,()=>'');
+  const stars=source.layers.find(l=>l.name==='stars'),background=source.layers.find(l=>l.id!==stars.id);
+  const value=id=>({processSource:stars.id,processBackground:background.id,processBlend:'screen'})[id];
+  const ui=mod.exports.setup({currentPage:()=>'process',value,report(){},
+    status(message,failed){if(failed) errors.push(message);},
+    selectedLayer:id=>({doc:source,layer:id==='processSource'?stars:background}),
+    async api(path,body,binary,method) {
+      if(path==='/jobs') return {id:String(++jobs)};
+      if(path==='/jobs/1') return {state:'done',result:{image:'warm',reductionBasis:true,curve:[0,1]}};
+      if(method==='DELETE' || stopped) return {state:'canceled'};
+      return {state:'running',progress:0};
+    }});
+  get('reductionEnabled').checked=true;
+  get('reductionEnabled').listeners.change();
+  async function until(done) {
+    const limit=Date.now()+4000;
+    while(!done()){
+      if(errors.length || Date.now()>limit) throw Error('Gesture timeout '+JSON.stringify(errors));
+      await delay(10);
+    }
+  }
+  await until(()=>ready && !ui.isModalBusy());
+  const slider=get('process_reduction_strength_range');
+  const trial={kind:'duplicate',method:'host',force:true,interval:50,events,frames:draws};
+  report.trials.push(trial);
+  await step('duplicate-scheduled-input');
+  const start=Date.now();
+  for(let seq=0;seq<200;seq++) {
+    const planned=start+seq*trial.interval;
+    const remaining=planned-Date.now();
+    if(remaining>0) await delay(remaining);
+    if(script.executionContext.isCancelled || app.activeDocument.id!==doc.id) throw Error('Canceled or switched');
+    const value=seq%20<=10?seq%20*10:200-seq%20*10;
+    const input=Date.now();
+    slider.value=value/100;
+    events.push({seq,planned,input,value});
+    slider.listeners.input();
+    events[seq].handled=Date.now();
+  }
+  await until(()=>!active && draws.length && draws[draws.length-1].seq===events.length-1);
+  stopped=true;
+  await ui.pause();
+  await delay(300);
+  trial.jobs=jobs;
+  state.basis=owner.basis;
+  check(!active && draws[draws.length-1].shown && !errors.length,'Final scheduled input rendered');
+}

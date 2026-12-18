@@ -105,12 +105,27 @@ def analyze(report, samples, *, traces=None):
     for trial in report['trials']:
         kind = trial['kind']
         frames = trial['frames']
+        events = trial.get('events', frames)
+        if 'events' in trial:
+            frames = [f for f in frames if f['shown']]
+        if not frames:
+            results.append(dict(kind=kind, valid=False, requests=len(events)))
+            continue
         ts = np.array([f['input'] for f in frames])
         v = np.array([f['value'] for f in frames])
         until = max(ts[-1]+trial['interval'], frames[-1].get('end', ts[-1])+220)
         rows = data[(data[:, 0] >= ts[0]) & (data[:, 0] < until)]
         result = {k: trial[k] for k in ('kind', 'method', 'force', 'interval')}
-        result.update(samples=len(rows), requests=len(frames))
+        result.update(samples=len(rows), requests=len(events), elapsedMs=int(events[-1]['input']-events[0]['input']))
+        start = events[0]['input']
+        if 'events' in trial:
+            def stats(delay):
+                return np.percentile(delay, [50, 95, 100]).tolist()
+            result.update(submitted=len(frames), jobs=trial['jobs'],
+                          dispatchMs=stats([e['input']-e['planned'] for e in events]),
+                          handlerMs=stats([e['handled']-e['input'] for e in events]),
+                          queueMs=stats([f['start']-f['input'] for f in frames]),
+                          hostMs=stats([f['end']-f['start'] for f in frames]))
         results.append(result)
         if trial['interval'] > 200:
             levels = []
@@ -140,6 +155,7 @@ def analyze(report, samples, *, traces=None):
         zero, span = refs[kind]
         measured = (zero-rows[:, 2])*100/span
         latency = []
+        changes_at = []
         for i in range(1, len(v)):
             # A redraw may take longer than the requested cadence. Associate
             # one unique change with an actual request, never a later cycle.
@@ -147,26 +163,32 @@ def analyze(report, samples, *, traces=None):
                 continue
             before = np.abs(measured-v[i-1]) < 4.5
             match = np.abs(measured-v[i]) < 4.5
-            deadline = ts[i+1] if i+1 < len(ts) else frames[i].get('end', ts[i])+trial['interval']
-            changes = np.where(before[:-1] & match[1:] & (rows[1:, 1]>=ts[i])
+            deadline = frames[i+1].get('start', ts[i+1]) if i+1 < len(ts) else frames[i].get('end', ts[i])+trial['interval']
+            changes = np.where(before[:-1] & match[1:] & (rows[1:, 1]>=frames[i].get('start', ts[i]))
                                & (rows[1:, 0]<deadline))[0]
             if changes.size:
                 a = rows[changes[0]]
                 b = rows[changes[0]+1]
                 if b[1]-a[0] <= 45:
                     latency.append([max(0., a[0]-ts[i]), b[1]-ts[i]])
+                    changes_at.append(b[1])
         valid = bool(len(latency) and ts[-1]>ts[0] and rows[0, 0] < ts[0]+100 and rows[-1, 1] >= ts[-1] and
                      np.max(np.diff(rows[:, 0])) < 100 and
                      np.min(measured) > -7 and np.max(measured) < 107)
         result.update(valid=valid, transitions=len(latency),
-                      sampleMs=np.percentile(np.diff(rows[:, 0]), [50, 95]).tolist(),
-                      elapsedMs=int(ts[-1]-ts[0]))
+                      sampleMs=np.percentile(np.diff(rows[:, 0]), [50, 95]).tolist())
+        if 'events' in trial:
+            final = rows[(rows[:, 0] > frames[-1]['end']+40), 2]
+            result['finalVisible'] = bool(frames[-1]['seq'] == events[-1]['seq'] and len(final) >= 3 and
+                                          np.max(abs((zero-final[-3:])*100/span-v[-1])) < 4.5)
+            if valid:
+                result['longestGapMs'] = float(np.diff([start, *changes_at, max(changes_at[-1], ts[-1])]).max())
         if valid:
             result.update(lowerAndUpperMs=np.percentile(latency, [50, 95], axis=0).tolist(),
                           identifiedPerSecond=1000*len(latency)/result['elapsedMs'])
             if traces is not None:
-                traces.append(dict(metrics=result, requests=np.column_stack((ts-ts[0], v)).tolist(),
-                                   display=np.column_stack((rows[:, 1]-ts[0], measured)).round(2).tolist()))
+                traces.append(dict(metrics=result, requests=[[e['input']-start, e['value']] for e in events],
+                                   display=np.column_stack((rows[:, 1]-start, measured)).round(2).tolist()))
     return results
 
 
