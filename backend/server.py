@@ -406,6 +406,8 @@ class Store:
                         options["canceled"] = lambda: job.get("cancel", False)
                         purpose = "star-source" if encoding == "signed" and self.images[request["image"]]["purpose"] == "star-source" else "image"
                         pixels = self.get(request["image"], purpose)
+                        if encoding == 'black' and self.images[request["image"]].get('opaque16'):
+                            self.processing_cache['opaque16'] = pixels
                         mode = 'glow' if request.get("glowBasis") is True else 'reduction'
                         want_basis = request.get(mode+"Basis") is True and encoding == 'black' and scale == 1
                         box = request.get('previewRegion')
@@ -597,6 +599,10 @@ class Handler(BaseHTTPRequestHandler):
                         np.divide(block, 65535, dtype=np.float32, out=a[y:y+rows, :, :components])
                         if opaque:
                             a[y:y+rows, :, -1] = 1
+                        # Only this conversion guarantees the range. Check every
+                        # explicit alpha band, even when later bands omit it.
+                        entry['opaque16'] = entry.get('opaque16', True) and (
+                            opaque or bool(np.all(block[..., -1] == 65535)))
                     else:
                         if purpose == "star-source":
                             from .star_processing import validate_star_source
@@ -608,9 +614,11 @@ class Handler(BaseHTTPRequestHandler):
                             validate_image(block)
                         a[y:y+rows] = block
                     entry["rows"] += rows
-                    entry["ready"] = entry["rows"] == a.shape[0]
-                    if entry["ready"]:
+                    if entry["rows"] == a.shape[0]:
                         a.flush()
+                        if packed:
+                            a.flags.writeable = False
+                        entry["ready"] = True
                     self.reply({"ready": entry["ready"]})
                 elif self.command == "GET":
                     y, rows = int(q.get("y", 0)), int(q.get("rows", 128))

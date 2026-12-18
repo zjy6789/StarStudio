@@ -285,6 +285,21 @@ def test_processing_source_lifetime_and_monochrome_cache(tmp_path):
         assert cache == {'source': source}
 
 
+def test_opaque_validation_never_transfers_to_another_array_or_mutable_view(tmp_path):
+    image = np.ones((10, 12, 4), dtype='f4')
+    image.flags.writeable = False
+    cache = {'opaque16': image}
+    other = image.copy()
+    other[0, 0, 0] = np.nan
+    other.flags.writeable = False
+    with pytest.raises(ValueError, match='NaN'):
+        process_stars(other, {}, tmp_path, cache=cache)
+    image.flags.writeable = True
+    image[0, 0, 0] = 2
+    with pytest.raises(ValueError, match='0..1'):
+        process_stars(image, {}, tmp_path, cache=cache)
+
+
 def test_glow_selects_bright_sources_radius_and_range(tmp_path):
     image = np.zeros((192, 192, 4), dtype=np.float32)
     image[..., 3] = 1

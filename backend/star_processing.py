@@ -374,12 +374,17 @@ def _halo_reuse_limit(image, reduction, glow, stage, canceled):
     return min(1., .015/max(1e-12, stage['sensitivity']*glow['strength']))
 
 
+def _verified_opaque(image, cache):
+    return cache is not None and cache.get('opaque16') is image and not image.flags.writeable
+
+
 def star_basis(image, settings, cache, mode='reduction', canceled=lambda: False):
     """Describe one pair of preview endpoints without retaining extra images."""
     settings = normalize_settings(settings)
     active = settings.keys()
     if (mode not in ('glow', 'reduction') or mode not in active or not active <= {'reduction', 'glow'}
-            or not active <= cache.keys() or image.shape[2] != 4 or not np.all(image[..., 3] == 1)):
+            or not active <= cache.keys() or image.shape[2] != 4
+            or (not _verified_opaque(image, cache) and not np.all(image[..., 3] == 1))):
         return None
     if mode == 'glow':
         # For f(t)=1-exp(-t*H), the chord error is at most H² * width² / 8.
@@ -579,7 +584,11 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         correction = np.minimum(signed, 0)
         image = image.copy()
         image[..., :n] = np.maximum(signed, 0)
-    validate_image(image)
+    # Reuse only the bridge's verified immutable upload, never a crop, a
+    # different array with the same shape, or a client-supplied assertion.
+    verified = encoding == 'black' and _verified_opaque(image, cache)
+    if not verified:
+        validate_image(image)
     if encoding != 'black' and not any(p.get('enabled') for p in settings.values()):
         progress(1)
         check_cancel(canceled)
@@ -590,7 +599,7 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
     alpha = image[..., n:] if image.shape[2] != n else None
     rgba = image.shape[2] == 4 and image.dtype == np.float32
     rgb = cv2.cvtColor(image, cv2.COLOR_RGBA2RGB) if rgba else image[..., :n].copy()
-    opaque = alpha is None or np.all(alpha == 1)
+    opaque = verified or alpha is None or np.all(alpha == 1)
     if not opaque:
         visible = alpha[..., 0] > 0
         rgb[~visible] = 0  # Invisible RGB must not bleed into neighboring star halos.

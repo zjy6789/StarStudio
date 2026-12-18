@@ -151,7 +151,8 @@ def test_star_u16_matches_full_range_uxp_without_changing_float_pixels(tmp_path,
             store.image_band(image, 'image', y, rows, fmt)
 
 
-def test_native_ps16_upload_roundtrips_every_code_and_rejects_malformed_stripes(tmp_path):
+def test_native_ps16_upload_roundtrips_every_code_and_rejects_malformed_stripes(tmp_path, monkeypatch):
+    from backend import star_processing
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     server.token, server.store = 'test', Store(tmp_path)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -193,6 +194,30 @@ def test_native_ps16_upload_roundtrips_every_code_and_rejects_malformed_stripes(
         pixels = server.store.get(key)
         np.testing.assert_array_equal(pixels[..., :3], (rgb.astype('f8')/65535).astype('f4'))
         np.testing.assert_array_equal(pixels[..., 3], 1)
+        assert not pixels.flags.writeable
+        validated = []
+        validate = star_processing.validate_image
+        def observe(data):
+            validated.append(data.shape)
+            validate(data)
+        monkeypatch.setattr(star_processing, 'validate_image', observe)
+        for strength in (.3, .6):
+            job = post('jobs', dict(op='processStars', image=key, packed16=True, reductionBasis=True,
+                                    settings=dict(reduction=dict(enabled=True, strength=strength))))
+            assert wait_for_job(server.store, job['id'])['result']['reductionBasis']
+        assert not validated
+        # A single partial alpha in the first stripe invalidates the shortcut.
+        partial = post('images', dict(shape, upload16=True, opaque16=True))['id']
+        rgba = np.full((128, 256, 4), 65535, dtype='<u2')
+        rgba[1, 7, 3] -= 1
+        assert not post(f'images/{partial}?y=0&rows=128&format=u16', rgba.tobytes())['ready']
+        assert post(f'images/{partial}?y=128&rows=128&format=u16&opaque=1', rgb[128:].tobytes())['ready']
+        job = post('jobs', dict(op='processStars', image=partial, packed16=True, reductionBasis=True,
+                                opaque16=True, settings=dict(reduction=dict(enabled=True))))
+        result = wait_for_job(server.store, job['id'])['result']
+        assert 'reductionBasis' not in result
+        assert validated == [(256, 256, 4)]
+        assert server.store.get(result['image'])[1, 7, 3] == np.float32(65534/65535)
         key = post('images', dict(shape, upload16=True, components=2))['id']
         gray = np.stack([codes, 65535-codes], axis=-1)
         assert post(f'images/{key}?y=0&rows=256&format=u16', gray.tobytes())['ready']
