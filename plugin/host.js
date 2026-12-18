@@ -287,7 +287,7 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction',
   const doc=app.activeDocument;
   if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===meta.docID || state.sourceDocID!==meta.docID ||
      doc.width!==meta.width || doc.height!==meta.height || doc.bitsPerChannel!==constants.BitsPerChannelType.SIXTEEN ||
-     state.blend!=='screen' || !state.backgroundLayerID || !state.image || !ownsStarPreview(state,doc)) return null;
+     state.blend!=='screen' || !state.image || !ownsStarPreview(state,doc)) return null;
   const joint=mode==='joint',label=joint?'缩星与辉光':mode==='glow'?'辉光':'缩星';
   const refresh=joint && bands[0]===null;
   if(refresh && (!state.basis || state.basis.visible || state.basis.region ||
@@ -299,7 +299,7 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction',
     }
     check();
     const effect=doc.layers.find(l=>l.id===state.effectID);
-    if(!effect?.visible || !doc.layers.some(l=>l.id===state.backgroundLayerID && l.visible)) return null;
+    if(!effect?.visible || (state.backgroundLayerID && !doc.layers.some(l=>l.id===state.backgroundLayerID && l.visible))) return null;
     if(!ownsStarPreview(state,doc)) return null;
     async function writeParts(layer,parts) {
       for(const {raw,y,rows} of parts) {
@@ -347,6 +347,11 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction',
     const old=doc.layers.find(l=>l.id===state.basis?.groupID);
     if(old) await removeStarBasis(old);
     check();
+    // With no backdrop PS can restore the original's previous visibility
+    // when it inserts a hidden layer. Preserve the exact frame we verified
+    // at modal entry. Do not carry this correction outside the transaction.
+    if(!effect.visible) effect.visible=true;
+    if(state.original?.visible) state.original.visible=false;
     return {key,groupID:group.id,group,high,low,light,effect};
   });
   if(basis) basis.history=doc.activeHistoryState.id;
@@ -546,8 +551,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       if(next.basis) {
         const group=doc.layers.find(l=>l.id===next.basis.groupID);
         if(!group) next.basis=null;
-        else if(next.originalKey!==originalKey || blendMode!=='screen' ||
-                  !background || next.backgroundKey!==backgroundKey) {
+        else if(next.originalKey!==originalKey || blendMode!=='screen') {
           if(next.basis.region && !next.basis.visible) await next.basis.region.delete();
           await removeStarBasis(group);next.basis=null;
         } else {
@@ -569,6 +573,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       if(!result && !original) {
         const input=layers(source).find(l=>l.id===meta.layerID)?.layer;
         if(!input) throw new Error('星点来源图层已删除。');
+        if(next.basis && effect) {app.activeDocument=doc;doc.activeLayers=[effect];}
         original=await input.duplicate(doc);check();
         if(original.allLocked) original.allLocked=false;
         original.name='原星点预览';next.originalID=original.id;
@@ -588,8 +593,12 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       let backdrop=doc.layers.find(l=>l.id===next.backgroundLayerID);
       if(backgroundKey!==next.backgroundKey || (background && !backdrop)) {
         if(backdrop) await backdrop.delete();
+        // A recent halo refresh can leave a child of the hidden group
+        // selected. Photoshop duplicates into the active layer's parent.
+        if(background && next.basis) {app.activeDocument=doc;doc.activeLayers=[stars];}
         backdrop=background?await background.layer.duplicate(doc):null;check();
         if(backdrop) {
+          if(!doc.layers.some(l=>l.id===backdrop.id)) throw Error('无法将背景放在预览组外。');
           if(backdrop.allLocked) backdrop.allLocked=false;
           backdrop.name='背景预览';backdrop.visible=true;
           backdrop.blendMode=constants.BlendMode.NORMAL;
@@ -604,6 +613,8 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
         if(backdrop && (next.backgroundLayerID!==state.backgroundLayerID || added))
           item.move(backdrop,constants.ElementPlacement.PLACEBEFORE);
       }
+      if(next.basis && backdrop && next.backgroundLayerID!==state.backgroundLayerID)
+        next.basis.group.move(backdrop,constants.ElementPlacement.PLACEBEFORE);
       Object.assign(next,{original,effect,backdrop,blend:blendMode});
       check();
       await context.hostControl.resumeHistory(history);

@@ -810,10 +810,29 @@ test('slow or failed prewarming is optional, does not block switching photos or 
   assert.equal(h.calls.native.at(-1).result.image,'resultjob3');
 });
 
+test('Screen keeps the same opaque star group when adding a first background, changing it or removing it',async()=>{
+  for(const joint of [true,false]) {
+    const h=await reductionHarness({glow:joint,joint,alternate:joint,configure:h=>{h.values.processBackground=null;}});
+    assert.equal(h.jobs.get('job1').request.reductionBasis,true);
+    const before=h.calls.native.length;
+    for(const id of [12,13,null]) {
+      h.emit('processBackground','change',id);await h.flush();
+      assert.equal(h.calls.native.at(-1).background,id);
+      assert.match(h.hint(),/快速预览已就绪/);
+    }
+    assert.equal(h.calls.native.length,before+3);
+    assert.equal(h.calls.warm.length,1);
+    assert.equal(h.calls.installed.length,1);
+    h.drag(.43);await h.flush();
+    assert.equal(h.calls.quick.at(-1).strength,.43);
+    assert.equal(h.jobs.size,1);
+  }
+});
+
 test('unsupported star and composition combinations bypass basis generation',async()=>{
   for(const configure of [
     h=>h.doc.bitsPerChannel='thirtytwo',h=>h.doc.mode='gray',h=>h.values.processBlend='lighten',
-    h=>h.values.processBackground=null,h=>h.layers.get(11).blendMode='linearLight',h=>h.doc.width=9000,
+    h=>h.layers.get(11).blendMode='linearLight',h=>h.doc.width=9000,
     h=>h.elements.get('curveEnabled').checked=true,h=>h.elements.get('colorEnabled').checked=true,
     h=>h.elements.get('comaEnabled').checked=true
   ]) {

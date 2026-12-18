@@ -436,8 +436,57 @@ test('warm RGB16 reduction only adjusts one native opacity, keeps A/B and return
   assert.equal(group.visible,false);assert.equal(effect.visible,true);assert.equal(h.reads(),2);
   assert.equal(doc.layers.filter(l=>l.kind==='group').length,1);
   const changed=await show(exact,h.result,{...h.background,key:'newRevision'});
-  assert.equal(changed.basis,null);assert.equal(doc.layers.some(l=>l.id===group.id),false);
+  assert.equal(changed.basis.group,group);
+  assert.ok(doc.layers.indexOf(group)<doc.layers.indexOf(changed.backdrop));
+  const different=await h.host.canvasStarPreview(changed,h.result,h.meta,h.background,'normal',h.api,()=>{});
+  assert.equal(different.basis,null);assert.equal(doc.layers.some(l=>l.id===group.id),false);
   assert.equal(doc.layers.some(l=>group.layers.includes(l)),false);
+});
+
+test('a star-only Screen preview can warm before choosing a backdrop and reuse it across A/B',async()=>{
+  const h=setup();
+  const show=(s,r,b)=>h.host.canvasStarPreview(s,r,h.meta,b,'screen',h.api,()=>{});
+  let state=await show(null,h.result,null);
+  const doc=h.app.activeDocument;
+  const bands=await h.host.readStarBasis('processed',h.meta,async()=>new Uint16Array(h.meta.width*8*3).buffer,()=>true);
+  state.basis=await h.host.installStarBasis(state,'only-stars',bands,h.meta,()=>true);
+  const {group}=state.basis,reads=h.reads(),writes=h.writes.length;
+  // After preparing a halo the host can insert the next duplicate in
+  // the hidden group, directly above its active child.
+  for(const source of [h.original,h.backdrop]) {
+    const duplicate=source.duplicate;
+    source.duplicate=async target=>{
+      assert.equal(target,doc);
+      assert.ok(doc.layers.includes(doc.activeLayers[0]));
+      return duplicate(target);
+    };
+  }
+  for(const bg of [null,h.background,null]) {
+    doc.activeLayers=[state.basis.high];
+    assert.ok(await h.host.showStarBasis(state,.45,()=>true));
+    state=await show(state,null,bg);
+    assert.equal(state.basis.group,group);
+    assert.deepEqual(doc.layers.filter(l=>l.visible),[state.original,...(bg?[state.backdrop]:[])]);
+    state=await show(state,h.result,bg);
+    assert.ok(await h.host.showStarBasis(state,.61,()=>true));
+    assert.deepEqual(doc.layers.filter(l=>l.visible),[group,...(bg?[state.backdrop]:[])]);
+  }
+  assert.equal(h.reads(),reads);assert.equal(h.writes.length,writes);
+});
+
+test('PS inserting a hidden endpoint must not swap back to original stars during warm-up',async()=>{
+  const h=setup();
+  const show=(s,r)=>h.host.canvasStarPreview(s,r,h.meta,null,'screen',h.api,()=>{});
+  const state=await show(await show(null,null),h.result);
+  const doc=h.app.activeDocument,create=doc.createLayer;
+  doc.createLayer=async options=>{
+    state.original.visible=true;state.effect.visible=false;
+    return create(options);
+  };
+  const bands=await h.host.readStarBasis('processed',h.meta,async()=>new Uint16Array(h.meta.width*8*3).buffer,()=>true);
+  state.basis=await h.host.installStarBasis(state,'none',bands,h.meta,()=>true);
+  assert.ok(state.basis && h.host.ownsStarPreview(state,doc));
+  assert.deepEqual(doc.layers.filter(l=>l.visible),[state.effect]);
 });
 
 function fakeView(h,doc) {

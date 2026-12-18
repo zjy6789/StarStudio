@@ -179,8 +179,8 @@ async function exercise() {
   const bg={doc,layer:sky,key:history};
   const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:!signed,basisChanges:changes && amount===35});
   let state=null,preview=null,referenceBands;
-  async function show(amount) {
-    state=await host.canvasStarPreview(state,amount?result(amount):null,meta,bg,blend,api,noop,current,
+  async function show(amount,backdrop=bg) {
+    state=await host.canvasStarPreview(state,amount?result(amount):null,meta,backdrop,blend,api,noop,current,
       bands=>{referenceBands=bands;});
     preview=app.documents.find(d=>d.id===state.docID);
     if(state.docID===doc.id || !preview) throw Error('Wrong preview document');
@@ -219,6 +219,10 @@ async function exercise() {
     check(current() && report.undoDistance===1 && doc.layers.length===2 && diff(await capture(doc),original).max===0,'One undo');
     return;
   }
+  // Start with no backdrop on the plain reduction path, then test
+  // adding a backdrop to an already resident group.
+  const startSolo=!glow && !interval;
+  if(startSolo) await show(35,null);
   await step('warm');
   const neutral=!glow && (!interval || interval[0]===0);
   const before=report.reads,t0=Date.now();
@@ -239,6 +243,7 @@ async function exercise() {
   state.basis=await host.installStarBasis(state,'P0',bands,meta,current,mode);
   report.warmMs=Date.now()-t0;
   check(!!state.basis,'Prepared endpoints');
+  check(host.ownsStarPreview(state,preview),'Own the same exact frame after preparation');
   if(joint) {
     const ids=state.basis.group.layers.map(l=>l.id);
     const pair=state.basis=await host.installStarBasis(state,'bare',[null,bands[0]],meta,current);
@@ -251,7 +256,20 @@ async function exercise() {
   }
   state.basis.curve=joint?joint[0].curve:report.curve;
   const drag=amount=>host.showStarBasis(state,amount,current,joint?1/joint[0].width:undefined);
-  check(diff(await capture(preview),formal).max===0,'No visible change while warming');
+  if(startSolo) check(diff(await show(35),formal).max===0,'First background after unaccompanied stars');
+  else check(diff(await capture(preview),formal).max===0,'No visible change while warming');
+  await step('star-only');
+  const soloReads=report.reads,groupID=state.basis.groupID;
+  const bare=await capture(preview,state.effectID);
+  check(diff(await show(35,null),bare).max===0,'No backdrop, same exact stars');
+  check(await drag(.35),'Show unaccompanied stars');
+  report.solo=diff(await capture(preview),bare);
+  check(report.solo.max<=260,'Star-only approximation');
+  check(diff(await show(35),formal).max===0,'Added backdrop unchanged');
+  check(await drag(.35),'Drag over restored backdrop');
+  check(diff(await capture(preview),formal).max<=260,'Correct Screen order after restoring backdrop');
+  check(diff(await show(35),formal).max===0 && state.basis.groupID===groupID &&
+    report.reads===soloReads,'Background change keeps prepared group');
   await step('gesture');
   const startReads=report.reads;
   report.historyBefore=preview.historyStates.length;

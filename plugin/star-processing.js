@@ -76,19 +76,22 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   function previewMode(target) {
     return last?.result.jointBasis && target.options.reduction.enabled && target.options.glow.enabled?'joint':basisMode(target);
   }
-  function basisKey(target,mode=previewMode(target),unlit=false) {
+  function basisKey(target,mode,unlit=false) {
     if(!target || !host.readStarBasis) return null;
+    mode=mode || previewMode(target);
     const {info,options}=target;
     if(info.size!==16 || info.components!==4 || info.starEncoding!=='black' || info.width*info.height*12>300*1024*1024 ||
        (mode!=='joint' && !options[mode].enabled) || options.coma.enabled || options.color.enabled || options.curve.enabled ||
-       value('processBackground')==null || value('processBlend')!=='screen') return null;
+       value('processBlend')!=='screen') return null;
+    // Only opaque star pixels live in the group. The backdrop affects
+    // compositionVersion and the displayed result, never these pixels.
     if(mode==='joint') {
       const {strength:r,...reduction}=options.reduction,{strength:g,...glow}=options.glow;
-      return JSON.stringify([info.sourceKey,value('processBackground'),mode,reduction,glow]);
+      return JSON.stringify([info.sourceKey,mode,reduction,glow]);
     }
     const {strength,...fixed}=options[mode];
     const other=mode==='glow'?options.reduction:options.glow;
-    return JSON.stringify([info.sourceKey,value('processBackground'),mode,fixed,!unlit && other.enabled?other:null]);
+    return JSON.stringify([info.sourceKey,mode,fixed,!unlit && other.enabled?other:null]);
   }
   function usableBasis(target,key) {
     const basis=previewState?.basis;
