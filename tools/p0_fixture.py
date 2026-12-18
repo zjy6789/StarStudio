@@ -22,7 +22,21 @@ def read_rgb16(path):
         return page.asarray(), profile
 
 
-def prepare(original, background, out, *, timing_only=False):
+def script_source(out, *, timing_only=False, host_frames=False, actual_pixels=False):
+    template = Path(__file__).with_name('p0_native.psjs')
+    text = template.read_text(encoding='utf8')
+    if timing_only:
+        text = text.replace('const timingOnly = false;', 'const timingOnly = true;')
+    if host_frames or actual_pixels:
+        host = (template.parents[1]/'plugin/host.js').read_text(encoding='utf8')
+        text = text.replace('/* HOST_MODULE */', host)
+        if actual_pixels:
+            text = text.replace('const actualPixels = false;', 'const actualPixels = true;')
+    url = 'file:/'+out.resolve().as_posix()
+    return text.replace('"P0_FIXTURE_URL"', json.dumps(url, ensure_ascii=False))
+
+
+def prepare(original, background, out, *, timing_only=False, host_frames=False, actual_pixels=False):
     photo, profile = read_rgb16(original)
     sky, other = read_rgb16(background)
     if not profile or profile != other or photo.shape != sky.shape:
@@ -55,13 +69,9 @@ def prepare(original, background, out, *, timing_only=False):
             count = min(h-y, 256)
             target[y:y+count] = np.rint(result[y-top:y-top+count]*65535)
         write(f'reduced-{amount}', target)
-    template = Path(__file__).with_name('p0_native.psjs')
-    text = template.read_text(encoding='utf8')
-    if timing_only:
-        text = text.replace('const timingOnly = false;', 'const timingOnly = true;')
     script = out/'measure.psjs'
-    url = 'file:/'+out.resolve().as_posix()
-    script.write_text(text.replace('"P0_FIXTURE_URL"', json.dumps(url, ensure_ascii=False)), encoding='utf8')
+    script.write_text(script_source(out, timing_only=timing_only, host_frames=host_frames,
+                                    actual_pixels=actual_pixels), encoding='utf8')
     print(f'{w}x{h} RGB16, profile {hashlib.sha256(profile).hexdigest()[:12]}, {script}')
 
 
@@ -71,5 +81,8 @@ if __name__ == '__main__':
     parser.add_argument('background', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--timing-only', action='store_true', help='Skip the duplicate and intermediate references')
+    parser.add_argument('--host-frames', action='store_true', help='Exercise the actual warm opacity path on a duplicate')
+    parser.add_argument('--actual-pixels', action='store_true', help='Run the host exercise at 100%% on the test copy')
     args = parser.parse_args()
-    prepare(args.original, args.background, args.output, timing_only=args.timing_only)
+    prepare(args.original, args.background, args.output, timing_only=args.timing_only or args.host_frames or args.actual_pixels,
+            host_frames=args.host_frames, actual_pixels=args.actual_pixels)

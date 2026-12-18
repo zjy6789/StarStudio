@@ -5,7 +5,7 @@ from PIL import ImageCms
 
 from backend.algorithms import separate
 from backend.star_processing import process_stars
-from tools.p0_fixture import prepare, read_rgb16
+from tools.p0_fixture import prepare, read_rgb16, script_source
 from tools.p0_host import prepare_host
 from tools.p0_visible import analyze
 
@@ -37,6 +37,10 @@ def test_probe_uses_formal_algorithm_across_tile_seams_and_preserves_icc(tmp_pat
         np.testing.assert_array_equal(copy, np.rint(target*65535))
     script = (out/'measure.psjs').read_text(encoding='utf8')
     assert 'P0_FIXTURE_URL' not in script and 'photo.tif' not in script
+    assert 'async function showStarBasis' not in script
+    warm = script_source(out, timing_only=True, host_frames=True)
+    assert 'async function showStarBasis' in warm and 'const timingOnly = true;' in warm
+    assert '/* HOST_MODULE */' not in warm and 'P0_FIXTURE_URL' not in warm
 
 
 def test_probe_rejects_untagged_sources(tmp_path):
@@ -85,3 +89,11 @@ def test_visual_metric_requires_observed_changes_and_calibration():
     assert analyze(report, samples)[1]['lowerAndUpperMs'] == [[20, 26], [20, 26]]
     for missing in ([], samples[480:], [[a, b, 100] for a, b, _ in samples]):
         assert not analyze(report, missing)[1]['valid']
+
+    # Long redraws from a nominal 50 ms test must count at their actual rate.
+    trials[1]['frames'] = [dict(input=4000+160*i, end=4150+160*i, value=v)
+                           for i, v in enumerate((0, 50, 100, 50, 0))]
+    slow = [[t, t+1, 100-(0, .5, 1, .5, 0)[max(0, (t-4140)//160)]] for t in range(4000, 4880, 5)]
+    measured = analyze(report, samples[:480]+slow)[1]
+    assert measured['transitions'] == 4 and measured['identifiedPerSecond'] == 6.25
+    assert measured['lowerAndUpperMs'] == [[135, 141], [135, 141]]

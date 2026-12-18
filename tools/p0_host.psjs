@@ -96,9 +96,7 @@ try {
   for(const value of [0,35,100,50,20,80,40,90,30,50,70]) {
     const t=Date.now();
     if(!await host.showStarBasis(state,value/100,current)) throw Error('Could not show '+value);
-    const set=Date.now();
-    await core.redrawDocument({documentID:preview.id});
-    report.frames.push({value,t,set,end:Date.now(),history:preview.activeHistoryState.id});
+    report.frames.push({value,t,end:Date.now(),history:preview.activeHistoryState.id});
     if(value===0 && !glow) check(diff(await capture(preview),original).max===0,'Zero strength');
     if(value===35) report.interpolation=diff(await capture(preview),formal);
   }

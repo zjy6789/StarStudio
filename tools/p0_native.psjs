@@ -4,6 +4,11 @@ const {storage, script} = require('uxp');
 const fs = storage.localFileSystem, control = script.executionContext.hostControl;
 const root = "P0_FIXTURE_URL";
 const timingOnly = false;
+const actualPixels = false;
+const hostModule={exports:{}};
+((module)=>{
+/* HOST_MODULE */
+})(hostModule);
 const output = await fs.createEntryWithUrl(root+'/native-'+Date.now()+'.json', {overwrite:false});
 const report = {started:Date.now(), trials:[], checks:[]};
 const owned = new Set();
@@ -68,14 +73,52 @@ async function trial(doc,layer,kind,method,force,sequence,interval) {
   for(const value of sequence) {
     if(script.executionContext.isCancelled || app.activeDocument.id!==doc.id) throw Error('Canceled or switched');
     const input=Date.now();
-    await opacity(layer,value,method);
+    if(method==='host') {
+      if(!await hostModule.exports.showStarBasis(layer.state,value/100,layer.current)) throw Error('Stale preview');
+    } else await opacity(layer,value,method);
     const set=Date.now();
-    const redraw=force?await core.redrawDocument({documentID:doc.id}):null;
+    const redraw=force && method!=='host'?await core.redrawDocument({documentID:doc.id}):null;
     trial.frames.push({value,input,set,end:Date.now(),redraw});
     const wait=start+trial.frames.length*interval-Date.now();
     await delay(Math.max(1,wait));
   }
   await delay(250);
+}
+async function runHost(source) {
+  const original=source.activeHistoryState.id;
+  const doc=await source.duplicate('StarStudio-P0-duplicate',false);
+  owned.add(doc.id);
+  const effect=doc.layers.find(l=>l.name==='stars');
+  const low=await effect.duplicate(doc);low.blendMode=constants.BlendMode.NORMAL;
+  const high=await addLayer(doc,'reduced-100');
+  const group=await doc.createLayerGroup({name:'P0',fromLayers:[high,low]});
+  if(group.layers[0].id===low.id) high.move(low,constants.ElementPlacement.PLACEBEFORE);
+  check(group.layers[0].id===high.id && group.layers[1].id===low.id,'Warm layer order');
+  group.blendMode=constants.BlendMode.SCREEN;group.visible=false;
+  const state={docID:doc.id,sourceDocID:source.id,basis:{high,group,effect,history:doc.activeHistoryState.id}};
+  const frame={state,current:()=>source.activeHistoryState.id===original};
+  if(actualPixels) {
+    const [zoom]=await action.batchPlay([{_obj:'select',_target:[{_ref:'menuItemClass',
+      _enum:'menuItemType',_value:'actualPixels'}],_options:{dialogOptions:'silent'}}],{});
+    if(zoom._obj==='error') throw Error('Zoom failed: '+zoom.result);
+    await core.redrawDocument({documentID:doc.id});
+    check(Math.abs(doc.zoom-100)<.01,'Actual pixels on test duplicate');
+  }
+  const [view]=await action.batchPlay([{_obj:'get',_target:[{_property:'viewInfo'},
+    {_ref:'document',_id:doc.id}],_options:{dialogOptions:'silent'}}],{});
+  report.zoom=doc.zoom;report.view=view.viewInfo?.activeView?.globalBounds;report.activeTitle=doc.title;
+  report.historyBefore=doc.historyStates.length;
+  await trial(doc,frame,'duplicate','host',true,[0,100,0,100,0],480);
+  await trial(doc,frame,'duplicate','host',true,
+    Array.from({length:200},(_,i)=>i%20<=10?i%20*10:200-i%20*10),50);
+  report.historyAfter=doc.historyStates.length;
+  if(!await hostModule.exports.showStarBasis(state,0,frame.current)) throw Error('Final frame failed');
+  const box={left:128,top:128,right:Math.min(640,doc.width),bottom:Math.min(640,doc.height)};
+  if(box.right>box.left && box.bottom>box.top) {
+    const zero=await capture(doc,box),ref=await capture(source,box);
+    check(zero.every((v,i)=>v===ref[i]),'Zero matches source');
+  }
+  check(frame.current(),'No source edits during warm drag');
 }
 async function run(doc,kind,compare) {
   await step(kind+'-setup');
@@ -137,8 +180,9 @@ try {
   const dx=Math.min(1024,Math.floor(w/2)),dy=Math.min(768,Math.floor(h/2));
   report.box={left:Math.floor(w/2)-dx,top:Math.floor(h/2)-dy,right:Math.floor(w/2)+dx,bottom:Math.floor(h/2)+dy};
   const original=timingOnly?null:await capture(doc,report.box);
-  await run(doc,'current',!timingOnly);
-  if(!timingOnly) {
+  if(hostModule.exports.showStarBasis) await runHost(doc);
+  else await run(doc,'current',!timingOnly);
+  if(!timingOnly && !hostModule.exports.showStarBasis) {
     const restored=await capture(doc,report.box);
     check(original.every((v,i)=>v===restored[i]),'Restored composite');
     const alt=await doc.duplicate('StarStudio-P0-duplicate',false); owned.add(alt.id);

@@ -355,6 +355,23 @@ test('no late or out-of-session opacity updates and no deletion of edited layers
   assert.ok(state.basis.effect.visible);assert.equal(state.basis.group.visible,false);
 });
 
+test('only a matching preview history may replace the last drag step',async()=>{
+  const h=setup(),{state,doc}=await warmBasis(h);
+  const restored=[];
+  let active={id:doc.activeHistoryState.id},counter=200;
+  Object.defineProperty(doc,'activeHistoryState',{get:()=>active,set:value=>{restored.push(value.id);active=value;}});
+  Object.defineProperty(state.basis.high,'opacity',{set:()=>{active={id:counter+=2};}});
+  const show=strength=>h.host.showStarBasis(state,strength,()=>true);
+  await show(.1);const anchor=active.id;
+  await show(.3);await show(.6);await show(.2);
+  assert.deepEqual(restored,[anchor,anchor]);
+  const external=active={id:500};
+  assert.equal(await show(.8),false);
+  assert.equal(doc.activeHistoryState,external);
+  assert.deepEqual(restored,[anchor,anchor]);
+  assert.equal(h.source.activeHistoryState.id,1);
+});
+
 test('Photoshop grouping can preserve the reverse stack order of hidden inputs',async()=>{
   const h=setup(),{state,doc,bands}=await warmBasis(h);
   const create=doc.createLayerGroup;

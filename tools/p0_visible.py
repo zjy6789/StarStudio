@@ -107,7 +107,7 @@ def analyze(report, samples):
         frames = trial['frames']
         ts = np.array([f['input'] for f in frames])
         v = np.array([f['value'] for f in frames])
-        rows = data[(data[:, 0] >= ts[0]) & (data[:, 0] < ts[-1]+220)]
+        rows = data[(data[:, 0] >= ts[0]) & (data[:, 0] < frames[-1].get('end', ts[-1])+220)]
         result = {k: trial[k] for k in ('kind', 'method', 'force', 'interval')}
         result.update(samples=len(rows), requests=len(frames))
         results.append(result)
@@ -133,18 +133,21 @@ def analyze(report, samples):
         measured = (zero-rows[:, 2])*100/span
         latency = []
         for i in range(1, len(v)):
-            # Attribute only a level transition after its request, within one
-            # neighboring interval. Repeated states and missing coverage aren't frames.
+            # A redraw may take longer than the requested cadence. Associate
+            # one unique change with an actual request, never a later cycle.
+            if abs(int(v[i])-int(v[i-1])) < 9:
+                continue
             before = np.abs(measured-v[i-1]) < 4.5
             match = np.abs(measured-v[i]) < 4.5
+            deadline = ts[i+1] if i+1 < len(ts) else frames[i].get('end', ts[i])+trial['interval']
             changes = np.where(before[:-1] & match[1:] & (rows[1:, 1]>=ts[i])
-                               & (rows[1:, 1]<ts[i]+trial['interval']*1.8))[0]
+                               & (rows[1:, 0]<deadline))[0]
             if changes.size:
                 a = rows[changes[0]]
                 b = rows[changes[0]+1]
                 if b[1]-a[0] <= 45:
                     latency.append([max(0., a[0]-ts[i]), b[1]-ts[i]])
-        valid = bool(len(latency) and rows[0, 0] < ts[0]+100 and rows[-1, 1] >= ts[-1] and
+        valid = bool(len(latency) and ts[-1]>ts[0] and rows[0, 0] < ts[0]+100 and rows[-1, 1] >= ts[-1] and
                      np.max(np.diff(rows[:, 0])) < 100 and
                      np.min(measured) > -7 and np.max(measured) < 107)
         result.update(valid=valid, transitions=len(latency),

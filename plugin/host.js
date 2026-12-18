@@ -182,8 +182,9 @@ async function showStarBasis(state,strength,isCurrent) {
     const doc=app.activeDocument;
     if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===state.sourceDocID ||
        doc.activeHistoryState.id!==basis.history || context.isCancelled) return false;
-    // A resident frame only changes one property. Showing the group for
-    // the first time also hides the full result, with a single undo step.
+    // Keep the first visible state as an anchor, and replace only our own
+    // most recent opacity step on the disposable document. Never rewind a
+    // user edit. Hosts using non-linear history retain superseded states.
     if(!basis.visible) {
       const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'快速缩星'});
       try {
@@ -194,8 +195,14 @@ async function showStarBasis(state,strength,isCurrent) {
       } catch(e) {await context.hostControl.resumeHistory(history,false);throw e;}
       await context.hostControl.resumeHistory(history);
       basis.visible=true;
-    } else basis.high.opacity=100*strength;
+      basis.anchor=doc.activeHistoryState;
+    } else {
+      if(basis.history!==basis.anchor.id) doc.activeHistoryState=basis.anchor;
+      basis.high.opacity=100*strength;
+    }
     basis.history=doc.activeHistoryState.id;
+    // A modal can finish without Photoshop presenting the new composite.
+    if(core.redrawDocument) await core.redrawDocument({documentID:doc.id});
     return true;
   },{commandName:'快速缩星'});
 }
