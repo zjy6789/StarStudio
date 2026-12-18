@@ -184,22 +184,23 @@ async function documentBlending() {
 // Only a disposable Photoshop preview may host interpolation layers.
 // Fetch outside executeAsModal. Two packed RGB16 images fit within 300 MiB
 // for the 24 MP case. Larger images keep the regular full-precision path.
-async function readStarBasis(image,meta,api,isCurrent,neutral=false,exact=null) {
+async function readStarBasis(image,meta,api,isCurrent,neutral=false,exact=null,alternate=null) {
   const {width,height}=meta;
   if(meta.size!==16 || meta.components!==4 || width*height*12>300*1024*1024 ||
      !isCurrent() || !await documentBlending()) return null;
   const step=Math.min(512,Math.floor(2000000/width)),bands=[[],[]];
+  const query=alternate?'&mode='+alternate:'';
   if(exact) {
     const stripe=writeRows(meta);
     for(let y=0;y<height;y+=stripe) {
       if(!isCurrent()) return null;
       const rows=Math.min(stripe,height-y),count=width*rows,src=exact[y/stripe];
-      const buffer=await api('/star-basis/'+image+'?end=changes&y='+y+'&rows='+rows,undefined,true);
+      const buffer=await api('/star-basis/'+image+'?end=changes&y='+y+'&rows='+rows+query,undefined,true);
       if(!isCurrent() || src?.length!==count*4 || buffer.byteLength<4) return null;
       const n=new Uint32Array(buffer,0,1)[0];
       if(n===0xffffffff && buffer.byteLength===4) {
         exact.length=0;bands[0].length=0;bands[1].length=0;
-        return readStarBasis(image,meta,api,isCurrent,neutral);
+        return readStarBasis(image,meta,api,isCurrent,neutral,null,alternate);
       }
       if(n>count || buffer.byteLength!==4+16*n) return null;
       const ids=new Uint32Array(buffer,4),values=new Uint16Array(buffer,4);
@@ -231,7 +232,7 @@ async function readStarBasis(image,meta,api,isCurrent,neutral=false,exact=null) 
   for(let end=neutral?1:0;end<=1;end++) for(let y=0;y<height;y+=step) {
     if(!isCurrent()) return null;
     const rows=Math.min(height-y,step);
-    const buffer=await api('/star-basis/'+image+'?end='+end+'&y='+y+'&rows='+rows,undefined,true);
+    const buffer=await api('/star-basis/'+image+'?end='+end+'&y='+y+'&rows='+rows+query,undefined,true);
     if(!isCurrent() || buffer.byteLength!==width*rows*6) return null;
     bands[end].push({y,rows,raw:new Uint16Array(buffer)});
   }

@@ -27,7 +27,12 @@ def test_panel_to_bridge_preserves_final_pixels_through_gesture_and_apply(tmp_pa
     pixels[13::20, 12::20] = [59000, 61600, 43000]
     path = tmp_path/'星点 桥接.tif'
     tifffile.imwrite(path, pixels, iccprofile=icc, photometric='rgb')
-    report = measure_flow(path, glow, verify=True)
+    report = measure_flow(path, glow, verify=True, switch_tools=glow)
+    if glow:
+        first, alternate, again, final = np.array(report['endpointHashes']).reshape(4, 2)
+        np.testing.assert_array_equal(first, again)
+        assert np.any(first != alternate)
+        assert report['counts']['posted'] == 2
     raw = np.ones((*pixels.shape[:2], 4), np.float32)
     raw[..., :3] = pixels.astype(np.float32)/65535
     exact, _ = process_stars(raw, dict(reduction=dict(enabled=True, strength=.38),

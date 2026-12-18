@@ -99,7 +99,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   }
   function warm(target,result,exact) {
     const mode=basisMode(target),key=basisKey(target,mode),state=previewState,version=compositionVersion;
-    if(!key || !result?.[mode+'Basis'] || !state || state.image!==result.image || warming?.image===result.image ||
+    if(!key || !result?.[mode+'Basis'] || !state || state.image!==result.image ||
+       (warming?.image===result.image && warming.key===key && warming.state===state) ||
        usableBasis(target,key) || $('processOriginal').checked) return;
     const interval=mode==='glow'?result.glowBasis:[0,1];
     if(!Array.isArray(interval) || !(interval[0]>=0 && interval[0]<interval[1] && interval[1]<=5)) return;
@@ -108,7 +109,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const reference=target.options.reduction.strength,haloLimit=result.haloReuseLimit;
     if(mode==='reduction' && target.options.glow.enabled &&
        !(Number.isFinite(haloLimit) && haloLimit>0 && haloLimit<=1)) return;
-    const ticket=warming={image:result.image};
+    const ticket=warming={image:result.image,key,state};
     const current=()=>warming===ticket && state===previewState && version===compositionVersion &&
       !paused && !selectionError && !isBusy() && currentPage()==='process' && last?.result.image===result.image &&
       desired && !$('processOriginal').checked && basisKey(desired)===key &&
@@ -117,7 +118,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     // An older bridge or a failed warm-up only disables the shortcut.
     // No download or wait for idle input holds a Photoshop modal.
     const neutral=interval[0]===0 && !(mode==='glow'?target.options.reduction.enabled:target.options.glow.enabled);
-    host.readStarBasis(result.image,data,api,current,neutral,exact).then(bands=>{
+    const alternate=result.alternateBasis===mode?mode:null;
+    host.readStarBasis(result.image,data,api,current,neutral,mode==='reduction'?exact:null,alternate).then(bands=>{
       if(!bands || !current()) return;
       return native(async()=>{
         const valid=()=>current() && target.doc.activeHistoryState.id===target.history;
@@ -369,7 +371,15 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       toggle.textContent='高级参数'+(opened?' ▴':' ▾');
     });
     $(name+'Disclosure').addEventListener('click',()=>{
-      expand(body.classList.contains('expanded')?null:name);
+      const opening=!body.classList.contains('expanded');
+      expand(opening?name:null);
+      if(opening && (name==='glow' || name==='reduction') && desired && desired.options[name].enabled &&
+         last?.result.alternateBasis && desired.key===last.key && displayed?.key===desired.key &&
+         displayed.composition===compositionKey && !paused && !isBusy() && !selectionError &&
+         currentPage()==='process' && desired.doc.activeHistoryState.id===desired.history) {
+        warm(desired,last.result);
+        previewHint();
+      }
     });
     $(name+'Enabled').addEventListener('change',()=>{
       if($(name+'Enabled').checked) expand(name);
@@ -504,7 +514,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       const request=starRequest(target);
       const key=basisKey(target);
       if(key) request[basisMode(target)+'Basis']=true;
-      if(request.glowBasis) request.glowCurve=true;
+      if(key && request.packed16 && target.options.glow.enabled && target.options.reduction.enabled)
+        request.alternateBasis=true;
+      if(request.glowBasis || request.alternateBasis) request.glowCurve=true;
       if(request.packed16 && request.reductionBasis && (target.options.glow.enabled || !usableBasis(target,key)))
         request.basisChanges=true;
       const result=await process(request,target);

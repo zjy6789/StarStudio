@@ -276,13 +276,13 @@ test('a parameter change supersedes an in-flight native write even if the image 
   assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
 });
 
-async function reductionHarness({glow=false,overrides={},held,configure=()=>{},limit=1}={}) {
+async function reductionHarness({glow=false,overrides={},held,configure=()=>{},limit=1,alternate=false}={}) {
   const h=processingHarness(overrides);
   Object.assign(h.calls,{warm:[],quick:[],installed:[]});
   const preview=h.host.canvasStarPreview;
   h.host.canvasStarPreview=async(...args)=>({...await preview(...args),image:args[1]?.image});
-  h.host.readStarBasis=async(image,meta,api,current,neutral)=>{
-    h.calls.warm.push({image,meta,current,neutral});
+  h.host.readStarBasis=async(image,meta,api,current,neutral,exact,mode)=>{
+    h.calls.warm.push({image,meta,current,neutral,mode});
     if(held) await held.promise;
     return [image];
   };
@@ -310,6 +310,9 @@ async function reductionHarness({glow=false,overrides={},held,configure=()=>{},l
       const t=h.jobs.get(id).request.settings.glow.strength;
       h.jobs.get(id).result.glowBasis=[Math.max(0,t-1),Math.min(5,t+1)];
     }
+    if(alternate && h.jobs.get(id).request.alternateBasis)
+      Object.assign(h.jobs.get(id).result,{alternateBasis:h.jobs.get(id).request.glowBasis?'reduction':'glow',
+        glowBasis:[0,2],glowCurve:.02,reductionBasis:true});
     await h.tick(150);
   };
   await h.tick(180);
@@ -634,6 +637,41 @@ test('enabling a second tool prewarms the newly opened slider before its first d
   assert.equal(h.calls.api.length,count);
   h.emit('process_reduction_radius_range','input',1.5);await h.tick(180);
   assert.equal(h.jobs.get('job4').request.reductionBasis,true);
+});
+
+test('opening the other enabled card uses the same exact result and never resubmits it',async()=>{
+  const h=await reductionHarness({glow:true,alternate:true});
+  const initial=h.calls.native.length;
+  assert.equal(h.jobs.get('job1').request.alternateBasis,true);
+  h.emit('glowDisclosure','click');await h.flush();
+  assert.equal(h.calls.warm.at(-1).mode,'glow');
+  assert.equal(h.calls.warm.at(-1).image,'resultjob1');
+  assert.match(h.hint(),/辉光快速预览已就绪/);
+  h.emit('glowDisclosure','click');await h.flush();
+  assert.equal(h.calls.installed.length,2);
+  h.emit('reductionDisclosure','click');await h.flush();
+  assert.match(h.hint(),/缩星快速预览已就绪/);
+  assert.equal(h.calls.installed.length,3);
+  assert.equal(h.calls.native.length,initial);
+  h.emit('glowDisclosure','click');await h.flush();
+  h.emit('process_glow_strength_range','input',1.25);await h.flush();
+  assert.equal(h.calls.quick.at(-1).strength,.625);
+  assert.equal(h.jobs.size,1);assert.equal(h.calls.uploads.length,1);
+});
+
+test('late alternate endpoints cannot replace a selected card or a revised source',async()=>{
+  for(const back of [true,false]){
+    const h=await reductionHarness({glow:true,alternate:true});
+    const gate=deferred(),read=h.host.readStarBasis;
+    h.host.readStarBasis=async(...args)=>{const r=await read(...args);await gate.promise;return r;};
+    h.emit('glowDisclosure','click');await h.flush();
+    assert.equal(h.calls.warm.length,2);
+    if(back) h.emit('reductionDisclosure','click');
+    else h.doc.activeHistoryState.id++;
+    gate.resolve();await h.flush();
+    assert.equal(h.calls.installed.length,1);
+    if(back) {h.drag(.4);await h.flush();assert.equal(h.calls.quick.length,1);}
+  }
 });
 
 test('the negotiated preview curve travels with its own image and never changes formal strength',async()=>{

@@ -37,7 +37,9 @@ class FlowHandler(Handler):
         super().handle_api()
 
 
-def measure(source, glow=False, *, full_bands=False, verify=False):
+def measure(source, glow=False, *, full_bands=False, verify=False, switch_tools=False):
+    if switch_tools and not glow:
+        raise ValueError('Enable glow to exercise both controls')
     with star_input(source) as (pixels, _, _), tempfile.TemporaryDirectory() as work, \
             ThreadingHTTPServer(('127.0.0.1', 0), FlowHandler) as server:
         if not pixels.flags.c_contiguous or pixels.dtype.str != '<u2':
@@ -53,6 +55,7 @@ def measure(source, glow=False, *, full_bands=False, verify=False):
         thread.start()
         try:
             params = dict(port=server.server_port, token=server.token, width=w, height=h, glow=glow, verify=verify,
+                          switchTools=switch_tools,
                           input=str(source.resolve()), offset=pixels.offset)
             script = Path(__file__).resolve().parents[1]/'tests/preview_flow.js'
             output = subprocess.run(['node', str(script)], input=json.dumps(params), stdout=subprocess.PIPE,
@@ -99,10 +102,11 @@ if __name__ == '__main__':
     parser.add_argument('--glow', action='store_true')
     parser.add_argument('--full-bands', action='store_true', help='Disable sparse endpoint transfer for comparison')
     parser.add_argument('--verify', action='store_true', help='Also hash the warm layers. Adds timing overhead.')
+    parser.add_argument('--switch-tools', action='store_true', help='Open glow, then reduction on the same result')
     args = parser.parse_args()
     if args.output.exists():
         parser.error('Choose a new output file')
-    report = measure(args.fixture, args.glow, full_bands=args.full_bands, verify=args.verify)
+    report = measure(args.fixture, args.glow, full_bands=args.full_bands, verify=args.verify, switch_tools=args.switch_tools)
     with args.output.open('x', encoding='utf8') as file:
         json.dump(report, file, indent=2)
     print(report['marks'], report['counts'])

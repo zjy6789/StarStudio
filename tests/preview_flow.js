@@ -2,7 +2,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const {createHash}=require('node:crypto');
 const {setTimeout:delay}=require('node:timers/promises');
-const {port,token,width,height,input,offset,glow,verify}=JSON.parse(fs.readFileSync(0,'utf8'));
+const {port,token,width,height,input,offset,glow,verify,switchTools}=JSON.parse(fs.readFileSync(0,'utf8'));
 const fd=fs.openSync(input,'r');
 const {host,constants,source:doc,original,backdrop,action}=require('./star_canvas_host')();
 constants.DocumentMode={RGB:'rgb'};
@@ -115,6 +115,16 @@ async function main(){
   get('reductionEnabled').listeners.change();
   await until(()=>preview?.basis?.key);
   mark('ready');
+  if(switchTools) {
+    const base={...counts};
+    for(const mode of ['glow','reduction']) {
+      get(mode+'Disclosure').listeners.click();
+      await until(()=>preview.basis?.mode===mode);
+      mark(mode+'Ready');
+    }
+    for(const key of ['uploads','posted','full']) assert.equal(counts[key],base[key]);
+    assert.equal(preview.basis.image,preview.image);
+  }
   const slider=get('process_reduction_strength_range'),base={...counts};
   for(const value of [.36,.43,.51,.42,.38]){
     slider.value=value;slider.listeners.input();

@@ -143,7 +143,7 @@ class Store:
             # socket, independent of any later deletion of the input map.
             return memoryview(encode16(band)).cast('B')
 
-    def basis_band(self, key, end, y, rows):
+    def basis_band(self, key, end, y, rows, mode=None):
         from .star_processing import star_basis_band, star_basis_changes
         # Do not queue stale stripes behind a new processing job.
         if not self.worker.acquire(blocking=False):
@@ -153,20 +153,25 @@ class Store:
                 basis = self.basis
                 if not basis or basis['image'] != key:
                     raise ValueError("预览缓存已失效")
+                params = basis['params']
+                if mode is not None and mode != params['mode']:
+                    params = basis.get('alternate')
+                    if not params or mode != params['mode']:
+                        raise ValueError("未准备该预览模式")
                 image = self.get(basis['source'])
                 limit = 2**21 if end == 'changes' else 2_000_000
                 if (end not in (0, 1, 'changes') or y < 0 or rows <= 0 or y+rows > image.shape[0]
                         or rows*image.shape[1] > limit):
                     raise ValueError("无效预览范围")
                 if end == 'changes':
-                    if not basis.get('changes'):
+                    if not basis.get('changes') or params['mode'] != 'reduction':
                         raise ValueError("不支持此预览格式")
-                    changes = star_basis_changes(image, self.processing_cache, basis['params'], slice(y, y+rows))
+                    changes = star_basis_changes(image, self.processing_cache, params, slice(y, y+rows))
                     # One uint32 count. 0 means unchanged, 0xffffffff selects full bands.
                     if changes is None:
                         return b'\xff'*4
                     return len(changes).to_bytes(4, 'little')+changes.tobytes()
-                return star_basis_band(image, self.processing_cache, basis['params'], end, slice(y, y+rows))
+                return star_basis_band(image, self.processing_cache, params, end, slice(y, y+rows))
         finally:
             self.worker.release()
 
@@ -439,22 +444,34 @@ class Store:
                             self.images[job["result"]["image"]]["packed16"] = True
                             job["result"]["packed16"] = True
                         if want_basis:
-                            try:
-                                basis = star_basis(pixels, request["settings"], self.processing_cache, mode, options['canceled'],
-                                                   curved=request.get('glowCurve') is True)
-                            except MemoryError:
-                                basis = None  # Keep the exact result if the optional preview won't fit.
-                            if job.get("cancel"):
-                                raise InterruptedError("星点加工已取消")
-                            if basis is not None:
-                                self.basis = dict(image=job["result"]["image"], source=request["image"], params=basis)
-                                job["result"][mode+"Basis"] = basis.get('interval', True)
+                            # Both controls use the same exact image and cache. Only
+                            # describe the alternate endpoints, never render them here.
+                            result = job['result']
+                            modes = [mode]
+                            if request.get('alternateBasis') is True and result.get('packed16'):
+                                modes.append('glow' if mode == 'reduction' else 'reduction')
+                            for name in modes:
+                                try:
+                                    basis = star_basis(pixels, request["settings"], self.processing_cache, name,
+                                                       options['canceled'], curved=request.get('glowCurve') is True)
+                                except MemoryError:
+                                    break  # Keep the exact result.
+                                if job.get("cancel"):
+                                    raise InterruptedError("星点加工已取消")
+                                if basis is None:
+                                    break
+                                if name == mode:
+                                    self.basis = dict(image=result['image'], source=request['image'], params=basis)
+                                else:
+                                    self.basis['alternate'] = basis
+                                    result['alternateBasis'] = name
+                                result[name+'Basis'] = basis.get('interval', True)
                                 if 'curve' in basis:
-                                    job['result']['glowCurve'] = basis['curve']
-                                if mode == 'reduction' and request.get('basisChanges') is True and job['result'].get('packed16'):
-                                    self.basis['changes'] = job['result']['basisChanges'] = True
-                                if mode == 'reduction' and basis['glow'] is not None:
-                                    job["result"]["haloReuseLimit"] = basis['maxDelta']
+                                    result['glowCurve'] = basis['curve']
+                                if name == 'reduction' and request.get('basisChanges') is True and result.get('packed16'):
+                                    self.basis['changes'] = result['basisChanges'] = True
+                                if name == 'reduction' and basis['glow'] is not None:
+                                    result['haloReuseLimit'] = basis['maxDelta']
                         if request.get("preview"):
                             import base64
                             rgb = output[..., :color_count(output)].copy()
@@ -632,7 +649,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply({"ok": True})
             elif self.command == "GET" and len(parts) == 2 and parts[0] == "star-basis":
                 end = 'changes' if q["end"] == 'changes' else int(q["end"])
-                band = store.basis_band(parts[1], end, int(q["y"]), int(q["rows"]))
+                band = store.basis_band(parts[1], end, int(q["y"]), int(q["rows"]), q.get('mode'))
                 self.reply(memoryview(band).cast('B'), kind="application/octet-stream")
             elif self.command == "POST" and parts == ["starnet-info"]:
                 self.reply(starnet_info(json.loads(body)["executable"]))

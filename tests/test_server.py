@@ -780,6 +780,50 @@ def test_late_cancel_or_unavailable_basis_never_corrupts_the_exact_result(tmp_pa
         np.testing.assert_array_equal(store.get(job['result']['image']), source)
 
 
+@pytest.mark.parametrize('mode', ['reduction', 'glow'])
+def test_alternate_strength_endpoints_use_one_result_and_expire_together(tmp_path, mode):
+    from backend.star_processing import apply_glow, encode16, process_stars
+    store = Store(tmp_path)
+    content = np.zeros((61, 173, 4), np.float32)
+    content[..., 3] = 1
+    content[::8, ::6, :3] = [.9, .72, .55]
+    src = store.save(content)
+    other = 'glow' if mode == 'reduction' else 'reduction'
+    options = dict(reduction=dict(enabled=True, strength=.35), glow=dict(enabled=True, radius=3, strength=1))
+    request = dict(op='processStars', image=src, settings=options, glowCurve=True, packed16=True)
+    request[mode+'Basis'] = True
+    original = wait_for_job(store, store.job(request))['result']
+    assert other+'Basis' not in original
+    with pytest.raises(ValueError):
+        store.basis_band(original['image'], 1, 0, 61, mode=other)
+    request['alternateBasis'] = True
+    result = wait_for_job(store, store.job(request))['result']
+    assert result['reductionBasis'] and result['glowBasis'] and result['haloReuseLimit'] > 0
+    assert result['alternateBasis'] == other
+    np.testing.assert_array_equal(store.get(original['image']), store.get(result['image']))
+    cache = {}
+    process_stars(content, options, tmp_path, cache=cache)
+    for name, ends in [('glow', result['glowBasis']), ('reduction', [0, 1])]:
+        for end, value in enumerate(ends):
+            params = {**options, name: {**options[name], 'strength': value}}
+            if name == 'reduction':
+                # A reduction gesture reuses the last exact halo until release.
+                params.pop('glow')
+            exact, _ = process_stars(content, params, tmp_path)
+            if name == 'reduction':
+                apply_glow(exact[..., :3], cache['glow']['halo'], 1)
+            received = store.basis_band(result['image'], end, 0, 61, mode=name)
+            np.testing.assert_array_equal(received, encode16(exact[..., :3]))
+            if mode == name:
+                np.testing.assert_array_equal(store.basis_band(result['image'], end, 0, 61), received)
+    with pytest.raises(ValueError):
+        store.basis_band(result['image'], 1, 0, 61, mode='unknown')
+    store.delete(src)
+    for name in (mode, other):
+        with pytest.raises(ValueError, match='已失效'):
+            store.basis_band(result['image'], 1, 0, 61, mode=name)
+
+
 def test_glow_basis_interval_and_endpoint_job_change_with_the_latest_result(tmp_path):
     store = Store(tmp_path)
     content = np.zeros((79, 73, 4), np.float32)
