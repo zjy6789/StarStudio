@@ -436,6 +436,32 @@ for(const change of ['page','source','background','blend','original','reset','hi
   });
 }
 
+test('moving strength during preparation reuses compatible endpoints for the latest value only',async()=>{
+  for(const glow of [false,true]) {
+    const held=deferred(),h=await reductionHarness({held,glow});
+    h.drag(.15);h.drag(.82);await h.flush();
+    assert.equal(h.calls.quick.length,0);
+    held.resolve();await h.flush();
+    assert.deepEqual(h.calls.installed,['resultjob1']);
+    assert.deepEqual(h.calls.quick.map(frame=>frame.strength),[.82]);
+    await h.tick(180);await h.complete('job2');
+    assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  }
+});
+
+test('preparation cannot survive a change to a fixed parameter or a newer exact result',async()=>{
+  for(const change of ['fixed','exact','mode']) {
+    const held=deferred(),h=await reductionHarness({held,glow:true});
+    h.drag(.84);
+    if(change==='fixed') h.emit('process_glow_radius_range','input',20);
+    if(change==='mode') h.emit('process_glow_strength_range','input',2);
+    if(change==='exact') {await h.tick(180);await h.complete('job2');}
+    held.resolve();await h.flush();
+    assert.equal(h.calls.installed.includes('resultjob1'),false);
+    assert.equal(h.calls.quick.length,0);
+  }
+});
+
 test('slow or failed prewarming is optional, does not block switching photos or the normal renderer',async()=>{
   const held=deferred(),h=await reductionHarness({held});
   assert.equal(h.calls.warm.length,1);assert.equal(h.calls.installed.length,0);

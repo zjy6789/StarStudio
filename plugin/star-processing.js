@@ -100,7 +100,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const ticket=warming={image:result.image};
     const current=()=>warming===ticket && state===previewState && version===compositionVersion &&
       !paused && !selectionError && !isBusy() && currentPage()==='process' && last?.result.image===result.image &&
-      desired?.key===target.key && !$('processOriginal').checked;
+      desired && !$('processOriginal').checked && basisKey(desired)===key &&
+      desired.options[mode].strength>=interval[0] && desired.options[mode].strength<=interval[1];
     const data=meta;
     // An older bridge or a failed warm-up only disables the shortcut.
     // No download or wait for idle input holds a Photoshop modal.
@@ -113,7 +114,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         const basis=await host.installStarBasis(state,key,bands,data,valid,mode);
         if(basis && state===previewState) {
           state.basis={...basis,image:result.image,mode,low:interval[0],highValue:interval[1]};
-          if(current()) previewHint();
+          if(current()) {
+            previewHint();
+            if(desired.key!==target.key) quickPreview(desired);
+          }
         }
       });
     }).catch(()=>{}).finally(()=>{if(warming===ticket) warming=null;});
