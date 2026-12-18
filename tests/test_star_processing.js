@@ -616,6 +616,26 @@ test('glow alone opts in without any reduction tool or original upload duplicati
   assert.equal(h.calls.quick.at(-1).strength,.75);assert.equal(h.calls.uploads.length,1);
 });
 
+test('enabling a second tool prewarms the newly opened slider before its first drag',async()=>{
+  const h=await reductionHarness();
+  h.elements.get('glowEnabled').checked=true;h.emit('glowEnabled','change');await h.tick(180);
+  assert.equal(h.jobs.get('job2').request.glowBasis,true);
+  h.finish('job2');
+  Object.assign(h.jobs.get('job2').result,{glowBasis:[0,2],glowCurve:.042});
+  await h.tick(150);
+  const requests=h.calls.api.length;
+  h.emit('process_glow_strength_range','input',1.25);await h.flush();
+  assert.equal(h.calls.quick.at(-1).strength,.625);
+  assert.equal(h.calls.api.length,requests);
+  assert.equal(h.calls.uploads.length,1);
+  await h.tick(180);await h.complete('job3');
+  const count=h.calls.api.length;
+  h.emit('reductionDisclosure','click');await h.tick(180);
+  assert.equal(h.calls.api.length,count);
+  h.emit('process_reduction_radius_range','input',1.5);await h.tick(180);
+  assert.equal(h.jobs.get('job4').request.reductionBasis,true);
+});
+
 test('the negotiated preview curve travels with its own image and never changes formal strength',async()=>{
   for(const curve of [.0588, -1, .1, '0', Infinity]){
     const h=await reductionHarness({glow:true});

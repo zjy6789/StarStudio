@@ -331,6 +331,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     expand(name);schedule();
   }
   function expand(name) {
+    // Prime the slider the photographer just revealed on the next exact
+    // result. Merely opening a card must not submit another job.
+    if(name==='glow' || name==='reduction') strengthControl=name;
     for(const [other,title] of tools) {
       const opened=other===name;
       $(other+'Details').classList.toggle('expanded',opened);
