@@ -201,8 +201,9 @@ function updateActions() {
   if(residualUI) residualUI.updateActions(busy);
 }
 function syncLayers() {
-  if (busy || processUI?.isModalBusy()) return;
+  if (!panelVisible || busy || processUI?.isModalBusy()) return;
   try {
+    if(currentPage==='process') processUI?.forgetClosedPreview();
     const next=snapshot(), old=documentSnapshot;
     if (JSON.stringify(next)===JSON.stringify(old)) {inputState();return;}
     documentSnapshot=next;
@@ -488,7 +489,7 @@ stretchUI=require('./protected-stretch.js').setup({run,api,job,status,report,isB
 prepareUI=require('./linear-preparation.js').setup({run,api,job,status,isBusy:()=>busy,onPrepared:file=>stretchUI.setLastPrepared(file),onOpened:doc=>{photoStages.set(doc.id,'linear');refresh();}});
 backgroundUI=require('./background.js').setup({run,api,job,status,report,selectedLayer,useActive,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
 stackUI=require('./stack.js').setup({run,api,job,status,onSaved:(file,format)=>prepareUI.setLastMaster(file,format),onLayeredOpened:doc=>{photoStages.set(doc.id,'linear');refresh();documentSnapshot=snapshot();}});
-processUI=require('./star-processing.js').setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,starEncoding:(doc,layer)=>starRelation(doc,layer).encoding,refreshBlendModes:()=>refreshBlendModes(workingDocument()),ensureService,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,currentPage:()=>currentPage});
+processUI=require('./star-processing.js').setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,starEncoding:(doc,layer)=>starRelation(doc,layer).encoding,refreshBlendModes:()=>refreshBlendModes(workingDocument()),ensureService,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,currentPage:()=>panelVisible?currentPage:null});
 maskUI=require('./protection-masks.js').setup({run,api,job,status,report,selectedLayer,workingDocument,starRelation,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers});
 colorUI=require('./sky-color.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
 denoiseUI=require('./background-denoise.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
@@ -497,7 +498,7 @@ syncLayers();
 setInterval(syncLayers,800);
 document.addEventListener('uxpcommand',event=>{
   if(event.commandId==='uxpshowpanel') {panelVisible=true;syncLayers();run(async()=>{});}
-  if(event.commandId==='uxphidepanel') panelVisible=false;
+  if(event.commandId==='uxphidepanel') {panelVisible=false;if(!busy) processUI.pageChanged();}
 });
 setInterval(()=>{if(panelVisible && serviceReady && !busy) api('/health').catch(()=>{serviceReady=false;});},20000);
 run(async()=>{

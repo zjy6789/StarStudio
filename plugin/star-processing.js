@@ -180,7 +180,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     $('processCompareLabel').textContent='查看'+originalName;
     let message;
     if(selectionError) message='图层选择无效；'+(displayed?'当前仍为上次完成画面。':'尚未生成预览。')+selectionError;
-    else if(!desired) message='选择星点后自动打开全分辨率预览。';
+    else if(!desired) message=value('processSource')==null?'选择星点后自动打开全分辨率预览。':'预览已关闭，调整参数可重新打开。';
     else if(compositionError) message='预览更新失败；'+(displayed?'当前仍为上次完成画面。':'尚未生成预览。')+compositionError;
     else if(displayed?.sourceKey!==desired.info.sourceKey) message='正在切换来源；当前预览尚未显示所选图层。';
     else if(displayed.composition!==compositionKey) message='正在更新背景与混合；当前仍为上次完成画面。';
@@ -294,6 +294,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   function schedule() {
     settingsHint();
     if(isUpdatingPickers() || paused || isBusy() || currentPage()!=='process') return;
+    forgetClosedPreview();
     clearPending();
     try {
       const next=value('processSource')==null?null:selection();
@@ -370,12 +371,18 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       schedule();
     });
   }
+  function forgetClosedPreview() {
+    if(!previewState || modalBusy || applyingJob || host.app.documents.some(d=>d.id===previewState.docID)) return;
+    ++compositionVersion;compositionKey=null;pendingResultKey=null;
+    previewState=null;displayed=null;desired=null;warming=null;quickPending=null;
+    clearPending();cancel();previewHint();
+  }
   function updateActions(busy=false) {
     const selected=value('processSource')!=null;
     $('processExecute').disabled=busy || !selected || !!selectionError;
     $('processOriginal').disabled=busy || !selected || !!selectionError;
     $('processBlend').disabled=busy || desired?.info.starEncoding==='gray';
-    if(previewState && !host.app.documents.some(d=>d.id===previewState.docID)) {previewState=null;compositionKey=null;displayed=null;}
+    forgetClosedPreview();
   }
   async function clearImages() {
     await nativeQueue;
@@ -471,6 +478,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   }
   async function render() {
     if(desired) {
+      forgetClosedPreview();
+      if(!desired) return;
       const target=desired;
       runningKey=target.key;
       if(target.doc.activeHistoryState.id!==target.history) {schedule();return;}
@@ -492,7 +501,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(request.packed16 && request.reductionBasis && target.options.glow.enabled) request.basisChanges=true;
       const result=await process(request,target);
       if(!result) return;
-      if((paused && !applyingJob) || selectionError || currentPage()!=='process' || desired?.key!==target.key) {await remove(result.image);return;}
+      forgetClosedPreview();
+      if((!applyingJob && (paused || currentPage()!=='process')) || selectionError || desired?.key!==target.key) {await remove(result.image);return;}
       if(target.doc.activeHistoryState.id!==target.history) {await remove(result.image);schedule();return;}
       const previous=last;
       last={key:target.key,sourceKey:target.info.sourceKey,encoding:target.info.starEncoding,result};
@@ -520,7 +530,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     $(button).addEventListener('click',()=>{
       try {useActive(picker);schedule();} catch(e) {status(e.message,true);}
     });
-  $('processOriginal').addEventListener('change',compose);
+  $('processOriginal').addEventListener('change',()=>desired?compose():schedule());
   $('processReset').addEventListener('click',reset);
   $('processNatural').addEventListener('click',()=>preset('reduction'));
   $('processSoft').addEventListener('click',()=>preset('glow'));
@@ -562,7 +572,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     }
   },true));
   reset();updateActions();
-  return {updateActions,previewDocumentID:()=>previewState?.docID,isModalBusy:()=>modalBusy,
+  return {updateActions,forgetClosedPreview,previewDocumentID:()=>previewState?.docID,isModalBusy:()=>modalBusy,
     serviceSession(id) {
       if(!id || id===session) return;
       if(session) {

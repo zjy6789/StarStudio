@@ -501,6 +501,17 @@ test('apply while a region is showing waits for the matching full job without re
   assert.deepEqual(h.calls.unsafeDeletes,[]);
 });
 
+test('hiding the panel while Apply awaits its exact frame neither cancels nor re-runs the job',async()=>{
+  let page='process';
+  const h=processingHarness({currentPage:()=>page});
+  await h.enableGlow();
+  const apply=h.emit('processExecute','click');await h.flush();
+  page=null;
+  h.finish('job1');await h.tick(150);await apply;
+  assert.equal(h.calls.jobs.length,1);assert.equal(h.calls.outputs.length,1);
+  assert.equal(h.calls.native.at(-1).result,null);
+});
+
 for(const mode of ['source','history','background','blend','error','cancel']) test('never apply across a changed or failed in-flight job: '+mode,async()=>{
   const h=await regionHarness();
   const apply=h.emit('processExecute','click');
@@ -704,6 +715,28 @@ test('source switch shows new original immediately and deletes stale result and 
   await h.tick(180);
   assert.deepEqual(h.calls.deleted,['resultjob1','input1']);assert.equal(h.calls.uploads[1].layerID,13);
   h.finish('job2');await h.tick(150);assert.deepEqual(h.calls.unsafeDeletes,[]);
+});
+
+test('closing a preview drops a late job even before the next document poll and a new input reopens it',async()=>{
+  for(const polled of [true,false]) {
+    const h=processingHarness();await h.enableGlow();
+    const count=h.calls.native.length;
+    h.cancelDelayed=true;
+    await h.host.app.documents.find(d=>d.id===90).closeWithoutSaving();
+    if(polled) {
+      h.ui.updateActions();
+      assert.equal(h.jobs.get('job1').cancel,true);
+    }
+    h.finish('job1');await h.tick(150);await h.tick(180);
+    assert.equal(h.calls.native.length,count);assert.equal(h.ui.previewDocumentID(),undefined);
+    assert.equal(h.images.has('resultjob1'),false);
+    assert.equal(h.calls.jobs.length,1);
+    h.emit('process_glow_strength_range','input',.7);await h.tick(180);
+    assert.equal(h.ui.previewDocumentID(),90);assert.equal(h.calls.jobs.length,2);
+    h.finish('job2');await h.tick(150);
+    assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+    assert.equal(h.calls.uploads.length,1);
+  }
 });
 
 test('clearing selection waits for canceled worker before freeing input and closing preview',async()=>{

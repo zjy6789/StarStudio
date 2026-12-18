@@ -38,6 +38,7 @@ function panel(options={}) {
     getFileForOpening:async()=>{if(h.fileGate)await h.fileGate;return h.chosenFile;}};
   const processUI={updateActions(){},serviceSession:id=>{h.session=id;},pause:async()=>{calls.pause++;},resume:()=>{calls.resume++;},
     isModalBusy:()=>h.modalBusy,previewDocumentID:()=>h.previewID,pageChanged:()=>{calls.pages++;},
+    forgetClosedPreview(){h.previewChecks=(h.previewChecks||0)+1;},
     sync:(next,old)=>calls.sync.push({next:plain(next),old:plain(old)})};
   let stackSetups=0,processSetups=0,prepareSetups=0;
   const context={module:{exports:{}},ArrayBuffer,
@@ -94,6 +95,24 @@ test('job error keeps the exact failed stack file and partial alignment records'
     assert.equal(error.message,'matching failed');assert.equal(error.failedFile,h.jobState.failedFile);
     assert.deepEqual(plain(error.alignment),h.jobState.alignment);return true;
   });
+});
+
+test('hiding the panel leaves processing and ignores document changes until shown again',async()=>{
+  const h=panel();await h.settle();await h.emit('processTab');
+  await h.tick(800);
+  assert.ok(h.previewChecks);
+  const checks=h.previewChecks;
+  const changes=h.calls.pages,sync=h.calls.sync.length;
+  await h.command('uxphidepanel');
+  assert.equal(h.processOptions.currentPage(),null);
+  assert.equal(h.calls.pages,changes+1);
+  h.doc.activeHistoryState.id++;
+  await h.tick(800);
+  assert.equal(h.previewChecks,checks);
+  assert.equal(h.calls.sync.length,sync);
+  await h.command('uxpshowpanel');
+  assert.equal(h.processOptions.currentPage(),'process');
+  assert.equal(h.calls.sync.length,sync+1);
 });
 
 test('the full panel starts on stack, restores model settings, and leaves star/background selection to the user',async()=>{
