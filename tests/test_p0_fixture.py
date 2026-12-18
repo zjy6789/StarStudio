@@ -6,6 +6,7 @@ from PIL import ImageCms
 from backend.algorithms import separate
 from backend.star_processing import process_stars
 from tools.p0_fixture import prepare, read_rgb16
+from tools.p0_host import prepare_host
 from tools.p0_visible import analyze
 
 
@@ -44,6 +45,28 @@ def test_probe_rejects_untagged_sources(tmp_path):
     with pytest.raises(ValueError, match='ICC'):
         prepare(path, path, tmp_path/'bad')
     assert not (tmp_path/'bad').exists()
+
+
+@pytest.mark.parametrize('glow', [True, False])
+def test_standalone_host_exercise_includes_real_host_and_exact_crops(tmp_path, glow):
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    stars = np.random.default_rng(4).integers(0, 65536, (100, 150, 3), dtype=np.uint16)
+    for name in ('StarStudio-P0-sky.tif', 'stars.tif'):
+        tifffile.imwrite(tmp_path/name, stars, photometric='rgb', iccprofile=icc)
+    out = tmp_path/'原像素 复核'
+    prepare_host(tmp_path, out, 64, glow)
+    with pytest.raises(FileExistsError):
+        prepare_host(tmp_path, out, 64, glow)
+    script = (out/'host.psjs').read_text(encoding='utf8')
+    assert 'HOST_MODULE' not in script and 'P0_FIXTURE_URL' not in script and 'fetch(' not in script
+    assert 'async function installStarBasis' in script and 'check(!app.documents.length' in script
+    pixels = np.fromfile(out/'input.f32', '<f4').reshape(64, 64, 4)
+    np.testing.assert_array_equal(pixels[..., :3], stars[18:82, 43:107].astype(np.float32)/65535)
+    for amount in (35, 70):
+        opts = dict(reduction=dict(enabled=True, strength=amount/100), glow=dict(enabled=glow))
+        expected, _ = process_stars(pixels, opts, tmp_path)
+        np.testing.assert_array_equal(np.fromfile(out/f'exact-{amount}.f32', '<f4'), expected.ravel())
+    assert all((out/f'end-{k}.u16').stat().st_size == 64*64*6 for k in (0, 1))
 
 
 def test_visual_metric_requires_observed_changes_and_calibration():

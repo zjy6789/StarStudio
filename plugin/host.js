@@ -159,6 +159,9 @@ async function installStarBasis(state,key,bands,meta,isCurrent) {
     check();
     const [low,high]=ends;
     const group=await doc.createLayerGroup({name:'缩星快速预览',fromLayers:[high,low]});
+    // PS can insert a newly created layer below the last hidden one.
+    // fromLayers preserves stack order even when the argument order differs.
+    if(group.layers[0].id===low.id) high.move(low,constants.ElementPlacement.PLACEBEFORE);
     if(group.layers[0].id!==high.id || group.layers[1].id!==low.id) throw new Error('预览层顺序已变化。');
     group.visible=false;group.blendMode=constants.BlendMode.SCREEN;
     low.visible=true;high.visible=true;group.visible=false;
@@ -554,6 +557,7 @@ async function archiveLayer(doc,layer) {
   // zero-opacity wrapper is structural and restores correctly with one undo.
   const archive=await doc.createLayerGroup({name:layer.name+' · 保留原层（不参与合成）',fromLayers:[layer],
     blendMode:constants.BlendMode.NORMAL});
+  if(!archive) throw new Error('无法保留原图层，请检查图层是否锁定。');
   archive.opacity=0;
 }
 
@@ -561,6 +565,7 @@ async function applyStarResult({doc,source,background,blend,result,meta,previous
   return transaction(doc,'星点加工与合成',async context=>{
     if(history!==undefined && (doc.activeHistoryState.id!==history || !findLayer(doc,source.id) ||
         (background && !findLayer(doc,background.id)))) throw new Error('来源图层已变化，请重新确认。');
+    if(source.isBackgroundLayer) throw new Error('请先把作为星点的锁定背景转换为普通图层，以便应用后保留原层并避免重复叠星。');
     const layer=result?await write(doc,result.image,meta,source.name+'_processed',api,report,context):await source.duplicate(doc);
     if(layer.allLocked) layer.allLocked=false;
     layer.name=source.name+'_processed';layer.visible=true;setStarBlendMode(layer,blend,doc);
@@ -574,7 +579,9 @@ async function applyStarResult({doc,source,background,blend,result,meta,previous
     }
     if(context.isCancelled) throw new Error('用户取消了操作。');
     await archiveLayer(doc,source);
-    if(background) await archiveLayer(doc,background);
+    // A true Background is pinned and opaque. Its full-size Normal copy
+    // covers it. Grouping can return null and hiding it survives undo.
+    if(background && !background.isBackgroundLayer) await archiveLayer(doc,background);
     for(const id of previous) {const old=findLayer(doc,id);if(old && old.id!==root.id) await archiveLayer(doc,old);}
     const top=doc.layers[0];
     if(root.id!==top.id) root.move(top,constants.ElementPlacement.PLACEBEFORE);

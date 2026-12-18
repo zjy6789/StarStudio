@@ -1,0 +1,133 @@
+// No service, no installation. Only run a generated copy from p0_host.py.
+const {storage}=require('uxp'), fs=storage.localFileSystem;
+const root="P0_FIXTURE_URL", glow=/* WITH_GLOW */false;
+const hostModule={exports:{}};
+((module)=>{
+/* HOST_MODULE */
+})(hostModule);
+const host=hostModule.exports,{app,core,constants,imaging}=host;
+const report={started:Date.now(),glow,checks:[],reads:0,frames:[]};
+const output=await fs.createEntryWithUrl(root+'/host-'+report.started+'.json',{overwrite:false});
+const owned=new Set();
+function check(ok,label) {
+  if(!ok) throw Error(label);
+  report.checks.push(label);
+}
+async function step(name) {
+  report.step=name;
+  await output.write(JSON.stringify(report));
+}
+async function capture(doc) {
+  const p=await imaging.getPixels({documentID:doc.id,componentSize:16,applyAlpha:false});
+  try {
+    const img=p.imageData;
+    if(img.width!==doc.width || img.height!==doc.height || p.level!==0 ||
+       img.colorProfile!==doc.colorProfileName || img.components!==(img.hasAlpha?4:3))
+      throw Error('Invalid RGB16 readback '+[img.width,img.height,p.level,img.colorProfile,img.components]);
+    const raw=await img.getData({chunky:true,fullRange:true});
+    if(!img.hasAlpha) return raw;
+    const rgb=new Uint16Array(img.width*img.height*3);
+    for(let i=0,j=0;i<raw.length;i+=4) {
+      if(raw[i+3]!==65535) throw Error('Expected opaque test image');
+      rgb[j++]=raw[i];rgb[j++]=raw[i+1];rgb[j++]=raw[i+2];
+    }
+    return rgb;
+  } finally {p.imageData.dispose();}
+}
+function diff(a,b) {
+  if(a.length!==b.length) throw Error('Readback size changed');
+  let max=0,sum=0;
+  for(let i=0;i<a.length;i++) {
+    const d=Math.abs(a[i]-b[i]);
+    max=Math.max(max,d);sum+=d;
+  }
+  return {max,mean:sum/a.length};
+}
+try {
+  check(!app.documents.length,'No open documents');
+  await step('open');
+  const doc=await app.open(await fs.getEntryWithUrl(root+'/StarStudio-P0-host.tif'));
+  owned.add(doc.id);
+  check(doc.mode===constants.DocumentMode.RGB && doc.bitsPerChannel===constants.BitsPerChannelType.SIXTEEN,'RGB16');
+  report.profile=doc.colorProfileName;report.width=doc.width;report.zoom=doc.zoom;
+  const meta={docID:doc.id,width:doc.width,height:doc.height,components:4,size:16,colorSpace:'RGB'};
+  const disk={};
+  for(const name of ['input.f32','exact-35.f32','exact-70.f32','end-0.u16','end-1.u16'])
+    disk[name]=await (await fs.getEntryWithUrl(root+'/'+name)).read({format:storage.formats.binary});
+  async function api(url) {
+    report.reads++;
+    const key=url.split('?')[0].split('/')[2];
+    const end=/[?&]end=(\d)/.exec(url), y=Number(/[?&]y=(\d+)/.exec(url)[1]), rows=Number(/rows=(\d+)/.exec(url)[1]);
+    const name=end?'end-'+end[1]+'.u16':key+'.f32',stride=meta.width*(end?6:16);
+    return disk[name].slice(y*stride,(y+rows)*stride);
+  }
+  const noop=()=>{},sky=doc.layers[0];
+  await step('input');
+  const stars=await host.transaction(doc,'P0 input',async context=>{
+    const layer=await host.write(doc,'input',meta,'stars',api,noop,context);
+    host.setStarBlendMode(layer,'screen',doc);
+    return layer;
+  });
+  const original=await capture(doc),history=doc.activeHistoryState.id;
+  const current=()=>doc.activeHistoryState.id===history;
+  meta.sourceKey='P0:'+history;meta.layerID=stars.id;
+  const bg={doc,layer:sky,key:history};
+  const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height});
+  let state=null,preview=null;
+  async function show(amount) {
+    state=await host.canvasStarPreview(state,amount?result(amount):null,meta,bg,'screen',api,noop,current);
+    preview=app.documents.find(d=>d.id===state.docID);
+    if(state.docID===doc.id || !preview) throw Error('Wrong preview document');
+    owned.add(preview.id);
+    return capture(preview);
+  }
+  await step('original');
+  check(diff(await show(0),original).max===0,'Original composite matches');
+  await step('exact');
+  const formal=await show(35);
+  await step('warm');
+  const bands=await host.readStarBasis('exact-35',meta,api,current);
+  state.basis=await host.installStarBasis(state,'P0',bands,meta,current);
+  check(!!state.basis,'Prepared endpoints');
+  check(diff(await capture(preview),formal).max===0,'No visible change while warming');
+  await step('gesture');
+  const startReads=report.reads;
+  report.historyBefore=preview.historyStates.length;
+  for(const value of [0,35,100,50,20,80,40,90,30,50,70]) {
+    const t=Date.now();
+    if(!await host.showStarBasis(state,value/100,current)) throw Error('Could not show '+value);
+    const set=Date.now();
+    await core.redrawDocument({documentID:preview.id});
+    report.frames.push({value,t,set,end:Date.now(),history:preview.activeHistoryState.id});
+    if(value===0 && !glow) check(diff(await capture(preview),original).max===0,'Zero strength');
+    if(value===35) report.interpolation=diff(await capture(preview),formal);
+  }
+  report.historyAfter=preview.historyStates.length;
+  const quick=await capture(preview);
+  check(startReads===report.reads,'No transfers on drag');
+  await step('comparison');
+  check(diff(await show(0),original).max===0,'Original A/B');
+  check(diff(await show(35),formal).max===0 && startReads===report.reads,'Exact A/B without transfers');
+  const exact=await show(70);
+  report.refinement=diff(quick,exact);
+  check(current() && diff(await capture(doc),original).max===0,'Source unchanged');
+  check(report.interpolation.max<=260 && (glow || report.refinement.max<=260),'Opacity tolerance');
+  await step('apply');
+  app.activeDocument=doc;
+  await host.applyStarResult({doc,source:stars,background:sky,history,blend:'screen',result:result(70),meta},api,noop);
+  report.output=diff(await capture(doc),exact);
+  check(report.output.max===0,'Applied matches exact composite');
+  await step('undo');
+  const previous=doc.historyStates.find(item=>item.id===history);
+  check(!!previous,'Original history retained');
+  report.undoDistance=doc.historyStates.length-1-doc.historyStates.findIndex(item=>item.id===history);
+  doc.activeHistoryState=previous;
+  report.undo={sameHistory:current(),layers:doc.layers.map(l=>[l.id,l.visible,l.isBackgroundLayer]),diff:diff(await capture(doc),original)};
+  check(current() && report.undoDistance===1 && doc.layers.length===2 && report.undo.diff.max===0,'One undo');
+  report.ok=true;
+} catch(e) {report.error=String(e);report.stack=e.stack;}
+finally {
+  for(const d of Array.from(app.documents).reverse()) if(owned.has(d.id)) await d.closeWithoutSaving();
+  report.remaining=app.documents.length;report.ended=Date.now();
+  await output.write(JSON.stringify(report));
+}

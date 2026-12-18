@@ -174,6 +174,21 @@ test('apply validates the source revision and layer IDs after entering the modal
   assert.equal(h.operations.filter(item=>item==='rollback').length,2);
 });
 
+test('a true Photoshop Background stays locked and visible underneath its opaque copy',async()=>{
+  const h=setup();h.original.visible=h.backdrop.visible=true;
+  Object.assign(h.backdrop,{isBackgroundLayer:true,opacity:100,allLocked:true});
+  const create=h.source.createLayerGroup;
+  h.source.createLayerGroup=options=>options.fromLayers.includes(h.backdrop)?null:create(options);
+  const output=await h.host.applyStarResult({doc:h.source,source:h.original,background:h.backdrop,
+    blend:'screen',result:h.result,meta:h.meta},h.api,()=>{});
+  assert.equal(h.source.layers.at(-1),h.backdrop);assert.equal(h.backdrop.visible,true);
+  assert.equal(h.backdrop.allLocked,true);assert.equal(output.root.layers[1].opacity,100);
+  assert.equal(h.visible(h.original.id),false);
+  await assert.rejects(h.host.applyStarResult({doc:h.source,source:h.backdrop,blend:'screen',
+    result:h.result,meta:h.meta},h.api,()=>{}),/普通图层/);
+  assert.equal(h.writes.length,1);
+});
+
 test('failed grouping rolls back the new output and all input visibility in the same history transaction',async()=>{
   const h=setup();h.original.visible=true;h.backdrop.visible=false;const before=h.source.layers.slice();
   h.source.createLayerGroup=async()=>{throw new Error('Photoshop grouping failed');};
@@ -338,6 +353,22 @@ test('no late or out-of-session opacity updates and no deletion of edited layers
   const next=await h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{});
   assert.equal(next.basis,null);assert.ok(doc.layers.includes(state.basis.group));
   assert.ok(state.basis.effect.visible);assert.equal(state.basis.group.visible,false);
+});
+
+test('Photoshop grouping can preserve the reverse stack order of hidden inputs',async()=>{
+  const h=setup(),{state,doc,bands}=await warmBasis(h);
+  const create=doc.createLayerGroup;
+  doc.createLayerGroup=async options=>{
+    const group=await create(options),[high,low]=group.layers;
+    group.layers.reverse();
+    high.move=(other,place)=>{
+      assert.equal(other,low);assert.equal(place,'placeBefore');group.layers.reverse();
+    };
+    return group;
+  };
+  const basis=await h.host.installStarBasis(state,'r2',bands,h.meta,()=>true);
+  assert.equal(basis.group.layers[0].id,basis.high.id);
+  assert.equal(doc.layers.filter(layer=>layer.kind==='group').length,1);
 });
 
 test('partial, stale or oversized preview downloads cannot start an installation',async()=>{

@@ -1,0 +1,54 @@
+"""Package a small throwaway UXP exercise using the actual host and processing code."""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import tifffile
+
+from backend.star_processing import process_stars, reduction_basis, reduction_band
+
+
+def prepare_host(folder, out, size=768, glow=False):
+    """Only read the generated P0 fixture TIFFs, never open the original project."""
+    sky, stars = [tifffile.memmap(folder/name, mode='r') for name in ('StarStudio-P0-sky.tif', 'stars.tif')]
+    with tifffile.TiffFile(folder/'StarStudio-P0-sky.tif') as photo, tifffile.TiffFile(folder/'stars.tif') as source:
+        icc = photo.pages[0].tags.valueof(34675)
+        if not icc or icc != source.pages[0].tags.valueof(34675):
+            raise ValueError("Different or missing profiles")
+    h, w, c = sky.shape
+    if (sky.dtype != np.uint16 or c != 3 or stars.shape != sky.shape or stars.dtype != sky.dtype
+            or not 32 <= size <= min(h, w, 1024)):
+        raise ValueError('Expected a 32..1024 px crop of the generated RGB16 pair')
+    x, y = (w-size)//2, (h-size)//2
+    out.mkdir(exist_ok=False, parents=True)
+    crop = np.s_[y:y+size, x:x+size]
+    tifffile.imwrite(out/'StarStudio-P0-host.tif', sky[crop], photometric='rgb', iccprofile=icc, metadata=None)
+    pixels = np.ones((size, size, 4), dtype='<f4')
+    pixels[..., :3] = stars[crop].astype(np.float32)/65535
+    cache = {}
+    pixels.tofile(out/'input.f32')
+    for amount in (35, 70):
+        settings = dict(reduction=dict(enabled=True, strength=amount/100), glow=dict(enabled=glow))
+        output, _ = process_stars(pixels, settings, out, cache=cache)
+        output.tofile(out/f'exact-{amount}.f32')
+        if amount == 35:
+            basis = reduction_basis(pixels, settings, cache)
+            for end in (0, 1):
+                reduction_band(pixels, cache, basis, end, slice(None)).tofile(out/f'end-{end}.u16')
+    template = Path(__file__).with_suffix('.psjs')
+    host = (template.parents[1]/'plugin/host.js').read_text(encoding='utf8')
+    script = template.read_text(encoding='utf8').replace('/* HOST_MODULE */', host)
+    script = script.replace('"P0_FIXTURE_URL"', json.dumps('file:/'+out.resolve().as_posix(), ensure_ascii=False))
+    script = script.replace('/* WITH_GLOW */false', json.dumps(glow))
+    (out/'host.psjs').write_text(script, encoding='utf8')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('fixture', type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--size', type=int, default=768)
+    parser.add_argument('--glow', action='store_true')
+    args = parser.parse_args()
+    prepare_host(args.fixture, args.output, args.size, args.glow)
