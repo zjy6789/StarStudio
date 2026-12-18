@@ -209,6 +209,66 @@ test('changing edits during processing cancels old work and retains its input un
   assert.equal(h.calls.native.some(call=>call.result?.image==='resultjob1'),false);
 });
 
+test('a slider burst does not walk the layer tree, repopulate blend modes, or flood cancellation',async()=>{
+  let refreshes=0;
+  const h=processingHarness({refreshBlendModes(){refreshes++;}});
+  h.values.processBackground=12;
+  await h.enableGlow();
+  h.cancelDelayed=true;
+  const initial=refreshes;
+  for(let i=1;i<=40;i++) h.emit('process_glow_strength_range','input',1+i/20);
+  assert.equal(refreshes,initial);
+  assert.equal(h.calls.api.filter(r=>r.path==='/jobs/job1' && r.method==='DELETE').length,1);
+  assert.equal(h.calls.native.length,1);
+  await h.tick(180);
+  h.finish('job1','canceled');await h.tick(150);
+  assert.equal(h.calls.jobs.length,2);
+  assert.equal(h.calls.jobs[1].request.settings.glow.strength,3);
+  h.finish('job2');await h.tick(150);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+});
+
+test('a parameter change supersedes an in-flight native write even if the image handle is unchanged',async()=>{
+  const h=processingHarness(),original=h.host.canvasStarPreview,gate=deferred();
+  let current;
+  h.host.canvasStarPreview=async(...args)=>{
+    if(args[1]?.image==='resultjob1'){
+      await gate.promise;
+      current=args.at(-1)();
+      if(!current)throw Object.assign(Error('old frame'),{stale:true});
+    }
+    return original(...args);
+  };
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  h.emit('process_glow_strength_range','input',2);
+  gate.resolve();await h.flush();
+  assert.equal(current,false);
+  assert.equal(h.calls.native.some(frame=>frame.result?.image==='resultjob1'),false);
+  await h.tick(180);h.finish('job2');await h.tick(150);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+});
+
+test('invisible controls of a disabled effect do not schedule another image job',async()=>{
+  const h=processingHarness();await h.enableGlow();h.finish('job1');await h.tick(150);
+  h.emit('process_reduction_strength_range','input',.8);
+  await h.tick(180);
+  assert.equal(h.calls.jobs.length,1);
+  h.elements.get('reductionEnabled').checked=true;h.emit('reductionEnabled','change');await h.tick(180);
+  assert.equal(h.calls.jobs.length,2);
+  assert.equal(h.calls.jobs[1].request.settings.reduction.strength,.8);
+});
+
+test('an edit between the parameter event and apply prevents writing to stale layers',async()=>{
+  const h=processingHarness({job:async()=>{
+    h.doc.activeHistoryState.id++;
+    h.images.add('obsolete');return {image:'obsolete',curve:[0,1]};
+  }});
+  h.values.processSource=11;h.elements.get('glowEnabled').checked=true;
+  await assert.rejects(h.emit('processExecute','click'),/已变化/);
+  assert.equal(h.calls.outputs.length,0);
+  assert.equal(h.images.has('obsolete'),false);
+});
+
 test('source switch shows new original immediately and deletes stale result and input before uploading the next source',async()=>{
   const h=processingHarness();await h.enableGlow();h.finish('job1');await h.tick(150);
   h.emit('processSource','change',13);await h.flush();

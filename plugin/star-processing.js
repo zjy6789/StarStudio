@@ -17,7 +17,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   refreshBlendModes=()=>{},starEncoding=(doc,layer)=>host.starEncoding(doc,layer),ensureService=async()=>{},isBusy=()=>false,isUpdatingPickers=()=>false}) {
   let meta=null,last=null,desired=null,timer=null,previewState=null,worker=null,jobID=null;
   let paused=false,modalBusy=false,compositionVersion=0,compositionKey=null,nativeQueue=Promise.resolve(),failedKey=null,runningKey=null;
-  let displayed=null,compositionError=null,selectionError=null;
+  let displayed=null,compositionError=null,selectionError=null,canceling=null,pendingResultKey=null;
   const applied=[];
   function related(doc,source) {
     const parent=applied.find(record=>record.docID===doc.id && record.layerID===source.id);
@@ -53,12 +53,16 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   function selection() {
     const {doc,layer}=selectedLayer('processSource');
     refreshBlendModes();
-    const sourceKey=doc.id+':'+layer.id+':'+doc.activeHistoryState.id;
+    const history=doc.activeHistoryState.id,sourceKey=doc.id+':'+layer.id+':'+history;
     const size=doc.bitsPerChannel===host.constants.BitsPerChannelType.EIGHT?8:doc.bitsPerChannel===host.constants.BitsPerChannelType.SIXTEEN?16:32;
     const info={docID:doc.id,layerID:layer.id,name:layer.name,width:doc.width,height:doc.height,
       size,components:doc.mode===host.constants.DocumentMode.RGB?4:2,sourceKey,starEncoding:starEncoding(doc,layer)};
-    const options=settings(),key=sourceKey+':'+info.starEncoding+':'+JSON.stringify(options);
-    return {doc,layer,info,options,key,enabled:Object.values(options).some(x=>x.enabled)};
+    return withSettings({doc,layer,info,history},settings());
+  }
+  function withSettings(source,options) {
+    const active=Object.entries(options).filter(([,tool])=>tool.enabled);
+    const key=source.info.sourceKey+':'+source.info.starEncoding+':'+JSON.stringify(active);
+    return {...source,options,key,enabled:active.length>0};
   }
   function background() {
     if(value('processBackground')==null) return null;
@@ -86,8 +90,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     ++compositionVersion;compositionKey=null;clearTimeout(timer);cancel();
     updateActions();previewHint();status(selectionError,true);
   }
-  function settingsHint() {
-    const options=settings(),enabled=[];
+  function settingsHint(options=settings()) {
+    const enabled=[];
     if(options.curve.enabled) enabled.push('星点亮度 '+options.curve.exposure+' EV（含高级曲线）');
     if(options.reduction.enabled) enabled.push('缩星 '+options.reduction.strength+'，半径 '+options.reduction.radius+' 像素');
     if(options.color.enabled) enabled.push('星点颜色 '+options.color.saturation);
@@ -98,7 +102,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   function compose() {
     if(paused || isBusy() || selectionError || !desired || currentPage()!=='process') return Promise.resolve();
     const selected=desired,original=$('processOriginal').checked;
-    const result=original || !selected.enabled?null:last?.sourceKey===selected.info.sourceKey?
+    const result=original || !selected.enabled?null:last?.sourceKey===selected.info.sourceKey && last.encoding===selected.info.starEncoding &&
+      (last.key===selected.key || last.presented)?
       {...last.result,width:selected.info.width,height:selected.info.height,components:selected.info.components}:null;
     let backdrop;
     try {backdrop=background();} catch(e) {invalidateSelection(e);return Promise.resolve();}
@@ -107,20 +112,47 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     compositionKey=key;compositionError=null;
     const version=++compositionVersion;
     const shownKey=result?last.key:null;
+    pendingResultKey=shownKey;
     previewHint();
     return native(async()=>{
       if(version!==compositionVersion || paused) return;
       try {
         previewState=await host.canvasStarPreview(previewState,result,meta?.sourceKey===selected.info.sourceKey?meta:selected.info,
-          backdrop,blend,api,processingReport,()=>version===compositionVersion && !paused);
-        if(version===compositionVersion && !paused) {displayed={sourceKey:selected.info.sourceKey,key:shownKey,composition:key};previewHint();}
+          backdrop,blend,api,processingReport,()=>version===compositionVersion && !paused && selected.doc.activeHistoryState.id===selected.history);
+        if(version===compositionVersion && !paused) {
+          if(result && last?.result.image===result.image) last.presented=true;
+          displayed={sourceKey:selected.info.sourceKey,key:shownKey,composition:key};previewHint();
+        }
       } catch(e) {
         if(version===compositionVersion) compositionKey=null;
         if(!e.stale && version===compositionVersion && !paused) {compositionError=e.message || String(e);status(compositionError,true);previewHint();}
-      }
+      } finally {if(version===compositionVersion) pendingResultKey=null;}
     });
   }
-  function cancel() {if(jobID) api('/jobs/'+jobID,undefined,false,'DELETE').catch(()=>{});}
+  function cancel() {
+    if(!jobID || jobID===canceling) return;
+    const id=canceling=jobID;
+    api('/jobs/'+id,undefined,false,'DELETE').catch(()=>{if(canceling===id) canceling=null;});
+  }
+  function parameterChanged() {
+    // A slider never changes a layer selection. Revalidate the revision before
+    // processing and publishing, not by rebuilding every picker per input.
+    if(!desired || selectionError || compositionError || paused || isBusy() ||
+       isUpdatingPickers() || currentPage()!=='process' || value('processSource')!==desired.info.layerID) {
+      schedule();return;
+    }
+    const next=withSettings(desired,settings());
+    settingsHint(next.options);
+    if(next.key===desired.key) {desired=next;return;}
+    desired=next;failedKey=null;cancel();clearTimeout(timer);
+    if(pendingResultKey && !last?.presented) {
+      ++compositionVersion;compositionKey=displayed?.composition ?? null;
+      pendingResultKey=null;
+    }
+    if(last?.key===next.key) {compose();return;}
+    previewHint();
+    timer=setTimeout(startWorker,180);
+  }
   function schedule() {
     clearTimeout(timer);
     settingsHint();
@@ -182,8 +214,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       const el=document.createElement('div');el.className='param';
       el.innerHTML='<div class="row"><label>'+label+'</label><input id="'+id+'" type="number" class="numeric" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'"></div><input id="'+id+'_range" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'">';
       (primary.includes(key)?basic:advanced).appendChild(el);
-      $(id).addEventListener('change',()=>{$(id+'_range').value=$(id).value;schedule();});
-      $(id+'_range').addEventListener('input',()=>{$(id).value=$(id+'_range').value;schedule();});
+      $(id).addEventListener('change',()=>{$(id+'_range').value=$(id).value;parameterChanged();});
+      $(id+'_range').addEventListener('input',()=>{$(id).value=$(id+'_range').value;parameterChanged();});
     }
     toggle.addEventListener('click',()=>{
       const opened=!advanced.classList.contains('expanded');
@@ -218,10 +250,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         if(state.state==='done') return state.result;
         if(state.state==='canceled') return null;
         if(state.state==='error') throw new Error(state.error);
-        if(!paused && !selectionError && currentPage()==='process' && desired) {report(state.progress);status(state.message || '正在更新全分辨率预览…');}
+        if(!paused && !selectionError && currentPage()==='process' && desired?.key===key) {report(state.progress);status(state.message || '正在更新全分辨率预览…');}
         await new Promise(resolve=>setTimeout(resolve,150));
       }
-    } finally {jobID=null;}
+    } finally {jobID=null;canceling=null;}
   }
   function startWorker() {
     if(worker || paused || selectionError || isBusy()) return;
@@ -234,6 +266,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     while(!paused && !selectionError && currentPage()==='process' && desired) {
       const target=desired;
       runningKey=target.key;
+      if(target.doc.activeHistoryState.id!==target.history) {schedule();return;}
       if(!target.enabled) {await clearImages();return;}
       if(last?.key===target.key) return;
       await ensureService();
@@ -253,8 +286,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       const result=await process({op:'processStars',image:meta.id,settings:target.options,preview:false,scale:1,starEncoding:target.info.starEncoding},target.key);
       if(!result) continue;
       if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) {await remove(result.image);continue;}
+      if(target.doc.activeHistoryState.id!==target.history) {await remove(result.image);schedule();return;}
       const previous=last;
-      last={key:target.key,sourceKey:target.info.sourceKey,result};
+      last={key:target.key,sourceKey:target.info.sourceKey,encoding:target.info.starEncoding,result};
       await compose();await remove(previous?.result.image);
       if(desired?.key===target.key && !paused && !selectionError) {
         curvePlot(result.curve);
@@ -283,7 +317,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   $('processSoft').addEventListener('click',()=>preset('glow'));
   $('processExecute').addEventListener('click',()=>run(async()=>{
     const target=selection(),blend=value('processBlend');
-    background();
+    const initialBackground=background();
     let output,result,temporary=false;
     try {
       if(target.enabled) {
@@ -296,17 +330,19 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         temporary=result!==last?.result;
       }
       const backdrop=background();
+      if(selection().key!==target.key || backdrop?.layer.id!==initialBackground?.layer.id || value('processBlend')!==blend)
+        throw new Error('来源图层或参数已变化，请确认后重新应用。');
       const family=related(target.doc,target.layer);
       const composition=await native(()=>host.applyStarResult({doc:target.doc,source:target.layer,background:backdrop?.layer,
-        blend,result,meta,previous:family.records.map(record=>record.rootID)},api,report));
+        history:target.history,blend,result,meta,previous:family.records.map(record=>record.rootID)},api,report));
       output=composition.layer;
       applied.push({docID:target.doc.id,originID:family.origin,layerID:output.id,rootID:composition.root.id,
         encoding:target.info.starEncoding,mode:blend,depth:target.doc.bitsPerChannel});
       // Writing a separate output changes source history, but not input pixels.
       const revised=selection();
       if(meta) meta.sourceKey=revised.info.sourceKey;
-      if(temporary) {await remove(last?.result.image);last={key:revised.key,sourceKey:revised.info.sourceKey,result};temporary=false;}
-      else if(last) {last.key=revised.key;last.sourceKey=revised.info.sourceKey;}
+      if(temporary) {await remove(last?.result.image);last={key:revised.key,sourceKey:revised.info.sourceKey,encoding:target.info.starEncoding,result};temporary=false;}
+      else if(last && target.enabled) {last.key=revised.key;last.sourceKey=revised.info.sourceKey;}
       desired=revised;refresh();
       status('已创建 '+output.name+(backdrop?' 的独立合成组':' 星点层')+'，混合模式与预览一致。已隐藏输入星点和关联的旧结果；其他图层保留原可见性。'+(result?.reconstructedStars?' 重建 '+result.reconstructedStars+' 个星点。':''));
     } finally {

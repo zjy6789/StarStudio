@@ -161,6 +161,18 @@ test('application without a selected background still emits only a star layer',a
   assert.equal(h.visible(h.original.id),false);assert.equal(h.backdrop.visible,true);assert.equal(h.writes.length,0);
 });
 
+test('apply validates the source revision and layer IDs after entering the modal scope',async()=>{
+  const h=setup();
+  h.source.activeHistoryState={id:2};
+  const apply=history=>h.host.applyStarResult({doc:h.source,source:h.original,background:h.backdrop,
+    blend:'screen',result:h.result,meta:h.meta,history},h.api,()=>{});
+  await assert.rejects(apply(1),/已变化/);
+  h.source.layers.pop();
+  await assert.rejects(apply(2),/已变化/);
+  assert.equal(h.writes.length,0);
+  assert.equal(h.operations.filter(item=>item==='rollback').length,2);
+});
+
 test('failed grouping rolls back the new output and all input visibility in the same history transaction',async()=>{
   const h=setup();h.original.visible=true;h.backdrop.visible=false;const before=h.source.layers.slice();
   h.source.createLayerGroup=async()=>{throw new Error('Photoshop grouping failed');};

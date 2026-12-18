@@ -455,8 +455,10 @@ async function archiveLayer(doc,layer) {
   archive.opacity=0;
 }
 
-async function applyStarResult({doc,source,background,blend,result,meta,previous=[]},api,report) {
+async function applyStarResult({doc,source,background,blend,result,meta,previous=[],history},api,report) {
   return transaction(doc,'星点加工与合成',async context=>{
+    if(history!==undefined && (doc.activeHistoryState.id!==history || !findLayer(doc,source.id) ||
+        (background && !findLayer(doc,background.id)))) throw new Error('来源图层已变化，请重新确认。');
     const layer=result?await write(doc,result.image,meta,source.name+'_processed',api,report,context):await source.duplicate(doc);
     if(layer.allLocked) layer.allLocked=false;
     layer.name=source.name+'_processed';layer.visible=true;setStarBlendMode(layer,blend,doc);
