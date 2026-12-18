@@ -152,6 +152,51 @@ class Store:
         except OSError:
             pass
 
+    def upload_band(self, key, purpose, q, body):
+        # Keep the mapping alive until conversion and flush complete. Neither
+        # reading the request nor sending the response holds this lock.
+        with self.basis_lock:
+            entry = self.images[key]
+            a = entry["data"]
+            y, rows = int(q["y"]), int(q["rows"])
+            if entry["ready"] or y != entry["rows"] or rows <= 0 or y+rows > a.shape[0]:
+                raise ValueError("图像块必须按顺序完整上传")
+            packed = entry.get("upload16", False)
+            if q.get("format", "f32") != ("u16" if packed else "f32"):
+                raise ValueError("图像块传输格式与上传请求不符")
+            opaque = packed and q.get("opaque") == "1"
+            components = a.shape[2]-int(opaque)
+            dtype = np.dtype("<u2" if packed else "<f4")
+            if len(body) != rows*a.shape[1]*components*dtype.itemsize:
+                raise ValueError("图像块字节数不符")
+            block = np.frombuffer(body, dtype=dtype).reshape(rows, a.shape[1], components)
+            if packed:
+                # All possible full-range u16 samples are finite and normalized.
+                np.divide(block, 65535, dtype=np.float32, out=a[y:y+rows, :, :components])
+                if opaque:
+                    a[y:y+rows, :, -1] = 1
+                # Only this conversion guarantees the range. Check every
+                # explicit alpha band, even when later bands omit it.
+                entry['opaque16'] = entry.get('opaque16', True) and (
+                    opaque or bool(np.all(block[..., -1] == 65535)))
+            else:
+                if purpose == "star-source":
+                    from .star_processing import validate_star_source
+                    validate_star_source(block)
+                elif purpose != "image":
+                    from .protection_masks import validate_source
+                    validate_source(block)
+                else:
+                    validate_image(block)
+                a[y:y+rows] = block
+            entry["rows"] += rows
+            if entry["rows"] == a.shape[0]:
+                a.flush()
+                if packed:
+                    a.flags.writeable = False
+                entry["ready"] = True
+            return entry["ready"]
+
     def image_band(self, key, purpose, y, rows, fmt):
         with self.basis_lock:
             image = self.get(key, purpose)
@@ -433,6 +478,7 @@ class Store:
                                 raise ValueError("蒙版结果已失效，请重新生成")
                             job["result"] = save_mask(self.get(image_id), self.protection_masks[image_id], request["output"], canceled)
                     elif operation == "processStars":
+                        import cv2
                         from .star_processing import process_stars, curve_values, processing_source, star_basis, preview_region
                         if job.get("cancel"):
                             job["state"] = "canceled"
@@ -452,7 +498,6 @@ class Store:
                         want_basis = request.get(mode+"Basis") is True and encoding == 'black' and scale == 1
                         box = request.get('previewRegion')
                         if want_basis and request.get('packed16') is True and box is not None:
-                            import cv2
                             try:
                                 patch = preview_region(pixels, box, request['settings'], self.path,
                                                        self.processing_cache, options['canceled'])
@@ -492,7 +537,7 @@ class Store:
                                 try:
                                     basis = star_basis(pixels, request["settings"], self.processing_cache, name,
                                                        options['canceled'], curved=request.get('glowCurve') is True)
-                                except MemoryError:
+                                except (MemoryError, cv2.error):
                                     break  # Keep the exact result.
                                 if job.get("cancel"):
                                     raise InterruptedError("星点加工已取消")
@@ -654,46 +699,7 @@ class Handler(BaseHTTPRequestHandler):
                 if store.images[key]["purpose"] != purpose:
                     raise ValueError("图像来源类型与入口不符")
                 if self.command == "POST":
-                    entry = store.images[key]
-                    a = entry["data"]
-                    y, rows = int(q["y"]), int(q["rows"])
-                    if entry["ready"] or y != entry["rows"] or rows <= 0 or y+rows > a.shape[0]:
-                        raise ValueError("图像块必须按顺序完整上传")
-                    packed = entry.get("upload16", False)
-                    if q.get("format", "f32") != ("u16" if packed else "f32"):
-                        raise ValueError("图像块传输格式与上传请求不符")
-                    opaque = packed and q.get("opaque") == "1"
-                    components = a.shape[2]-int(opaque)
-                    dtype = np.dtype("<u2" if packed else "<f4")
-                    if len(body) != rows*a.shape[1]*components*dtype.itemsize:
-                        raise ValueError("图像块字节数不符")
-                    block = np.frombuffer(body, dtype=dtype).reshape(rows, a.shape[1], components)
-                    if packed:
-                        # All possible full-range u16 samples are finite and normalized.
-                        np.divide(block, 65535, dtype=np.float32, out=a[y:y+rows, :, :components])
-                        if opaque:
-                            a[y:y+rows, :, -1] = 1
-                        # Only this conversion guarantees the range. Check every
-                        # explicit alpha band, even when later bands omit it.
-                        entry['opaque16'] = entry.get('opaque16', True) and (
-                            opaque or bool(np.all(block[..., -1] == 65535)))
-                    else:
-                        if purpose == "star-source":
-                            from .star_processing import validate_star_source
-                            validate_star_source(block)
-                        elif purpose != "image":
-                            from .protection_masks import validate_source
-                            validate_source(block)
-                        else:
-                            validate_image(block)
-                        a[y:y+rows] = block
-                    entry["rows"] += rows
-                    if entry["rows"] == a.shape[0]:
-                        a.flush()
-                        if packed:
-                            a.flags.writeable = False
-                        entry["ready"] = True
-                    self.reply({"ready": entry["ready"]})
+                    self.reply({"ready": store.upload_band(key, purpose, q, body)})
                 elif self.command == "GET":
                     y, rows = int(q.get("y", 0)), int(q.get("rows", 128))
                     self.reply(store.image_band(key, purpose, y, rows, q.get("format", "f32")),

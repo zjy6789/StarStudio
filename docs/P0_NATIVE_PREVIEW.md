@@ -482,3 +482,7 @@ PS 27.1 独立脚本 host45/host-1797606794561.json，实拍 448²、100%、Disp
 - 参考 [p-map 的并发限制](https://github.com/sindresorhus/p-map) 和 [Promise.all 的提前失败行为](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/all)。使用两个读取循环，各自最多一个在途请求。条带按行号落位，不按到达顺序。失败时停止派新请求，等已发请求结束再释放图像。上传依然要求顺序，依赖后台独占缓存的端点下载也保持串行。
 - 实拍 6064×4040，RGBA16 下行 195988480 字节，Node 回环实测，逐轮校验完整 SHA-256。六轮正逆交错，1 / 2 / 3 路中位数 471 / 347 / 359 ms。每次完成下载时采到的最高 Node RSS 分别为 384 / 380 / 409 MiB，不能推断 UXP 峰值。保留原来的 200 MiB 整图限制。
 - 再以本节前面的 tools.p0_transfer 下载命令加 --rounds 6，实际调用 host.js 内的读取函数。原浮点回传含转换、串行 16 位、双路 16 位中位数为 1108 / 509 / 351 ms，18 次同一摘要。此项的计时不含摘要、PS 写回或屏幕更新。独立测试覆盖逆序完成、先失败后返回、取消及正式应用。原始数据为本机 http19-ordered.json、http19-host.json。
+
+### 中断上传和可选预热
+
+[NumPy 线程安全](https://numpy.org/doc/stable/reference/thread_safety.html)与[映射文件说明](https://numpy.org/doc/stable/reference/generated/numpy.memmap.html)指出原生计算可以释放解释器锁，数组也可能共享映射。回归测试在真实 HTTP 输入转换处暂停，旧实现此时允许另一个请求关闭映射。修正后仅对单条的检查、写入和最后一次刷新持锁，网络收发与等待不占锁。已完成的精算如果在准备可选端点时遇到 OpenCV 资源错误，也保留原精算像素并跳过预热。两例修正前均失败，修正后通过。

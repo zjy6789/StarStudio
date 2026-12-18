@@ -228,6 +228,46 @@ def test_native_ps16_upload_roundtrips_every_code_and_rejects_malformed_stripes(
         thread.join(timeout=10)
 
 
+def test_release_cannot_unmap_an_upload_while_converting_its_pixels(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = Store(tmp_path)
+    key = store.create(8, 4, 4)
+    store.images[key]['upload16'] = True
+    mapping = store.images[key]['data']._mmap
+    started, resume = threading.Event(), threading.Event()
+    divide = np.divide
+
+    def pause(*args, **kwargs):
+        started.set()
+        if not resume.wait(5) or mapping.closed:
+            raise ValueError('upload buffer unavailable')
+        return divide(*args, **kwargs)
+
+    monkeypatch.setattr(np, 'divide', pause)
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server, ThreadPoolExecutor(2) as pool:
+        server.store, server.token = store, 'test'
+        server.timeout = 5
+        listener = pool.submit(server.handle_request)
+        url = f'http://127.0.0.1:{server.server_port}/images/{key}?y=0&rows=4&format=u16'
+        req = urllib.request.Request(url, bytes(8*4*4*2), headers={'X-Star-Token': 'test'})
+        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        response = pool.submit(client.open, req, timeout=5)
+        try:
+            assert started.wait(3)
+            listener.result(timeout=2)
+            release = pool.submit(store.delete, key)
+            with pytest.raises(TimeoutError):
+                release.result(timeout=.1)
+            assert not mapping.closed
+        finally:
+            resume.set()
+        with response.result(timeout=3) as result:
+            assert json.load(result)['ready']
+        release.result(timeout=3)
+        assert mapping.closed and key not in store.images
+
+
 def test_star_u16_exact_at_and_around_every_rounding_boundary():
     from backend.star_processing import encode16
     middle = ((np.arange(65535)+.5)/65535).astype(np.float32)
@@ -1074,7 +1114,8 @@ def test_lost_status_and_source_switch_cannot_unmap_pixels_still_being_processed
     assert not store.processing_cache and not store.images
 
 
-def test_preview_filter_error_keeps_full_processing_available(tmp_path, monkeypatch):
+@pytest.mark.parametrize('stage', ['_display_halo', 'star_basis'])
+def test_preview_filter_error_keeps_full_processing_available(tmp_path, monkeypatch, stage):
     import cv2
     from backend import star_processing as stars
 
@@ -1086,7 +1127,7 @@ def test_preview_filter_error_keeps_full_processing_available(tmp_path, monkeypa
     def cannot_allocate(*args, **kwargs):
         raise cv2.error('display filter unavailable')
 
-    monkeypatch.setattr(stars, '_display_halo', cannot_allocate)
+    monkeypatch.setattr(stars, stage, cannot_allocate)
     job = store.job(dict(op='processStars', image=store.save(image), settings=settings,
                          glowBasis=True, packed16=True, previewRegion=[0, 0, 24, 26]))
     status = wait_for_job(store, job)
