@@ -666,6 +666,79 @@ def test_reduction_basis_deletion_waits_only_for_inflight_stripe(tmp_path, monke
 
 
 @pytest.mark.parametrize('cancel', [True, False])
+def test_star_wait_returns_the_patch_then_the_terminal_state_without_holding_the_worker(tmp_path, monkeypatch, cancel):
+    from backend import star_processing as stars
+    from concurrent.futures import ThreadPoolExecutor
+    store = Store(tmp_path)
+    key = store.save(np.ones((200, 400, 4), dtype=np.float32))
+    box = [120, 30, 220, 130]
+    settings = dict(reduction=dict(enabled=True))
+    region, finish = threading.Event(), threading.Event()
+    original, full = stars.preview_region, stars.process_stars
+
+    def pause(*args):
+        assert region.wait(5)
+        return original(*args)
+
+    def hold(pixels, *args, **kwargs):
+        if pixels.shape == (200, 400, 4):
+            assert finish.wait(5)
+        return full(pixels, *args, **kwargs)
+
+    monkeypatch.setattr(stars, 'preview_region', pause)
+    monkeypatch.setattr(stars, 'process_stars', hold)
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server, ThreadPoolExecutor(max_workers=2) as pool:
+        server.store, server.token = store, 'test-wait'
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def request(path, body=None, method=None):
+            req = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/jobs'+path,
+                                         data=json.dumps(body).encode() if body else None,
+                                         headers={'X-Star-Token': server.token}, method=method)
+            with urllib.request.urlopen(req, timeout=3) as res:
+                return json.load(res)
+
+        waiting = threading.Event()
+        wait_for = store.changed.wait_for
+
+        def observed(predicate, timeout):
+            assert 0 < timeout <= .15
+            if not predicate():
+                waiting.set()
+            return wait_for(predicate, timeout)
+
+        monkeypatch.setattr(store.changed, 'wait_for', observed)
+        try:
+            created = request('', dict(op='processStars', image=key, settings=settings, reductionBasis=True,
+                                       packed16=True, previewRegion=box, waitForPreview=True))
+            assert created['waitForPreview'] is True
+            route = '/'+created['id']
+            assert request(route+'?wait=region')['state'] == 'running'
+            waiting.clear()
+            first = pool.submit(request, route+'?wait=region')
+            assert waiting.wait(2)
+            region.set()
+            assert first.result()['region'] == box
+            assert request(route+'?wait=region')['region'] == box
+            waiting.clear()
+            last = pool.submit(request, route+'?wait=done')
+            assert waiting.wait(2)
+            if cancel:
+                request(route, method='DELETE')
+            finish.set()
+            terminal = last.result()
+            assert terminal['state'] == ('canceled' if cancel else 'done')
+            assert 'region' not in terminal
+            assert request(route+'?wait=region') == terminal
+        finally:
+            region.set()
+            finish.set()
+            server.shutdown()
+            thread.join(3)
+
+
+@pytest.mark.parametrize('cancel', [True, False])
 def test_region_is_private_to_the_running_job_and_never_its_result(tmp_path, monkeypatch, cancel):
     from backend import star_processing
     store = Store(tmp_path)

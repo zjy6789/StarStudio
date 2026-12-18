@@ -104,7 +104,7 @@ function processingHarness(setupOverrides={}) {
       const id='job'+(calls.jobs.length+1),entry={id,state:'running',progress:.25,request:body};
       calls.jobs.push(entry);jobs.set(id,entry);
       const gate=harness.createGate;harness.createGate=null;if(gate)await gate.promise;
-      return {id};
+      return {id,waitForPreview:!!harness.waitForPreview};
     }
     if(path.startsWith('/jobs/') && path.endsWith('/region')) {
       assert.equal(binary,true);
@@ -113,7 +113,7 @@ function processingHarness(setupOverrides={}) {
       return new Uint16Array(16*8*4).buffer;
     }
     if(path.startsWith('/jobs/')) {
-      const entry=jobs.get(path.slice(6));assert.ok(entry,path);
+      const entry=jobs.get(path.slice(6).split('?')[0]);assert.ok(entry,path);
       if(method==='DELETE'){entry.cancel=true;if(!harness.cancelDelayed && !['done','error'].includes(entry.state))entry.state='canceled';return entry;}
       const gate=harness.pollGate;harness.pollGate=null;if(gate)await gate.promise;
       return {state:entry.state,progress:entry.progress,result:entry.result,error:entry.error,region:entry.region};
@@ -497,6 +497,26 @@ async function regionHarness(change=h=>h.drag(.62)) {
   entry.region=h.view;
   return h;
 }
+
+test('a capable bridge wakes the panel for one region and for the exact result without a polling delay',async()=>{
+  const h=await reductionHarness(),first=deferred(),second=deferred();
+  h.waitForPreview=true;h.pollGate=first;
+  const box=[112,40,128,48];
+  h.host.starView=async()=>box;
+  let shown=0;
+  h.host.showStarRegion=async()=>{shown++;return true;};
+  h.drag(.4);await h.flush();await h.tick(180);
+  const job=h.jobs.get('job2');
+  assert.equal(job.request.waitForPreview,true);
+  assert.equal(h.calls.api.at(-1).path,'/jobs/job2?wait=region');
+  job.region=box;
+  h.pollGate=second;first.resolve();await h.flush();
+  assert.equal(shown,1);
+  assert.equal(h.calls.api.filter(a=>a.path==='/jobs/job2?wait=done').length,1);
+  h.finish('job2');second.resolve();await h.flush();
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  assert.equal([...h.timers.values()].some(t=>[50,150].includes(t.delay)),false);
+});
 
 test('pointer release starts the last precise frame without waiting or double submission',async()=>{
   const h=await reductionHarness();

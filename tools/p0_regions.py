@@ -30,7 +30,7 @@ class JobReader(Handler):
         super().handle_api()
 
 
-def measure(source, views, radius=12, poll_ms=150, early=False):
+def measure(source, views, radius=12, poll_ms=150, early=False, wait=False):
     with star_input(source) as (photo, _, _), tempfile.TemporaryDirectory() as work, \
             ThreadingHTTPServer(('127.0.0.1', 0), JobReader) as server:
         h, w = photo.shape[:2]
@@ -68,7 +68,8 @@ def measure(source, views, radius=12, poll_ms=150, early=False):
                 key = store.job(request)
                 patch = None
                 while True:
-                    status = json.loads(get(key))
+                    query = '?wait=region' if box and 'readyMs' not in row else '?wait=done'
+                    status = json.loads(get(key+query if wait else key))
                     row['polls'] += 1
                     if status['state'] == 'done':
                         break
@@ -86,7 +87,8 @@ def measure(source, views, radius=12, poll_ms=150, early=False):
                                 raise
                             row['expired'] = True
                     quick = early and box and 'readyMs' not in row and row['polls'] <= 16
-                    sleep(.05 if quick else poll_ms/1000)
+                    if not wait:
+                        sleep(.05 if quick else poll_ms/1000)
                 row.update(doneMs=(perf_counter()-t)*1000, processPeakBytes=peak_bytes())
                 row['haloReuseLimit'] = status['result'].get('haloReuseLimit')
                 result = status['result']['image']
@@ -114,7 +116,8 @@ def measure(source, views, radius=12, poll_ms=150, early=False):
                 trial('changeHalo', box, .5, 1.)
                 trial('strength', box, .5, 1.1)
                 trial('reductionWithGlow', box, .65, 1.1)
-            return dict(width=w, height=h, inputSha256=file_sha256(source), rows=rows, pollMs=poll_ms, early=early)
+            return dict(width=w, height=h, inputSha256=file_sha256(source), rows=rows, pollMs=poll_ms, early=early,
+                        wait=wait)
         finally:
             server.shutdown()
             thread.join(10)
@@ -128,12 +131,14 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--radius', type=float, default=12)
     parser.add_argument('--poll', type=int, default=150)
-    parser.add_argument('--early', action='store_true', help='match panel polling for the first region')
+    method = parser.add_mutually_exclusive_group()
+    method.add_argument('--early', action='store_true', help='match legacy panel polling for the first region')
+    method.add_argument('--wait', action='store_true', help='wake the panel on region and completion')
     parser.add_argument('--view', type=int, nargs=2, action='append', metavar=('WIDTH', 'HEIGHT'))
     args = parser.parse_args()
     if args.output.exists() or not 10 <= args.poll <= 1000:
         parser.error('choose a new output and 10..1000 ms poll time')
     report = measure(args.fixture, args.view or [(608, 608), (1120, 1120), (2119, 1359)], args.radius, args.poll,
-                     args.early)
+                     args.early, args.wait)
     with args.output.open('x', encoding='utf8') as output:
         json.dump(report, output, indent=2)

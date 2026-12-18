@@ -139,3 +139,9 @@ Photoshop 脚本 tools.p0_host --size 1024 --vary-glow，host39/host-17976031366
 - [Getreuer 对离散余弦变换卷积的推导](https://www.ipol.im/pub/art/2013/87/article.pdf#page=9) 和 [公开实现说明](https://dev.ipol.im/~getreuer/code/doc/gaussian_20131215_doc/group__dct__gaussian.html) 解释了半像素对称边界和偶对称核可共用频率坐标。采用 [SciPy DCT-II](https://docs.scipy.org/doc/scipy/reference/generated/scipy.fft.dct.html)，用 [实数 FFT](https://docs.scipy.org/doc/scipy/reference/generated/scipy.fft.rfft.html) 取长为 2N 的折叠卷积核实部。没有复制上游 C 代码，也没有引入 FFTW 依赖。
 - 本项目仍取原来两个各自截断到 4σ 的离散高斯核，按内外晕权重在频域相加。不能先把两个一维核加权再做外积，那会多出横纵交叉项。图像只做一次正变换和一次逆变换。核宽超过短边时累加折回的全部抽头。只在可见区域显示副本上启用，完整结果沿用原算法。
 - [PBRT 的相邻纹理层插值](https://www.pbr-book.org/3ed-2018/Texture/Image_Texture) 提供快速近似思路。星点峰值对核宽过于敏感，实拍强辉光从半径 8 和 16 推 12，即使按对数半径插值，亮星块偏差仍达 1387 / 65535。另一种先采样后扩散在实拍误差较小，纯色硬边压力样本在强度 5 时差到 19 码。均不用于此处。调整强度和调整范围必须区别对待。
+
+## 合并手势与及时返回
+
+[RawTherapee 的参数交换与预览循环](https://github.com/RawTherapee/RawTherapee/blob/dev/rtengine/improccoordinator.cc#L3236-L3308) 在取走一份参数后放锁处理，回来再检查新变化。[Adobe redrawDocument](https://developer.adobe.com/photoshop/uxp/2022/ps-reference/media/photoshopcore) 亦指出重绘可能低于控件输入频率。保留一帧在途和一个可替换末值，不排队计算每一个事件。即使软件层面无需等待，原生重绘依旧耗时。
+
+后台的局部与完整数据借鉴 [HTTP 长轮询](https://www.rfc-editor.org/rfc/rfc6202#section-2) 和 Python [Condition.wait_for](https://docs.python.org/3/library/threading.html#threading.Condition.wait_for)。在原有鉴权状态请求里最多等 150 ms，局部、完成、失败、取消可提前返回。等待期间只持有独立条件变量，阻塞时条件锁也会释放。状态读取与文档操作分开，没有增加常驻连接、外部端口或常驻进程。

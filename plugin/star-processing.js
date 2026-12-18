@@ -473,6 +473,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(paused || selectionError || currentPage()!=='process' || desired?.key!==key) return null;
       if(box && current()) request.previewRegion=box;
     }
+    request.waitForPreview=true;
     const created=await api('/jobs',request);jobID=created.id;
     if(paused || selectionError || currentPage()!=='process' || desired?.key!==key) cancel();
     // Optional display only. Keep polling the full job even when a late
@@ -500,21 +501,24 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     }
     try {
       while(true) {
-        const state=await api('/jobs/'+created.id);
+        const wait=created.waitForPreview===true?(box && !checking && !attempted?'?wait=region':'?wait=done'):'';
+        const state=await api('/jobs/'+created.id+wait);
         if(state.state==='done') {done=true;return state.result;}
         if(state.state==='canceled') {
           if(applyingJob===created.id) throw new Error('星点加工已取消。');
           return null;
         }
         if(state.state==='error') throw new Error(state.error);
+        if(box && state.region && !same(state.region)) attempted=true;
         if(box && !checking && (frame.region || (!attempted && same(state.region)))) {
           checking=true;
           refine().catch(()=>{attempted=true;}).finally(()=>{checking=false;});
         }
         if(applyingJob===created.id) report(state.progress);
         else if(!paused && !selectionError && currentPage()==='process' && desired?.key===key) {report(state.progress);status(state.message || '正在更新全分辨率预览…');}
-        // Only the first view update is time-sensitive. Bound polling for
-        // oversized views and fall back to the normal full-frame cadence.
+        // A negotiated wait already slept up to 150 ms in the bridge.
+        // Older versions ignore the option and need client-side throttling.
+        if(wait) continue;
         const early=box && !attempted && !checking && !paused && canceling!==created.id && earlyPolls++<16;
         await new Promise(resolve=>setTimeout(resolve,early?50:150));
       }
@@ -597,8 +601,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     });
   $('processOriginal').addEventListener('change',()=>{
     if(!desired) {schedule();return;}
-    if(!$('processOriginal').checked && last?.key!==desired.key && quickPreview(desired)) return;
-    compose();
+    if(!$('processOriginal').checked && last?.key!==desired.key && quickPreview(desired)) return nativeQueue;
+    return compose();
   });
   $('processReset').addEventListener('click',reset);
   $('processNatural').addEventListener('click',()=>preset('reduction'));

@@ -29,6 +29,7 @@ class Store:
         self.session = uuid.uuid4().hex
         self.images, self.jobs = {}, {}
         self.worker = threading.Lock()
+        self.changed = threading.Condition()
         self.basis_lock = threading.Lock()
         # Room for the last and next 24 MP float32 RGBA results while the
         # preview switches. Never evict a result the panel still references.
@@ -174,6 +175,16 @@ class Store:
                 return star_basis_band(image, self.processing_cache, params, end, slice(y, y+rows))
         finally:
             self.worker.release()
+
+    def status(self, key, wait):
+        job = self.jobs[key]
+        if wait in ('region', 'done'):
+            # Do not hold the worker or a pixel lock while waiting for the
+            # next useful frame. A timeout still updates progress and pan.
+            with self.changed:
+                self.changed.wait_for(lambda: job['state'] not in ('queued', 'running') or
+                                      (wait == 'region' and 'region' in job), timeout=.15)
+        return job.copy()
 
     def job(self, request):
         if not isinstance(request, dict) or not isinstance(request.get("op"), str) or not request["op"].strip():
@@ -424,7 +435,9 @@ class Store:
                                 patch = None  # A stale or costly view must not prevent full processing.
                             if patch is not None and not job.get('cancel'):
                                 self.star_regions[key] = patch
-                                job['region'] = box
+                                with self.changed:
+                                    job['region'] = box
+                                    self.changed.notify_all()
                             del patch
                         try:
                             output, details = process_stars(pixels, request["settings"],
@@ -546,6 +559,10 @@ class Store:
                     if operation == "stack" and getattr(e,"failed_file",None):
                         job.update(failedFile=e.failed_file,alignment=e.alignment)
                     job.update(state="error", error=str(e))
+            finally:
+                if operation == "processStars":
+                    with self.changed:
+                        self.changed.notify_all()
         threading.Thread(target=run, daemon=True).start()
         return key
 
@@ -669,7 +686,11 @@ class Handler(BaseHTTPRequestHandler):
                 from .starnet_install import discover_starnet
                 self.reply(discover_starnet(json.loads(body).get("current", "")))
             elif self.command == "POST" and parts == ["jobs"]:
-                self.reply({"id": store.job(json.loads(body))})
+                request = json.loads(body)
+                created = {"id": store.job(request)}
+                if request['op'] == 'processStars' and request.get('waitForPreview') is True:
+                    created['waitForPreview'] = True
+                self.reply(created)
             elif self.command == "GET" and len(parts) == 3 and parts[0] == "jobs" and parts[2] == "region":
                 region = store.star_regions.get(parts[1])
                 if region is None or store.jobs[parts[1]].get("cancel"):
@@ -678,7 +699,7 @@ class Handler(BaseHTTPRequestHandler):
             elif len(parts) == 2 and parts[0] == "jobs" and self.command in ("GET", "DELETE"):
                 if self.command == "DELETE":
                     store.jobs[parts[1]]["cancel"] = True
-                self.reply(store.jobs[parts[1]])
+                self.reply(store.status(parts[1], q.get('wait') if self.command == 'GET' else None))
             elif self.command == "POST" and parts == ["preview"]:
                 r = json.loads(body)
                 b, s = store.get(r["background"]), store.get(r["stars"])
