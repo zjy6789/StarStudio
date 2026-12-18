@@ -391,9 +391,12 @@ async function showStarBasis(state,strength,isCurrent,glow,fromOriginal=false) {
   if(state.image===null && (!fromOriginal || !state.effectImage || !state.original)) return false;
   if(basis.light && !(glow>=0 && glow<=1)) return false;
   const opacity=x=>100*(x+(basis.curve || 0)*x*(1-x));
-  function adjust() {
-    basis.high.opacity=basis.light?100*strength:opacity(strength);
-    if(basis.light) basis.light.opacity=opacity(glow);
+  function adjust(anchor) {
+    // Each drag step starts from the first visible frame. Comparing with
+    // the previous input would lose changes after switching sliders.
+    if(!basis.light || strength!==anchor?.strength)
+      basis.high.opacity=basis.light?100*strength:opacity(strength);
+    if(basis.light && glow!==anchor?.glow) basis.light.opacity=opacity(glow);
   }
   return core.executeAsModal(async context=>{
     const doc=app.activeDocument;
@@ -416,10 +419,11 @@ async function showStarBasis(state,strength,isCurrent,glow,fromOriginal=false) {
       if(state.image===null) {state.image=state.effectImage;state.starLayerID=state.effectID;}
       basis.visible=true;basis.region=null;
       basis.anchor=doc.activeHistoryState;
+      if(basis.light) basis.anchorValues={strength,glow};
     } else {
       if(basis.history!==basis.anchor.id) doc.activeHistoryState=basis.anchor;
       basis.region=null;
-      adjust();
+      adjust(basis.anchorValues);
     }
     basis.history=doc.activeHistoryState.id;
     // A modal can finish without Photoshop presenting the new composite.

@@ -725,6 +725,35 @@ test('joint preview keeps the halo above the star pair and places a local patch 
   assert.equal(await h.host.showStarBasis(state,.5,current,.3),false);
 });
 
+test('joint drag writes only the opacities that differ after restoring the first visible frame',async()=>{
+  const h=setup(),{state,doc,bands}=await warmBasis(h),current=()=>true;
+  state.basis.unlitKey='bare';
+  const basis=state.basis=await h.host.installStarBasis(state,'combo',[null,bands[1]],h.meta,current,'joint','bare');
+  const writes=[];
+  let active={id:basis.history},next=200;
+  const op={high:100,light:100},anchors=new Map();
+  Object.defineProperty(doc,'activeHistoryState',{get:()=>active,set:value=>{
+    active=value;Object.assign(op,anchors.get(value.id));
+  }});
+  for(const name of ['high','light']) Object.defineProperty(basis[name],'opacity',{
+    get:()=>op[name],set:value=>{writes.push(name);op[name]=value;active={id:next++};}
+  });
+  async function drag(r,g,expected) {
+    writes.length=0;
+    assert.ok(await h.host.showStarBasis(state,r,current,g));
+    assert.deepEqual(op,{high:r*100,light:g*100});
+    assert.deepEqual(writes,expected);
+  }
+  await drag(.35,.5,['high','light']);
+  anchors.set(active.id,{...op});
+  await drag(.6,.5,['high']);
+  await drag(.7,.5,['high']);
+  await drag(.35,.2,['light']);
+  await drag(.7,.2,['high','light']);
+  await drag(.35,.5,[]);
+  await drag(.35,0,['light']);
+});
+
 test('enabling glow on a compatible pair writes only the new top Screen layer',async()=>{
   const h=setup(),{state,doc,bands}=await warmBasis(h),current=()=>true;
   const old=state.basis,existing=h.writes.length;

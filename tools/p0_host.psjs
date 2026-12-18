@@ -294,6 +294,23 @@ async function exercise() {
   }
   report.historyAfter=preview.historyStates.length;
   const quick=await capture(preview);
+  if(joint) {
+    // The history anchor for this gesture is 0% reduction, the original light.
+    const light=1/joint[0].width;
+    const change=(r,g)=>host.showStarBasis(state,r,current,g);
+    const mix=async(r,g)=>{
+      if(!await change(r,g)) throw Error('Joint slider switch rejected');
+      return capture(preview);
+    };
+    const dark=await mix(0,0),combo=await mix(.7,0),baseline=await mix(0,light);
+    check(diff(dark,original).max<=2,'Disabling both effects returns to the source');
+    check(diff(quick,combo).max>0 && diff(baseline,dark).max>0,'Glow affects the composite');
+    check(diff(await mix(.7,light),quick).max===0 && diff(await mix(.7,0),combo).max===0,
+      'Reduction held while changing glow');
+    check(diff(await mix(0,light),baseline).max===0 && diff(await mix(0,0),dark).max===0,
+      'Return to anchor and change only glow');
+    check(diff(await mix(.7,light),quick).max===0,'Return to 70% with original light');
+  }
   check(startReads===report.reads,'No transfers on drag');
   let local,clipped,box;
   if(/* CHECK_REGION */false) {
