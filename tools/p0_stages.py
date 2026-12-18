@@ -30,7 +30,7 @@ def peak_bytes():
         return data.counts[0]
 
 
-def probe(store, image, settings, tag):
+def probe(store, image, settings, tag, resident):
     start = previous = perf_counter()
     cpu = process_time()
     stages = {}
@@ -46,7 +46,8 @@ def probe(store, image, settings, tag):
     elapsed = perf_counter()-start
     cpu_ms = (process_time()-cpu)*1000
     start = perf_counter()
-    key = store.save(result)
+    key = store.save_star_result(result) if resident else store.save(result)
+    in_memory = store.images[key].get('resident', False)
     write = perf_counter()-start
     del result
     pixels, packed = sha256(), sha256()
@@ -58,12 +59,12 @@ def probe(store, image, settings, tag):
             del band
     finally:
         store.delete(key)
-    return dict(name=tag, settings=settings, stagesMs=stages, computeMs=round(elapsed*1000, 3),
+    return dict(name=tag, settings=settings, resident=in_memory, stagesMs=stages, computeMs=round(elapsed*1000, 3),
                 cpuMs=round(cpu_ms, 3), saveMs=round(1000*write, 3), processPeakBytes=peak_bytes(),
                 float32=pixels.hexdigest(), uint16=packed.hexdigest())
 
 
-def measure(source, size, combine):
+def measure(source, size, combine, resident):
     with star_input(source) as (photo, _, info), tempfile.TemporaryDirectory() as work:
         store = Store(work)
         h, w = photo.shape[:2]
@@ -90,7 +91,7 @@ def measure(source, size, combine):
                 settings = dict(reduction=dict(enabled=True, strength=strength))
                 if glow:
                     settings['glow'] = dict(enabled=True, strength=glow)
-                row = probe(store, store.get(key), settings, tag)
+                row = probe(store, store.get(key), settings, tag, resident)
                 rows.append(row)
                 print(tag, row['computeMs'], row['saveMs'], row['stagesMs'], row['processPeakBytes'], flush=True)
             return dict(width=w, height=h, icc=info['icc']['sha256'], inputSha256=file_sha256(source),
@@ -106,9 +107,10 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--size', type=int)
     parser.add_argument('--combo', action='store_true')
+    parser.add_argument('--resident', action='store_true')
     args = parser.parse_args()
     if args.output.exists():
         parser.error('choose a new output path')
-    data = measure(args.fixture, args.size, args.combo)
+    data = measure(args.fixture, args.size, args.combo, args.resident)
     with args.output.open('x', encoding='utf8') as destination:
         json.dump(data, destination, indent=2)

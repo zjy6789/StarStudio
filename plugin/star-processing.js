@@ -345,7 +345,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     await remove(last?.result.image);await remove(meta?.id,meta?.path);last=null;meta=null;
   }
   function starRequest(target) {
-    const request={op:'processStars',image:meta.id,settings:target.options,preview:false,scale:1,starEncoding:target.info.starEncoding};
+    const request={op:'processStars',image:meta.id,settings:target.options,preview:false,scale:1,starEncoding:target.info.starEncoding,resident:true};
     if(meta.size===16 && target.info.starEncoding!=='signed' && meta.width*meta.height*meta.components*2<=200*1024*1024)
       request.packed16=true;
     return request;

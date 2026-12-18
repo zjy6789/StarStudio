@@ -170,6 +170,73 @@ def test_u16_requires_negotiated_normalized_output(tmp_path, args):
         store.image_band(result['image'], 'image', 0, 8, 'u16')
 
 
+def test_resident_star_results_bound_overlap_without_evicting_an_active_reader(tmp_path, monkeypatch):
+    image = np.random.default_rng(15).random((20, 15, 4), dtype=np.float32)
+    store = Store(tmp_path)
+    monkeypatch.setattr(store, 'star_result_budget', image.nbytes*2)
+    source = store.save(image)
+    req = dict(op='processStars', image=source, settings={}, resident=True, packed16=True)
+    def render(**changes):
+        result = wait_for_job(store, store.job(dict(req, **changes)))['result']
+        np.testing.assert_array_equal(store.get(result['image']), image)
+        return result['image']
+    first, second, extra = render(), render(), render()
+    assert store.resident_bytes == 2*image.nbytes
+    assert all(not (tmp_path/f'{key}.npy').exists() for key in (first, second))
+    assert (tmp_path/f'{extra}.npy').exists()
+    assert not store.get(first).flags.writeable
+    store.delete(first)
+    assert store.resident_bytes == image.nbytes
+    fourth = render()
+    assert store.image_band(second, 'image', 0, 20, 'f32') == image.tobytes()
+    assert store.image_band(fourth, 'image', 0, 20, 'u16') == store.image_band(extra, 'image', 0, 20, 'u16')
+    for key in [fourth, extra, second]:
+        store.delete(key)
+    assert store.resident_bytes == 0
+    legacy = render(resident=False)
+    assert (tmp_path/f'{legacy}.npy').exists()
+    store.delete(legacy)
+    store.delete(source)
+    assert not store.images and not list(tmp_path.glob('*.npy'))
+
+
+def test_in_memory_star_output_never_borrows_a_mutable_source_or_costly_parent(tmp_path):
+    store = Store(tmp_path)
+    source = store.save(np.full((10, 10, 4), .35, np.float32))
+    image = store.get(source)
+    for array in [image, image[1:4], np.ones((20, 30, 4), np.float32)[:2]]:
+        key = store.save_star_result(array)
+        assert store.resident_bytes == 0
+        assert not np.shares_memory(store.get(key), array)
+        assert array.flags.writeable
+        store.delete(key)
+
+
+@pytest.mark.parametrize('cancel', [False, True])
+def test_abandoned_star_postprocessing_releases_resident_result(tmp_path, monkeypatch, cancel):
+    store = Store(tmp_path)
+    image = store.save(np.ones((16, 20, 4), np.float32))
+    started, finish = threading.Event(), threading.Event()
+    def stop_after_save(*args):
+        started.set()
+        assert finish.wait(4)
+        if not cancel:
+            raise ValueError('postprocessing failed')
+        return {'mode': 'reduction', 'glow': None}
+    monkeypatch.setattr('backend.star_processing.star_basis', stop_after_save)
+    key = store.job(dict(op='processStars', image=image, settings={'reduction': dict(enabled=True)},
+                         reductionBasis=True, resident=True))
+    assert started.wait(4)
+    if cancel:
+        store.jobs[key]['cancel'] = True
+    finish.set()
+    job = wait_for_job(store, key)
+    assert job['state'] == ('canceled' if cancel else 'error')
+    assert 'result' not in job
+    assert set(store.images) == {image}
+    assert store.resident_bytes == 0 and store.basis is None
+
+
 @pytest.mark.parametrize("payload", [{}, None, [], "extract", 1, {"op": None}, {"op": 1}, {"op": ""}, {"op": "  "}])
 def test_malformed_job_is_rejected_before_enqueue(tmp_path, payload):
     store = Store(tmp_path)

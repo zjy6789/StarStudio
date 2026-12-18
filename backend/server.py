@@ -29,6 +29,10 @@ class Store:
         self.images, self.jobs = {}, {}
         self.worker = threading.Lock()
         self.basis_lock = threading.Lock()
+        # Room for the last and next 24 MP float32 RGBA results while the
+        # preview switches. Never evict a result the panel still references.
+        self.star_result_budget = 768*1024**2
+        self.resident_bytes = 0
         self.preview_key = None
         self.processing_cache = {}
         self.basis = None
@@ -62,6 +66,17 @@ class Store:
         self.images[key].update(ready=True, rows=h)
         return key
 
+    def save_star_result(self, image):
+        with self.basis_lock:
+            if (image.flags.owndata and image.flags.c_contiguous and image.dtype == '<f4'
+                    and self.resident_bytes+image.nbytes <= self.star_result_budget):
+                key = uuid.uuid4().hex
+                image.flags.writeable = False
+                self.images[key] = dict(data=image, rows=image.shape[0], ready=True, purpose='image', resident=True)
+                self.resident_bytes += image.nbytes
+                return key
+        return self.save(image)
+
     def preview(self, image):
         key = self.preview_key
         if key and self.images[key]["data"].shape == image.shape:
@@ -80,6 +95,8 @@ class Store:
             if self.basis and key in (self.basis['image'], self.basis['source']):
                 self.basis = None
             entry = self.images.pop(key)
+            if entry.get('resident'):
+                self.resident_bytes -= entry['data'].nbytes
         self.protection_masks.pop(key, None)
         self.color_models.pop(key, None)
         denoise = self.denoise_models.pop(key, None)
@@ -88,8 +105,9 @@ class Store:
         self.background_models.pop(key, None)
         self.stretch_sources.pop(key, None)
         self.stretch_results.pop(key, None)
-        entry["data"]._mmap.close()
-        (self.path / f"{key}.npy").unlink()
+        if not entry.get('resident'):
+            entry["data"]._mmap.close()
+            (self.path / f"{key}.npy").unlink()
         if self.processing_cache.get("source", (None,))[0] == key:
             self.processing_cache.clear()
 
@@ -365,8 +383,9 @@ class Store:
                         if job.get("cancel"):
                             job["state"] = "canceled"
                             return
-                        job["result"] = {"image": self.save(output), **details,
-                                         "curve": curve_values(np.linspace(0, 1, 256), request["settings"].get("curve", {})).tolist()}
+                        curve = curve_values(np.linspace(0, 1, 256), request["settings"].get("curve", {})).tolist()
+                        save = self.save_star_result if request.get("resident") is True else self.save
+                        job["result"] = {"image": save(output), **details, "curve": curve}
                         # Keep the canonical output float32. Only the final PS16
                         # transfer may use the same rounding as the UXP writer.
                         if request.get("packed16") is True and encoding in ("black", "gray") and scale == 1:
@@ -430,6 +449,10 @@ class Store:
                         raise ValueError("未知操作")
                     job.update(state="done", progress=1)
             except Exception as e:
+                if operation == "processStars" and "result" in job:
+                    failed = job.pop("result")["image"]
+                    if failed in self.images:
+                        self.delete(failed)
                 if operation in ("fitsInspect", "fitsImport", "denoiseFit", "denoiseRender", "colorFit", "colorRender", "maskGenerate", "maskSave", "stackCrop", "processStars", "prepareInspect", "prepareLinear", "backgroundFit", "backgroundRender", "stretchInspect", "stretchRender", "stretchSave") and job.get("cancel"):
                     job["state"] = "canceled"
                 else:
