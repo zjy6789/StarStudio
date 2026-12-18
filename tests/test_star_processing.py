@@ -154,6 +154,60 @@ def test_reduction_shrinks_and_preserves_hue(tmp_path):
     np.testing.assert_array_equal(result[..., 3], image[..., 3])
 
 
+@pytest.mark.parametrize('channels', [1, 3])
+@pytest.mark.parametrize('density', [.001, .125, .98])
+def test_tiled_pixel_operations_match_unblocked_float32_at_any_density(channels, density):
+    from backend.star_processing import reduce_rgb, apply_glow, smooth, eroded_luminance
+    rng = np.random.default_rng(251)
+    image = rng.random((1025, 1019, channels), dtype=np.float32)
+    image[rng.random(image.shape[:2]) > density] = 0
+    image[0, :4] = np.array([.01, 1e-13, .8, 1], 'f4')[:, None]
+    halo = rng.random(image.shape, dtype=np.float32)*.2
+    halo[10] -= .0000001
+    lum = luminance(image).copy()
+    eroded = eroded_luminance(lum, 1.5)
+    for threshold in (0., .01):
+        weight = smooth((lum-threshold)/.03)*(1-smooth((lum-.8)/max(1-.8, .001)))
+        target = lum+(eroded-lum)*weight*.57
+        expected = image*np.divide(target, lum, out=np.ones_like(lum), where=lum > 1e-12)[..., None]
+        actual = image.copy()
+        reduce_rgb(actual, lum, eroded, .57, threshold, .8)
+        np.testing.assert_array_equal(actual.view('u4'), expected.view('u4'))
+        expected += (1-expected)*(-np.expm1(-1.37*halo))
+        apply_glow(actual, halo, 1.37)
+        np.testing.assert_array_equal(actual.view('u4'), expected.view('u4'))
+
+
+@pytest.mark.parametrize('channels', [1, 2, 3, 4])
+@pytest.mark.parametrize('opaque', [True, False])
+def test_channel_layout_roundtrip_preserves_hidden_pixels_and_does_not_alias(tmp_path, channels, opaque):
+    rng = np.random.default_rng(561)
+    raw = rng.random((128, 85, channels*2), dtype=np.float32)
+    data = raw[..., ::2]
+    if channels % 2 == 0:
+        if opaque:
+            data[..., -1] = 1
+        else:
+            data[:7, :, -1] = 0
+    original = raw.copy()
+    result, _ = process_stars(data, {}, tmp_path)
+    np.testing.assert_array_equal(result.view('u4'), data.view('u4'))
+    result[:] = .23
+    np.testing.assert_array_equal(original, raw)
+
+
+def test_cancel_pixel_batches_waits_for_inflight_rows_only():
+    from backend.star_processing import _pixel_blocks
+    stop = threading.Event()
+    calls = []
+    def block(area):
+        calls.append(area.start)
+        stop.set()
+    with pytest.raises(InterruptedError):
+        _pixel_blocks((1200, 1000), 100_000, block, stop.is_set)
+    assert 1 <= len(calls) <= 4 and max(calls) < 400
+
+
 @pytest.mark.parametrize('encoding', ['black', 'gray', 'signed'])
 def test_reduction_cache_reuses_morphology_and_keeps_exact_pixels(tmp_path, encoding, monkeypatch):
     from backend import star_processing as stars

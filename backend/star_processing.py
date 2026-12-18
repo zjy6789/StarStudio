@@ -234,15 +234,53 @@ def eroded_luminance(lum, radius):
     return erode(low)*(1-(radius-low))+erode(low+1)*(radius-low)
 
 
-def reduce_rgb(rgb, lum, eroded, amount, threshold, protect):
+def _reduction_gain(lum, eroded, amount, threshold, protect):
     weight = smooth((lum-threshold)/.03)*(1-smooth((lum-protect)/max(1-protect, .001)))
     target = lum+(eroded-lum)*weight*amount
-    rgb *= np.divide(target, lum, out=np.ones_like(lum), where=lum > 1e-12)[..., None]
+    return np.divide(target, lum, out=np.ones_like(lum), where=lum > 1e-12)
 
 
-def apply_glow(rgb, halo, strength):
+def _pixel_blocks(shape, block_pixels, block, canceled):
+    """Disjoint rows bound the temporary arrays and cancellation latency."""
+    height, width = shape[:2]
+    step = max(1, block_pixels//width)
+    starts = range(0, height, step)
+    workers = min(4, os.cpu_count() or 1)
+    if height*width < 1_000_000 or workers == 1:
+        for y in starts:
+            check_cancel(canceled)
+            block(slice(y, y+step))
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            for i in range(0, len(starts), workers):
+                check_cancel(canceled)
+                list(executor.map(block, (slice(y, y+step) for y in starts[i:i+workers])))
+
+
+def reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled=lambda: False):
+    """Skip only exact identity gains. Keep dense fields on the vector path."""
+    if not amount:
+        return
+
+    def block(area):
+        luma, target, pixels = lum[area], eroded[area], rgb[area]
+        active = (luma > threshold) & (target != luma)
+        if pixels.flags.c_contiguous and np.count_nonzero(active) < .2*luma.size:
+            idx = np.flatnonzero(active)
+            gain = _reduction_gain(luma.ravel()[idx], target.ravel()[idx], amount, threshold, protect)
+            pixels.reshape(-1, pixels.shape[-1])[idx] *= gain[:, None]
+        else:
+            pixels *= _reduction_gain(luma, target, amount, threshold, protect)[..., None]
+
+    _pixel_blocks(rgb.shape, 262144, block, canceled)
+
+
+def apply_glow(rgb, halo, strength, canceled=lambda: False):
     # Soft screen-like blend avoids hard clipping original bright star cores.
-    rgb += (1-rgb)*(-np.expm1(-strength*halo))
+    def block(area):
+        pixels = rgb[area]
+        pixels += (1-pixels)*(-np.expm1(-strength*halo[area]))
+    _pixel_blocks(rgb.shape, 49152, block, canceled)
 
 
 def star_basis(image, settings, cache, mode='reduction'):
@@ -366,10 +404,13 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
     if not np.isfinite(scale) or not 0 < scale <= 1:
         raise ValueError('无效预览比例。')
     n = color_count(image)
-    rgb = image[..., :n].copy()
     alpha = image[..., n:] if image.shape[2] != n else None
-    visible = alpha[..., 0] > 0 if alpha is not None else np.ones(rgb.shape[:2], dtype=bool)
-    rgb[~visible] = 0  # Invisible RGB must not bleed into neighboring star halos.
+    rgba = image.shape[2] == 4 and image.dtype == np.float32
+    rgb = cv2.cvtColor(image, cv2.COLOR_RGBA2RGB) if rgba else image[..., :n].copy()
+    opaque = alpha is None or np.all(alpha == 1)
+    if not opaque:
+        visible = alpha[..., 0] > 0
+        rgb[~visible] = 0  # Invisible RGB must not bleed into neighboring star halos.
     details = {'reconstructedStars': 0}
     coma = settings.get('coma', {})
     if coma.get('enabled') and coma['strength'] > 0:
@@ -398,7 +439,7 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             check_cancel(canceled)
             if cache is not None and lum.nbytes+eroded.nbytes <= 256*1024**2:
                 cache['reduction'] = dict(key=key, lum=lum, eroded=eroded)
-        reduce_rgb(rgb, lum, eroded, amount, threshold, protect)
+        reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled)
         del lum, eroded, cached
     progress(.4)
     check_cancel(canceled)
@@ -428,7 +469,8 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             if cache is not None:
                 cache.pop('glow', None)
             cached = None
-            brightness = np.max(rgb, axis=2)
+            brightness = (np.maximum(np.maximum(rgb[..., 0], rgb[..., 1]), rgb[..., 2])
+                          if n == 3 else rgb[..., 0])
             # KinoBloom frag_prefilter quadratic soft knee, operating in document values.
             knee = softness
             rq = np.clip(brightness-lower+knee, 0, 2*knee)
@@ -436,25 +478,31 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             if upper < 1:
                 selected *= 1-smooth((brightness-upper)/softness)
             source = rgb*selected[..., None]
-            if alpha is not None:
+            if not opaque:
                 source *= alpha
+            del brightness, rq, selected
             halo = gaussian_halo(source, radius, canceled=canceled)*(1-spread)
             if spread:
                 halo += gaussian_halo(source, 3*radius, canceled=canceled)*spread
             check_cancel(canceled)
             if cache is not None:
                 cache['glow'] = {'key': key, 'halo': halo}
-        apply_glow(rgb, halo, strength)
+        apply_glow(rgb, halo, strength, canceled)
     progress(.95)
     check_cancel(canceled)
-    output = image.copy()
-    output[..., :n] = np.where(visible[..., None], np.clip(rgb, 0, 1), image[..., :n])
+    np.clip(rgb, 0, 1, out=rgb)
+    if opaque and encoding == 'black' and (rgba or alpha is None):
+        # In this case no hidden pixels or negative corrections need restoring.
+        output = cv2.cvtColor(rgb, cv2.COLOR_RGB2RGBA) if rgba else rgb
+    else:
+        output = image.copy()
+        output[..., :n] = rgb if opaque else np.where(visible[..., None], rgb, image[..., :n])
     if correction is not None:
         signed = output[..., :n]+correction
         encoded = (signed+1)/2 if encoding == 'gray' else signed
         # Process the positive star signal; retain the negative edge correction
         # and all invisible source pixels, without blurring or clipping them.
-        output[..., :n] = np.where(visible[..., None], encoded, original[..., :n])
+        output[..., :n] = encoded if opaque else np.where(visible[..., None], encoded, original[..., :n])
     progress(1)
     check_cancel(canceled)
     return output, details
