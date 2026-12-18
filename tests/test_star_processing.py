@@ -215,10 +215,11 @@ def test_reduction_cache_reuses_morphology_and_keeps_exact_pixels(tmp_path, enco
     image[0, :, 3] = 0
     if encoding == 'signed':
         image[..., :3] -= .3
-    cache, calls = {}, []
+    cache, calls, planes = {}, [], []
     erode = stars.eroded_luminance
     def count(lum, radius):
         calls.append(radius)
+        planes.append(lum)
         return erode(lum, radius)
     monkeypatch.setattr(stars, 'eroded_luminance', count)
     for params in [dict(strength=.1), dict(strength=.75), dict(protect=.65),
@@ -230,8 +231,28 @@ def test_reduction_cache_reuses_morphology_and_keeps_exact_pixels(tmp_path, enco
             expected, _ = process_stars(image, settings, tmp_path, encoding=encoding)
         np.testing.assert_array_equal(actual, expected)
     assert calls == [1, 2.3]
+    assert planes[0] is planes[1]
     assert set(cache) == {'reduction'}
     assert cache['reduction']['eroded'].shape == image.shape[:2]
+
+
+def test_reduction_drops_luminance_after_upstream_edit_and_radius_dependent_guards(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    monkeypatch.setattr(stars, 'round_stars', lambda rgb, *args: (rgb*.85, 1))
+    cache = {}
+    image = star_image()
+    settings = {'reduction': dict(enabled=True)}
+    process_stars(image, settings, tmp_path, cache=cache)
+    lum = cache['reduction']['lum']
+    cache['reduction'].update(sensitivityKey='old', sensitivity=.1)
+    settings['reduction']['radius'] = 1.5
+    process_stars(image, settings, tmp_path, cache=cache)
+    assert 'sensitivityKey' not in cache['reduction']
+    settings['coma'] = dict(enabled=True, strength=.5)
+    actual, _ = process_stars(image, settings, tmp_path, cache=cache)
+    assert cache['reduction']['lum'] is not lum
+    expected, _ = process_stars(image, settings, tmp_path)
+    np.testing.assert_array_equal(actual, expected)
 
 
 def test_cancelled_erosion_does_not_cache_a_partial_result(tmp_path, monkeypatch):

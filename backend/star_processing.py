@@ -582,13 +582,17 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         if cached and cached['key'] == key:
             lum, eroded = cached['lum'], cached['eroded']
         else:
+            # A radius change invalidates erosion and its halo bound, not
+            # the pre-erosion luminance of the same corrected source.
+            lum = cached['lum'] if cached and cached['key'][1] == key[1] else None
             if cache is not None:
                 cache.pop('reduction', None)
             cached = None
-            lum = luminance(rgb)
-            if n == 1:
-                # luminance(gray) aliases the RGB workspace mutated below.
-                lum = lum.copy()
+            if lum is None:
+                lum = luminance(rgb)
+                if n == 1:
+                    # luminance(gray) aliases the RGB workspace mutated below.
+                    lum = lum.copy()
             eroded = eroded_luminance(lum, radius)
             check_cancel(canceled)
             if cache is not None and lum.nbytes+eroded.nbytes <= 256*1024**2:
@@ -626,9 +630,14 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             cached = None
             source = glow_source(rgb, lower, upper, softness, None if opaque else alpha, canceled)
             blur = _display_halo if _display else gaussian_halo
-            halo = blur(source, radius, canceled=canceled)*(1-spread)
+            halo = blur(source, radius, canceled=canceled)
+            halo *= 1-spread
             if spread:
-                halo += blur(source, 3*radius, canceled=canceled)*spread
+                outer = blur(source, 3*radius, canceled=canceled)
+                outer *= spread
+                halo += outer
+                del outer
+            del source
             check_cancel(canceled)
             if cache is not None:
                 cache['glow'] = {'key': key, 'halo': halo}
