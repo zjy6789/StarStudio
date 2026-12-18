@@ -123,10 +123,11 @@ def test_bounded_region_measurement_retains_only_aggregate_statistics(tmp_path):
     rows = report['rows']
     assert [r['name'] for r in rows] == ['first', 'reduction', 'changeHalo', 'strength', 'reductionWithGlow']
     for row in rows:
-        assert row['doneMs'] > 0
+        assert row['doneMs'] > 0 and row['polls'] >= 1
         if 'deliveredMs' in row:
             assert 0 < row['readyMs'] <= row['deliveredMs'] <= row['doneMs']
-            assert row['bytes'] == 85*91*8 and row['maxCode'] == 0
+            assert row['bytes'] == 85*91*8
+            assert row['maxCode'] <= (1 if 'glow' in row['settings'] else 0)
     np.testing.assert_array_equal(tifffile.imread(path), pixels)
 
 

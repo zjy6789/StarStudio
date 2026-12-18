@@ -249,13 +249,18 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     api('/jobs/'+id,undefined,false,'DELETE').catch(()=>{if(canceling===id) canceling=null;});
   }
   function clearPending() {
-    clearTimeout(timer);settled=false;
+    clearTimeout(timer);timer=null;settled=false;
   }
   function onSettled() {
     // The last quiet interval can finish while a canceled job is still
     // releasing its input. A newer gesture invalidates this flag immediately.
-    settled=true;
+    timer=null;settled=true;
     startWorker();
+  }
+  function released() {
+    // A missed pointerup (including keyboard changes) still has the quiet timer.
+    if(timer===null) return;
+    clearTimeout(timer);onSettled();
   }
   function parameterChanged() {
     // A slider never changes a layer selection. Revalidate the revision before
@@ -348,6 +353,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       (primary.includes(key)?basic:advanced).appendChild(el);
       $(id).addEventListener('change',()=>{$(id+'_range').value=$(id).value;parameterChanged();});
       $(id+'_range').addEventListener('input',()=>{$(id).value=$(id+'_range').value;parameterChanged();});
+      $(id+'_range').addEventListener('pointerup',released);
     }
     toggle.addEventListener('click',()=>{
       const opened=!advanced.classList.contains('expanded');
@@ -403,7 +409,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(paused || selectionError || currentPage()!=='process' || desired?.key!==key) cancel();
     // Optional display only. Keep polling the full job even when a late
     // region is still in transit or Photoshop is busy.
-    let attempted=false,checking=false,done=false;
+    let attempted=false,checking=false,done=false,earlyPolls=0;
     const box=request.previewRegion;
     const same=other=>Array.isArray(other) && other.length===4 && box.every((v,i)=>v===other[i]);
     const canPublish=()=>jobID===created.id && canceling!==created.id && current();
@@ -439,7 +445,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         }
         if(applyingJob===created.id) report(state.progress);
         else if(!paused && !selectionError && currentPage()==='process' && desired?.key===key) {report(state.progress);status(state.message || '正在更新全分辨率预览…');}
-        await new Promise(resolve=>setTimeout(resolve,150));
+        // Only the first view update is time-sensitive. Bound polling for
+        // oversized views and fall back to the normal full-frame cadence.
+        const early=box && !attempted && !checking && !paused && canceling!==created.id && earlyPolls++<16;
+        await new Promise(resolve=>setTimeout(resolve,early?50:150));
       }
     } finally {
       jobID=null;canceling=null;

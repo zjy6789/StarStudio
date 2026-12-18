@@ -376,11 +376,37 @@ async function regionHarness(change=h=>h.drag(.62)) {
   return h;
 }
 
+test('pointer release starts the last precise frame without waiting or double submission',async()=>{
+  const h=await reductionHarness();
+  h.drag(.4);h.drag(.5);h.drag(.8);
+  h.emit('process_reduction_strength_range','pointerup');
+  await h.flush();
+  assert.equal(h.calls.jobs.length,2);
+  assert.equal(h.calls.jobs[1].request.settings.reduction.strength,.8);
+  assert.equal([...h.timers.values()].some(t=>t.delay===180),false);
+  h.emit('process_reduction_strength_range','pointerup');
+  await h.tick(180);await h.complete('job2');
+  assert.equal(h.calls.jobs.length,2);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+});
+
+test('an unavailable region stops fast polling and still publishes the full image',async()=>{
+  const h=await regionHarness();
+  h.jobs.get('job2').region=null;
+  for(let i=0;i<16;i++) await h.tick(50);
+  const polls=()=>h.calls.api.filter(r=>r.path==='/jobs/job2').length;
+  assert.equal(polls(),17);
+  await h.tick(50);assert.equal(polls(),17);
+  await h.complete('job2');
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  assert.deepEqual(h.shown,[]);
+});
+
 test('non-affine radius and threshold changes can refine a previous exact frame before the full one',async()=>{
   for(const [id,value] of [['glow_radius',19],['glow_lower',.6],['reduction_threshold',.17]]) {
     const h=await regionHarness(h=>h.emit('process_'+id+'_range','input',value));
     assert.equal(h.calls.quick.length,0);
-    await h.tick(150);
+    await h.tick(50);
     assert.deepEqual(h.shown,[h.view]);assert.match(h.hint(),/原像素局部预览/);
     await h.complete('job2');
     assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
@@ -390,7 +416,7 @@ test('non-affine radius and threshold changes can refine a previous exact frame 
 
 test('a new visible area removes local refinement without canceling or restarting the full job',async()=>{
   const h=await regionHarness();
-  await h.tick(150);await h.tick(150);
+  await h.tick(50);await h.tick(150);
   assert.deepEqual(h.shown,[h.view]);assert.match(h.hint(),/原像素局部预览/);
   assert.equal(h.calls.api.filter(r=>r.path.endsWith('/region')).length,1);
   h.view=[96,60,112,68];await h.tick(150);
@@ -406,7 +432,7 @@ for(const change of ['missing','pan','expired','exact','source','drag','original
   test('region publication is subordinate to the view, request and full render: '+change,async()=>{
     const h=await regionHarness(),gate=h.regionGate=deferred();
     if(change==='missing') h.view=null;
-    await h.tick(150);
+    await h.tick(50);
     if(change==='pan') h.view=[127,40,143,48];
     if(change==='expired') h.regionExpired=true;
     if(change==='exact') await h.complete('job2');
@@ -426,7 +452,7 @@ for(const change of ['missing','pan','expired','exact','source','drag','original
 
 test('a failed full render never leaves a partial frame on screen',async()=>{
   const h=await regionHarness();
-  await h.tick(150);assert.equal(h.shown.length,1);
+  await h.tick(50);assert.equal(h.shown.length,1);
   h.finish('job2','error');await h.tick(150);
   assert.deepEqual(h.removed,[90]);
   assert.doesNotMatch(h.hint(),/原像素局部预览/);assert.match(h.hint(),/全图计算失败/);
@@ -434,7 +460,7 @@ test('a failed full render never leaves a partial frame on screen',async()=>{
 
 test('apply while a region is showing waits for the matching full job without recomputing',async()=>{
   const h=await regionHarness();
-  await h.tick(150);assert.equal(h.shown.length,1);
+  await h.tick(50);assert.equal(h.shown.length,1);
   const results=[],applyStar=h.host.applyStarResult;
   h.host.applyStarResult=async(...args)=>{results.push(args[0].result.image);return applyStar(...args);};
   const apply=h.emit('processExecute','click');
@@ -461,7 +487,7 @@ for(const mode of ['source','history','background','blend','error','cancel']) te
   if(mode==='blend') h.values.processBlend='lighten';
   if(mode==='error') h.jobs.get('job2').error='Broken frame';
   h.finish('job2',mode==='error'?'error':mode==='cancel'?'canceled':'done');
-  await h.tick(150);await rejected;
+  await h.tick(50);await rejected;
   assert.equal(h.calls.outputs.length,0);
   assert.equal(h.calls.jobs.length,2);
   assert.deepEqual(h.calls.unsafeDeletes,[]);
