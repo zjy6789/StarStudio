@@ -73,12 +73,19 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const {reduction,glow}=target.options;
     return glow.enabled && (!reduction.enabled || strengthControl==='glow')?'glow':'reduction';
   }
-  function basisKey(target,mode=basisMode(target)) {
+  function previewMode(target) {
+    return last?.result.jointBasis && target.options.reduction.enabled && target.options.glow.enabled?'joint':basisMode(target);
+  }
+  function basisKey(target,mode=previewMode(target)) {
     if(!target || !host.readStarBasis) return null;
     const {info,options}=target;
     if(info.size!==16 || info.components!==4 || info.starEncoding!=='black' || info.width*info.height*12>300*1024*1024 ||
-       !options[mode].enabled || options.coma.enabled || options.color.enabled || options.curve.enabled ||
+       (mode!=='joint' && !options[mode].enabled) || options.coma.enabled || options.color.enabled || options.curve.enabled ||
        value('processBackground')==null || value('processBlend')!=='screen') return null;
+    if(mode==='joint') {
+      const {strength:r,...reduction}=options.reduction,{strength:g,...glow}=options.glow;
+      return JSON.stringify([info.sourceKey,value('processBackground'),mode,reduction,glow]);
+    }
     const {strength,...fixed}=options[mode];
     const other=mode==='glow'?options.reduction:options.glow;
     return JSON.stringify([info.sourceKey,value('processBackground'),mode,fixed,other.enabled?other:null]);
@@ -86,39 +93,44 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   function usableBasis(target,key) {
     const basis=previewState?.basis;
     if(!key || basis?.key!==key) return false;
-    if(basis.mode==='glow') {
+    if(basis.mode==='glow' || basis.mode==='joint') {
       const amount=target.options.glow.strength;
-      return amount>=basis.lowValue && amount<=basis.highValue;
+      if(amount<basis.lowValue || amount>basis.highValue) return false;
+      if(basis.mode==='glow') return true;
+      return basis.reference===last?.reduction && !haloOutOfRange(target,key);
     }
     return !target.options.glow.enabled || basis.image===last?.result.image && !haloOutOfRange(target,key);
   }
   function haloOutOfRange(target,key) {
     const basis=previewState?.basis;
-    return key && basis?.key===key && basis.mode==='reduction' && target.options.glow.enabled &&
-      Math.abs(target.options.reduction.strength-basis.reference)>basis.haloLimit;
+    if(!key || basis?.key!==key || basis.mode==='glow' || !target.options.glow.enabled) return false;
+    const factor=basis.mode==='joint'?target.options.glow.strength/basis.highValue:1;
+    return Math.abs(target.options.reduction.strength-basis.reference)*factor>basis.haloLimit;
   }
   function warm(target,result,exact) {
-    const mode=basisMode(target),key=basisKey(target,mode),state=previewState,version=compositionVersion;
+    const mode=previewMode(target),key=basisKey(target,mode),state=previewState,version=compositionVersion;
+    const joint=mode==='joint';
     if(!key || !result?.[mode+'Basis'] || !state || state.image!==result.image ||
        (warming?.image===result.image && warming.key===key && warming.state===state) ||
        usableBasis(target,key) || $('processOriginal').checked) return;
-    const interval=mode==='glow'?result.glowBasis:[0,1];
+    const interval=joint?[0,result.jointBasis]:mode==='glow'?result.glowBasis:[0,1];
     if(!Array.isArray(interval) || !(interval[0]>=0 && interval[0]<interval[1] && interval[1]<=5)) return;
-    const curve=mode==='glow'?(result.glowCurve ?? 0):0;
+    const curve=joint?result.jointCurve:mode==='glow'?(result.glowCurve ?? 0):0;
     if(!Number.isFinite(curve) || curve<0 || curve>.059) return;
-    const reference=target.options.reduction.strength,haloLimit=result.haloReuseLimit;
-    if(mode==='reduction' && target.options.glow.enabled &&
+    const reference=target.options.reduction.strength,haloLimit=joint?result.jointLimit:result.haloReuseLimit;
+    if(mode!=='glow' && target.options.glow.enabled &&
        !(Number.isFinite(haloLimit) && haloLimit>0 && haloLimit<=1)) return;
     const ticket=warming={image:result.image,key,state};
     const current=()=>warming===ticket && state===previewState && version===compositionVersion &&
       !paused && !selectionError && !isBusy() && currentPage()==='process' && last?.result.image===result.image &&
       desired && !$('processOriginal').checked && basisKey(desired)===key &&
-      desired.options[mode].strength>=interval[0] && desired.options[mode].strength<=interval[1];
+      desired.options[joint?'glow':mode].strength>=interval[0] && desired.options[joint?'glow':mode].strength<=interval[1];
     const data=meta;
     // An older bridge or a failed warm-up only disables the shortcut.
     // No download or wait for idle input holds a Photoshop modal.
-    const neutral=interval[0]===0 && !(mode==='glow'?target.options.reduction.enabled:target.options.glow.enabled);
-    const alternate=result.alternateBasis===mode?mode:null;
+    const neutral=joint?state.basis?.key===key && !!state.basis.light:
+      interval[0]===0 && !(mode==='glow'?target.options.reduction.enabled:target.options.glow.enabled);
+    const alternate=joint || result.alternateBasis===mode?mode:null;
     host.readStarBasis(result.image,data,api,current,neutral,mode==='reduction'?exact:null,alternate).then(bands=>{
       if(!bands || !current()) return;
       return native(async()=>{
@@ -160,10 +172,13 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         // Invalidate the exact composition before a gesture can return to it.
         compositionKey=null;
         displayed={...displayed,composition:null};
-        const {mode,lowValue,highValue}=previewState.basis;
-        const amount=(target.options[mode].strength-lowValue)/(highValue-lowValue);
-        if(await host.showStarBasis(previewState,amount,current) && current()) {
-          displayed={sourceKey:target.info.sourceKey,quick:target.key,composition:null,mode};
+        const {mode,lowValue,highValue,reference}=previewState.basis;
+        const joint=mode==='joint',reduction=target.options.reduction.strength;
+        const amount=joint?reduction:(target.options[mode].strength-lowValue)/(highValue-lowValue);
+        const light=joint?target.options.glow.strength/highValue:undefined;
+        if(await host.showStarBasis(previewState,amount,current,light) && current()) {
+          const changed=joint?(reduction!==reference?'reduction':'glow'):mode;
+          displayed={sourceKey:target.info.sourceKey,quick:target.key,composition:null,mode:changed};
           previewHint();
         }
       }).catch(()=>{}).finally(()=>{
@@ -191,7 +206,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if($('processOriginal').checked) message='正在查看'+originalName+'：仅绕过星点加工，背景、混合与预览文档保持不变。此勾选只比较，不改变执行参数。';
     else if(!desired.enabled) message='未启用加工，当前显示'+originalName+'。';
     else if(displayed.key===desired.key) message='全分辨率预览已更新，与当前参数一致。'+(usableBasis(desired,basisKey(desired))?
-        (previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
+        (previewState.basis.mode==='joint'?' 缩星与辉光':previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
     else if(displayed.region===desired.key) message='原像素局部预览 · 正在精算全图';
     else if(haloOutOfRange(desired,basisKey(desired)) && failedKey!==desired.key)
       message='辉光变化较大，暂时保留上次画面，停手后自动精算。';
@@ -515,7 +530,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       const key=basisKey(target);
       if(key) request[basisMode(target)+'Basis']=true;
       if(key && request.packed16 && target.options.glow.enabled && target.options.reduction.enabled)
-        request.alternateBasis=true;
+        request.alternateBasis=request.jointBasis=true;
       if(request.glowBasis || request.alternateBasis) request.glowCurve=true;
       if(request.packed16 && request.reductionBasis && (target.options.glow.enabled || !usableBasis(target,key)))
         request.basisChanges=true;
@@ -525,7 +540,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if((!applyingJob && (paused || currentPage()!=='process')) || selectionError || desired?.key!==target.key) {await remove(result.image);return;}
       if(target.doc.activeHistoryState.id!==target.history) {await remove(result.image);schedule();return;}
       const previous=last;
-      last={key:target.key,sourceKey:target.info.sourceKey,encoding:target.info.starEncoding,result};
+      last={key:target.key,sourceKey:target.info.sourceKey,encoding:target.info.starEncoding,result,
+        reduction:target.options.reduction.strength};
       await compose();await remove(previous?.result.image);
       if(desired?.key===target.key && !paused && !selectionError) {
         curvePlot(result.curve);

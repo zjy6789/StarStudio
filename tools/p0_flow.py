@@ -66,7 +66,8 @@ def measure(source, glow=False, *, full_bands=False, verify=False, switch_tools=
             if (initial['image'] != final['image'] or settings['reduction']['strength'] != .38
                     or settings['glow']['enabled'] != glow):
                 raise ValueError('Incorrect controller settings or source')
-            key = list(store.jobs.values())[-1]['result']['image']
+            result_info = list(store.jobs.values())[-1]['result']
+            key = result_info['image']
             if set(store.images) != {key, final['image']}:
                 raise ValueError('Leaked result or source')
             result = store.get(key)
@@ -83,9 +84,13 @@ def measure(source, glow=False, *, full_bands=False, verify=False, switch_tools=
                     digest = sha256()
                     step = min(512, 2_000_000//w)
                     for y in range(0, h, step):
-                        digest.update(store.basis_band(key, end, y, min(step, h-y)))
+                        mode = 'joint' if 'jointBasis' in result_info else None
+                        digest.update(store.basis_band(key, end, y, min(step, h-y), mode=mode))
                     expected.append(digest.hexdigest())
-                if report['endpointHashes'][-len(expected):] != expected:
+                endpoints = report['endpointHashes']
+                if report['joint'] and len(endpoints) == 3:
+                    endpoints = [endpoints[0], endpoints[-1]]
+                if endpoints[-len(expected):] != expected:
                     raise ValueError('Controller endpoints differ from full RGB16 bands')
             return report
         finally:

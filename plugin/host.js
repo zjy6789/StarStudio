@@ -271,7 +271,8 @@ function ownsStarPreview(state,doc) {
   if(original && original.visible!==!state.image) return false;
   if(effect && effect.visible!==(!!state.image && !quick)) return false;
   if(basis?.group && basis.group.visible!==quick) return false;
-  if(quick && (!basis.high.visible || (basis.low && !basis.low.visible))) return false;
+  if((quick || basis?.light) && (!basis.high.visible || (basis.low && !basis.low.visible) ||
+     (basis.light && !basis.light.visible))) return false;
   return !basis?.region || basis.region.visible;
 }
 
@@ -287,7 +288,9 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction')
   if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===meta.docID || state.sourceDocID!==meta.docID ||
      doc.width!==meta.width || doc.height!==meta.height || doc.bitsPerChannel!==constants.BitsPerChannelType.SIXTEEN ||
      state.blend!=='screen' || !state.backgroundLayerID || !state.image || !ownsStarPreview(state,doc)) return null;
-  const label=mode==='glow'?'辉光':'缩星';
+  const joint=mode==='joint',label=joint?'缩星与辉光':mode==='glow'?'辉光':'缩星';
+  const refresh=joint && bands[0]===null;
+  if(refresh && (state.basis?.key!==key || !state.basis.light || state.basis.visible || state.basis.region)) return null;
   const basis=await transaction(doc,'准备'+label+'快速预览',async context=>{
     function check() {
       if(context.isCancelled || !isCurrent() || app.activeDocument?.id!==doc.id)
@@ -297,41 +300,57 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction')
     const effect=doc.layers.find(l=>l.id===state.effectID);
     if(!effect?.visible || !doc.layers.some(l=>l.id===state.backgroundLayerID && l.visible)) return null;
     if(!ownsStarPreview(state,doc)) return null;
-    doc.activeLayers=[effect];
-    const ends=[];
-    for(const parts of bands) {
-      const layer=await doc.createLayer({name:label+(ends.length?' · 强':' · 弱')});
-      layer.blendMode=constants.BlendMode.NORMAL;layer.opacity=100;layer.visible=false;
-      if(parts===null) await copyStarPixels(doc,layer,meta,check);
-      else for(const {raw,y,rows} of parts) {
+    async function writeParts(layer,parts) {
+      for(const {raw,y,rows} of parts) {
         check();
         await putBand(doc,layer,{width:meta.width,components:3,colorSpace:'RGB'},raw,y,rows);
       }
+    }
+    if(refresh) {
+      const {low,high,light,group,groupID}=state.basis;
+      await writeParts(light,bands[1]);check();
+      return {key,groupID,group,high,low,light,effect};
+    }
+    doc.activeLayers=[effect];
+    const ends=[];
+    for(const parts of joint?[null,...bands]:bands) {
+      const name=joint?['原星点','缩星','辉光'][ends.length]:label+(ends.length?' · 强':' · 弱');
+      const layer=await doc.createLayer({name});
+      layer.blendMode=constants.BlendMode.NORMAL;layer.opacity=100;layer.visible=false;
+      if(parts===null) await copyStarPixels(doc,layer,meta,check);
+      else await writeParts(layer,parts);
       ends.push(layer);
     }
     check();
-    const [low,high]=ends;
-    const group=await doc.createLayerGroup({name:label+'快速预览',fromLayers:[high,low]});
+    const [low,high,light]=ends;
+    const group=await doc.createLayerGroup({name:label+'快速预览',fromLayers:ends.reverse()});
     // PS can insert a newly created layer below the last hidden one.
     // fromLayers preserves stack order even when the argument order differs.
-    if(group.layers[0].id===low.id) high.move(low,constants.ElementPlacement.PLACEBEFORE);
-    if(group.layers[0].id!==high.id || group.layers[1].id!==low.id) throw new Error('预览层顺序已变化。');
+    if(light && group.layers[0].id!==light.id) light.move(group.layers[0],constants.ElementPlacement.PLACEBEFORE);
+    if(group.layers[light?1:0].id===low.id) high.move(low,constants.ElementPlacement.PLACEBEFORE);
+    if(ends.some((item,i)=>group.layers[i].id!==item.id)) throw new Error('预览层顺序已变化。');
     group.visible=false;group.blendMode=constants.BlendMode.SCREEN;
+    if(light) {light.blendMode=constants.BlendMode.SCREEN;light.visible=true;}
     low.visible=true;high.visible=true;group.visible=false;
     group.move(effect,constants.ElementPlacement.PLACEBEFORE);
     const old=doc.layers.find(l=>l.id===state.basis?.groupID);
     if(old) await removeStarBasis(old);
     check();
-    return {key,groupID:group.id,group,high,low,effect};
+    return {key,groupID:group.id,group,high,low,light,effect};
   });
   if(basis) basis.history=doc.activeHistoryState.id;
   return basis;
 }
 
-async function showStarBasis(state,strength,isCurrent) {
+async function showStarBasis(state,strength,isCurrent,glow) {
   const basis=state.basis;
   if(!basis || state.image===null || !(strength>=0 && strength<=1)) return false;
-  const opacity=100*(strength+(basis.curve || 0)*strength*(1-strength));
+  if(basis.light && !(glow>=0 && glow<=1)) return false;
+  const opacity=x=>100*(x+(basis.curve || 0)*x*(1-x));
+  function adjust() {
+    basis.high.opacity=basis.light?100*strength:opacity(strength);
+    if(basis.light) basis.light.opacity=opacity(glow);
+  }
   return core.executeAsModal(async context=>{
     const doc=app.activeDocument;
     if(!isCurrent() || !doc || !ownsStarPreview(state,doc) || context.isCancelled) return false;
@@ -346,7 +365,7 @@ async function showStarBasis(state,strength,isCurrent) {
           await context.hostControl.resumeHistory(history,false);return false;
         }
         if(basis.region) await basis.region.delete();
-        basis.high.opacity=opacity;basis.effect.visible=false;basis.group.visible=true;
+        adjust();basis.effect.visible=false;basis.group.visible=true;
       } catch(e) {await context.hostControl.resumeHistory(history,false);throw e;}
       await context.hostControl.resumeHistory(history);
       basis.visible=true;basis.region=null;
@@ -354,7 +373,7 @@ async function showStarBasis(state,strength,isCurrent) {
     } else {
       if(basis.history!==basis.anchor.id) doc.activeHistoryState=basis.anchor;
       basis.region=null;
-      basis.high.opacity=opacity;
+      adjust();
     }
     basis.history=doc.activeHistoryState.id;
     // A modal can finish without Photoshop presenting the new composite.
@@ -405,7 +424,7 @@ async function showStarRegion(state,box,raw,isCurrent) {
     // exact Screen layer. A second Screen above either would double them.
     const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'星点局部精算'});
     try {
-      const below=basis.visible?basis.high:basis.effect;
+      const below=basis.visible?(basis.light || basis.high):basis.effect;
       doc.activeLayers=[below];
       const layer=await doc.createLayer({name:'星点局部精算'});
       if(basis.visible) {

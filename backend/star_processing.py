@@ -406,13 +406,31 @@ def star_basis(image, settings, cache, mode='reduction', canceled=lambda: False,
     return dict(mode=mode, reduction=settings['reduction'], glow=glow.get('strength'), maxDelta=limit)
 
 
+def joint_basis(image, settings, cache, interval, canceled):
+    """Share the unlit reduction target and a Screen layer, with a native zero endpoint."""
+    active = normalize_settings(settings)
+    glow, reduction = active['glow'], active['reduction']
+    width = interval[1]-interval[0]
+    # A single Screen layer can start at zero only. Fall back to the
+    # centered pair for brighter cores and larger glow strengths.
+    if glow['strength'] > width or (width < 5 and glow['strength'] > .8*width):
+        return None
+    limit = _halo_reuse_limit(image, reduction, dict(glow, strength=width), cache['reduction'], canceled)
+    return dict(mode='joint', reduction=reduction, glow=None, width=width, maxDelta=limit)
+
+
 def star_basis_band(image, cache, basis, end, rows):
     """Freeze the exact halo while one of the two strengths varies."""
+    if basis['mode'] == 'joint':
+        if end:
+            halo = cache['glow']['halo'][rows]
+            return encode16(np.clip(-np.expm1(-basis['width']*halo), 0, 1))
+        end = 1  # Maximum reduction, before adding any halo.
     rgb = image[rows, :, :3].copy()
     reduction = basis['reduction']
     if reduction and (end or basis['mode'] == 'glow'):
         stage = cache['reduction']
-        amount = 1. if basis['mode'] == 'reduction' else reduction['strength']
+        amount = reduction['strength'] if basis['mode'] == 'glow' else 1.
         reduce_rgb(rgb, stage['lum'][rows], stage['eroded'][rows], amount, reduction['threshold'], reduction['protect'])
     glow = basis['interval'][end] if basis['mode'] == 'glow' else basis['glow']
     if glow is not None:

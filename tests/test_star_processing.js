@@ -276,7 +276,7 @@ test('a parameter change supersedes an in-flight native write even if the image 
   assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
 });
 
-async function reductionHarness({glow=false,overrides={},held,configure=()=>{},limit=1,alternate=false}={}) {
+async function reductionHarness({glow=false,overrides={},held,configure=()=>{},limit=1,alternate=false,joint=false}={}) {
   const h=processingHarness(overrides);
   Object.assign(h.calls,{warm:[],quick:[],installed:[]});
   const preview=h.host.canvasStarPreview;
@@ -291,9 +291,9 @@ async function reductionHarness({glow=false,overrides={},held,configure=()=>{},l
     h.lowLayer={visible:true};
     return {key,low:h.lowLayer};
   };
-  h.host.showStarBasis=async(state,strength,current)=>{
+  h.host.showStarBasis=async(state,strength,current,light)=>{
     h.lastLow=state.basis.low;
-    h.calls.quick.push({strength,current,image:state.basis.image});return current();
+    h.calls.quick.push({strength,current,image:state.basis.image,light});return current();
   };
   h.values.processBackground=12;
   configure(h);
@@ -313,6 +313,8 @@ async function reductionHarness({glow=false,overrides={},held,configure=()=>{},l
     if(alternate && h.jobs.get(id).request.alternateBasis)
       Object.assign(h.jobs.get(id).result,{alternateBasis:h.jobs.get(id).request.glowBasis?'reduction':'glow',
         glowBasis:[0,2],glowCurve:.02,reductionBasis:true});
+    if(joint && h.jobs.get(id).request.jointBasis)
+      Object.assign(h.jobs.get(id).result,{jointBasis:2,jointCurve:.0588,jointLimit:.2});
     await h.tick(150);
   };
   await h.tick(180);
@@ -657,6 +659,42 @@ test('opening the other enabled card uses the same exact result and never resubm
   h.emit('process_glow_strength_range','input',1.25);await h.flush();
   assert.equal(h.calls.quick.at(-1).strength,.625);
   assert.equal(h.jobs.size,1);assert.equal(h.calls.uploads.length,1);
+});
+
+test('shared layers change both strengths without a second warm-up, never exceeding the halo guard',async()=>{
+  const h=await reductionHarness({glow:true,alternate:true,joint:true});
+  assert.equal(h.calls.warm[0].mode,'joint');
+  const reads=h.calls.api.length;
+  h.emit('glowDisclosure','click');await h.flush();
+  h.emit('process_glow_strength_range','input',1.5);await h.flush();
+  assert.equal(h.calls.quick.at(-1).light,.75);assert.equal(h.calls.quick.at(-1).strength,.35);
+  assert.doesNotMatch(h.hint(),/辉光待更新/);
+  h.emit('reductionDisclosure','click');await h.flush();
+  h.drag(.5);await h.flush();
+  assert.equal(h.calls.quick.at(-1).strength,.5);assert.equal(h.calls.quick.at(-1).light,.75);
+  assert.match(h.hint(),/辉光待更新/);
+  h.drag(.8);await h.flush();
+  assert.equal(h.calls.quick.length,2);
+  h.drag(.4);await h.flush();
+  h.emit('process_glow_strength_range','input',3);await h.flush();
+  assert.equal(h.calls.quick.length,3);assert.equal(h.calls.api.length,reads);
+  assert.equal(h.calls.installed.length,1);
+  await h.tick(180);
+  assert.equal(h.jobs.get('job2').request.settings.glow.strength,3);
+  assert.equal(h.jobs.get('job2').request.settings.reduction.strength,.4);
+});
+
+test('a shared preview survives a glow-only settle but not a radius change',async()=>{
+  const h=await reductionHarness({glow:true,alternate:true,joint:true});
+  h.emit('process_glow_strength_range','input',1.4);await h.tick(180);
+  await h.complete('job2');
+  assert.equal(h.calls.warm.length,1);
+  h.drag(.41);await h.flush();
+  assert.equal(h.calls.quick.at(-1).light,.7);
+  h.emit('process_glow_radius_range','input',8);await h.flush();
+  assert.equal(h.calls.quick.length,2);
+  await h.tick(180);await h.complete('job3');
+  assert.equal(h.calls.warm.length,2);
 });
 
 test('late alternate endpoints cannot replace a selected card or a revised source',async()=>{

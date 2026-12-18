@@ -6,9 +6,9 @@ const hostModule={exports:{}};
 /* HOST_MODULE */
 })(hostModule);
 const host=hostModule.exports,{app,core,constants,imaging}=host;
-const interval=/* GLOW_INTERVAL */null;
+const interval=/* GLOW_INTERVAL */null,joint=/* JOINT */null;
 const signed=/* SIGNED */false,size=signed?32:16,blend=signed?'linearDodge':'screen';
-const report={started:Date.now(),glow,interval,curve:/* GLOW_CURVE */0,size,checks:[],reads:0,frames:[]};
+const report={started:Date.now(),glow,interval,joint,curve:/* GLOW_CURVE */0,size,checks:[],reads:0,frames:[]};
 const output=await fs.createEntryWithUrl(root+'/host-'+report.started+'.json',{overwrite:false});
 const owned=new Set();
 function check(ok,label) {
@@ -116,9 +116,10 @@ async function exercise() {
   const disk={};
   const files=signed?['input.f32','exact-35.f32','exact-70.f32']:
     ['input.f32','exact-35.u16','exact-70.u16','exact-70.f32','end-0.u16','end-1.u16'];
+  if(joint) files.push('refresh.u16');
   for(const name of files)
     disk[name]=await (await fs.getEntryWithUrl(root+'/'+name)).read({format:storage.formats.binary});
-  const changes=!interval && !signed;
+  const changes=!interval && !signed && !joint;
   if(changes) for(let y=0;y<doc.height;y+=512) {
     const name='changes-'+y+'.bin';
     disk[name]=await (await fs.getEntryWithUrl(root+'/'+name)).read({format:storage.formats.binary});
@@ -134,7 +135,7 @@ async function exercise() {
     }
     const packed=url.includes('&format=u16');
     const name=end?'end-'+end[1]+'.u16':key+(packed?'.u16':'.f32'),stride=meta.width*(end?6:packed?8:16);
-    return disk[name].slice(y*stride,(y+rows)*stride);
+    return disk[joint && end && key==='exact-70'?'refresh.u16':name].slice(y*stride,(y+rows)*stride);
   }
   const noop=()=>{},sky=doc.layers[0];
   await step('input');
@@ -234,17 +235,24 @@ async function exercise() {
     }
   }
   report.basisReads=report.reads-before;
-  state.basis=await host.installStarBasis(state,'P0',bands,meta,current,interval?'glow':'reduction');
+  const mode=joint?'joint':interval?'glow':'reduction';
+  state.basis=await host.installStarBasis(state,'P0',bands,meta,current,mode);
   report.warmMs=Date.now()-t0;
   check(!!state.basis,'Prepared endpoints');
-  state.basis.curve=report.curve;
+  if(joint) {
+    const ids=state.basis.group.layers.map(l=>l.id);
+    state.basis=await host.installStarBasis(state,'P0',bands,meta,current,mode);
+    check(!preview.layers.some(l=>ids.includes(l.id)),'No promoted endpoints after replacement');
+  }
+  state.basis.curve=joint?joint[0].curve:report.curve;
+  const drag=amount=>host.showStarBasis(state,amount,current,joint?1/joint[0].width:undefined);
   check(diff(await capture(preview),formal).max===0,'No visible change while warming');
   await step('gesture');
   const startReads=report.reads;
   report.historyBefore=preview.historyStates.length;
   for(const value of [0,35,100,50,20,80,40,90,30,50,70]) {
     const t=Date.now();
-    if(!await host.showStarBasis(state,value/100,current)) throw Error('Could not show '+value);
+    if(!await drag(value/100)) throw Error('Could not show '+value);
     report.frames.push({value,t,end:Date.now(),history:preview.activeHistoryState.id});
     if(value===0 && !glow && (!interval || interval[0]===0)) check(diff(await capture(preview),original).max===0,'Zero strength');
     if(value===35) report.interpolation=diff(await capture(preview),formal);
@@ -279,7 +287,7 @@ async function exercise() {
     check(await host.hideStarRegion(state),'Region removed');
     check(diff(await capture(preview),quick).max===0,'Quick restored on pan');
     check(await host.showStarRegion(state,box,patch,current),'Region reinserted');
-    await host.showStarBasis(state,.7,current);
+    await drag(.7);
     check(diff(await capture(preview),quick).max===0,'Quick restored on drag');
     await zoom(2);
     check(!await host.showStarRegion(state,box,patch,current),'Stale region rejected');
@@ -296,13 +304,24 @@ async function exercise() {
     check(await host.hideStarRegion(state),'Clipped region removed');
     check(diff(await capture(preview),formal).max===0,'Full result restored');
     check(await host.showStarRegion(state,fixedBox,clippedPixels,current),'Clipped region reinserted');
-    check(await host.showStarBasis(state,.7,current),'Drag after clipping');
+    check(await drag(.7),'Drag after clipping');
     check(diff(await capture(preview),quick).max===0,'Clipped region cleared on drag');
   }
   await step('comparison');
   check(diff(await show(0),original).max===0,'Original A/B');
   check(diff(await show(35),formal).max===0 && startReads===report.reads,'Exact A/B without transfers');
   const exact=await show(70);
+  if(joint) {
+    const old=state.basis;
+    const refresh=await host.readStarBasis('exact-70',meta,api,current,true,null,'joint');
+    state.basis=await host.installStarBasis(state,'P0',refresh,meta,current,'joint');
+    check(['high','low','light','group'].every(k=>old[k].id===state.basis[k].id),'Shared layers reused');
+    check(diff(await capture(preview),exact).max===0,'No visible change on halo refresh');
+    state.basis.curve=joint[1].curve;
+    check(await host.showStarBasis(state,.7,current,1/joint[1].width),'Show refreshed halo');
+    report.refreshed=diff(await capture(preview),exact);
+    check(report.refreshed.max<=260 && diff(await show(70),exact).max===0,'Exact after halo refresh');
+  }
   if(local) {
     function reference(frame,[l,t,r,b]) {
       const expected=frame.slice();

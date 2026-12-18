@@ -29,16 +29,16 @@ def test_panel_to_bridge_preserves_final_pixels_through_gesture_and_apply(tmp_pa
     tifffile.imwrite(path, pixels, iccprofile=icc, photometric='rgb')
     report = measure_flow(path, glow, verify=True, switch_tools=glow)
     if glow:
-        first, alternate, again, final = np.array(report['endpointHashes']).reshape(4, 2)
-        np.testing.assert_array_equal(first, again)
-        assert np.any(first != alternate)
+        assert report['joint']
+        stars, first, final = report['endpointHashes']
+        assert first != final and stars != first
         assert report['counts']['posted'] == 2
     raw = np.ones((*pixels.shape[:2], 4), np.float32)
     raw[..., :3] = pixels.astype(np.float32)/65535
     exact, _ = process_stars(raw, dict(reduction=dict(enabled=True, strength=.38),
                                        glow=dict(enabled=glow)), tmp_path)
     assert report['lastHash'] == sha256(encode16(exact)).hexdigest()
-    assert report['frames'] == 5 and report['counts']['full'] == 2
+    assert report['frames'] == (7 if glow else 5) and report['counts']['full'] == 2
     assert report['counts']['sourceBytes'] == pixels.nbytes
     assert report['photoshop'] is False
 
@@ -177,6 +177,24 @@ def test_standalone_host_exercise_includes_real_host_and_exact_crops(tmp_path, g
     assert all((out/f'end-{k}.u16').stat().st_size == 64*64*6 for k in (0, 1))
     assert (out/'changes-0.bin').read_bytes() == b'\xff'*4  # Dense fixture.
     assert 'Changed pixels fetched' in script
+
+
+def test_joint_host_exercise_refreshes_only_light_while_preserving_the_unlit_target(tmp_path):
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    stars = np.zeros((128, 128, 3), np.uint16)
+    stars[5::13, 9::15] = (54000, 50000, 41000)
+    for name in ('StarStudio-P0-sky.tif', 'stars.tif'):
+        tifffile.imwrite(tmp_path/name, stars, photometric='rgb', iccprofile=icc)
+    out = tmp_path/'joint'
+    prepare_host(tmp_path, out, 128, joint=True)
+    pixels = np.fromfile(out/'input.f32', '<f4').reshape(128, 128, 4)
+    expected, _ = process_stars(pixels, dict(reduction=dict(enabled=True, strength=1)), tmp_path)
+    np.testing.assert_array_equal(np.fromfile(out/'end-0.u16', '<u2'),
+                                  np.floor(expected[..., :3].astype(np.float64)*65535+.5).ravel())
+    assert (out/'end-1.u16').read_bytes() != (out/'refresh.u16').read_bytes()
+    assert not (out/'changes-0.bin').exists()
+    script = (out/'host.psjs').read_text(encoding='utf8')
+    assert '/* JOINT */' not in script and 'Shared layers reused' in script
 
 
 def test_signed_host_exercise_retains_negative_corrections(tmp_path):

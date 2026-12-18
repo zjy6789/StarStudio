@@ -537,6 +537,52 @@ test('non-affine edits clip only a preview patch onto the prior full star result
   assert.equal(state.basis.high.opacity,20);assert.equal(state.basis.effect.visible,false);
 });
 
+test('joint preview keeps the halo above the star pair and places a local patch over all three',async()=>{
+  const h=setup(),current=()=>true;
+  const state=await h.host.canvasStarPreview(null,h.result,h.meta,h.background,'screen',h.api,()=>{});
+  h.host.imaging.getPixels=async options=>({level:0,sourceBounds:options.sourceBounds,
+    imageData:{width:h.source.width,height:8,componentSize:16,dispose(){}}});
+  const calls=[];
+  const bands=await h.host.readStarBasis('processed',h.meta,async path=>{
+    calls.push(path);return new Uint16Array(h.meta.width*8*3).buffer;
+  },current,false,null,'joint');
+  assert.equal(calls.length,2);assert.ok(calls.every(s=>s.endsWith('&mode=joint')));
+  const basis=state.basis=await h.host.installStarBasis(state,'combo',bands,h.meta,current,'joint');
+  const doc=h.app.activeDocument;
+  const {group,low,high,light}=basis;
+  assert.equal(group.layers.length,3);assert.equal(group.layers[0],light);
+  assert.equal(group.layers[1],high);assert.equal(group.layers[2],low);
+  assert.equal(light.blendMode,h.constants.BlendMode.SCREEN);
+  const before=h.writes.length;
+  const lighting=await h.host.readStarBasis('updated',h.meta,async path=>{
+    assert.match(path,/end=1.*mode=joint/);
+    return new Uint16Array(h.meta.width*8*3).buffer;
+  },current,true,null,'joint');
+  assert.equal(lighting[0],null);
+  assert.equal(await h.host.installStarBasis(state,'different',lighting,h.meta,current,'joint'),null);
+  const revised=await h.host.installStarBasis(state,'combo',lighting,h.meta,current,'joint');
+  assert.equal(revised.light,light);assert.equal(revised.high,high);assert.equal(revised.low,low);
+  assert.equal(h.writes.length,before+1);assert.equal(h.writes.at(-1).layerID,light.id);
+  basis.history=revised.history;
+  basis.curve=.05;
+  assert.equal(await h.host.showStarBasis(state,.35,current),false);
+  assert.ok(await h.host.showStarBasis(state,.35,current,.5));
+  assert.equal(high.opacity,35);assert.equal(light.opacity,100*(.5+.05*.25));
+  assert.ok(await h.host.showStarBasis(state,.6,current,.25));
+  assert.equal(high.opacity,60);assert.equal(light.opacity,100*(.25+.05*.25*.75));
+  const {viewInfo,viewTransform}=fakeView(h,doc);
+  viewTransform[4]=124;viewTransform[5]=0;
+  viewInfo.activeView.globalBounds.right=252;
+  const box=await h.host.starView(state);
+  const data=new Uint16Array((box[2]-box[0])*(box[3]-box[1])*4);
+  assert.ok(await h.host.showStarRegion(state,box,data,current));
+  assert.equal(group.layers[0],basis.region);assert.equal(group.layers[1],light);
+  assert.ok(await h.host.hideStarRegion(state));
+  light.visible=false;
+  assert.equal(h.host.ownsStarPreview(state,doc),false);
+  assert.equal(await h.host.showStarBasis(state,.5,current,.3),false);
+});
+
 test('a neutral low endpoint copies the same source pixels directly without a second download',async()=>{
   const h=setup(),current=()=>true;
   const state=await h.host.canvasStarPreview(null,h.result,h.meta,h.background,'screen',h.api,()=>{});

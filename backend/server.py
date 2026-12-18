@@ -155,7 +155,7 @@ class Store:
                     raise ValueError("预览缓存已失效")
                 params = basis['params']
                 if mode is not None and mode != params['mode']:
-                    params = basis.get('alternate')
+                    params = basis.get('joint' if mode == 'joint' else 'alternate')
                     if not params or mode != params['mode']:
                         raise ValueError("未准备该预览模式")
                 image = self.get(basis['source'])
@@ -472,6 +472,18 @@ class Store:
                                     self.basis['changes'] = result['basisChanges'] = True
                                 if name == 'reduction' and basis['glow'] is not None:
                                     result['haloReuseLimit'] = basis['maxDelta']
+                            if request.get('jointBasis') is True and 'alternateBasis' in result and 'glowCurve' in result:
+                                from .star_processing import joint_basis
+                                try:
+                                    shared = joint_basis(pixels, request['settings'], self.processing_cache,
+                                                         result['glowBasis'], options['canceled'])
+                                except MemoryError:
+                                    shared = None
+                                if shared:
+                                    self.basis['joint'] = shared
+                                    result.update(jointBasis=shared['width'], jointLimit=shared['maxDelta'],
+                                                  jointCurve=result['glowCurve'])
+                                    result.pop('basisChanges', None)
                         if request.get("preview"):
                             import base64
                             rgb = output[..., :color_count(output)].copy()

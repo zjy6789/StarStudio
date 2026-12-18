@@ -119,18 +119,32 @@ async function main(){
     const base={...counts};
     for(const mode of ['glow','reduction']) {
       get(mode+'Disclosure').listeners.click();
-      await until(()=>preview.basis?.mode===mode);
+      await until(()=>preview.basis?.mode===mode || preview.basis?.mode==='joint');
       mark(mode+'Ready');
+      if(mode==='glow' && preview.basis.mode==='joint') {
+        const slider=get('process_glow_strength_range'),basis=preview.basis;
+        slider.value=1.1;slider.listeners.input();
+        await until(()=>frames===1);
+        const u=1.1/basis.highValue;
+        assert.equal(basis.high.opacity,35);
+        assert.equal(basis.light.opacity,100*(u+basis.curve*u*(1-u)));
+      }
     }
+    if(preview.basis.mode==='joint') assert.deepEqual(counts,base);
     for(const key of ['uploads','posted','full']) assert.equal(counts[key],base[key]);
     assert.equal(preview.basis.image,preview.image);
   }
-  const slider=get('process_reduction_strength_range'),base={...counts};
+  const slider=get('process_reduction_strength_range'),base={...counts},start=frames;
   for(const value of [.36,.43,.51,.42,.38]){
     slider.value=value;slider.listeners.input();
     await new Promise(setImmediate);
   }
-  await until(()=>frames===5);
+  await until(()=>frames===start+5);
+  if(start) {
+    const light=get('process_glow_strength_range');
+    light.value=1;light.listeners.input();
+    await until(()=>frames===start+6);
+  }
   mark('drag');
   assert.deepEqual(counts,base);
   assert.equal(preview.basis.high.opacity,38);
@@ -153,6 +167,7 @@ async function main(){
   assert.equal(counts.uploads,1);assert.equal(counts.posted,2);
   assert.deepEqual(errors,[]);
   await ui.pause();
-  console.log(JSON.stringify({marks,counts,frames,lastHash,endpointHashes,client:process.version}));
+  console.log(JSON.stringify({marks,counts,frames,lastHash,endpointHashes,client:process.version,
+    joint:preview?.basis?.mode==='joint'}));
 }
 main().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fs.closeSync(fd));

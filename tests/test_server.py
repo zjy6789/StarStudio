@@ -781,6 +781,44 @@ def test_late_cancel_or_unavailable_basis_never_corrupts_the_exact_result(tmp_pa
 
 
 @pytest.mark.parametrize('mode', ['reduction', 'glow'])
+def test_joint_warm_layers_reconstruct_both_controls_inside_the_validated_glow_span(tmp_path, mode):
+    from backend.star_processing import process_stars, apply_glow
+    store = Store(tmp_path)
+    content = np.zeros((127, 149, 4), 'f4')
+    content[..., 3] = 1
+    content[::11, ::19, :3] = [.85, .45, .18]
+    src = store.save(content)
+    settings = dict(reduction=dict(enabled=True, strength=.35), glow=dict(enabled=True, strength=1, radius=12))
+    job = dict(op='processStars', image=src, settings=settings, packed16=True, glowCurve=True, alternateBasis=True)
+    job[mode+'Basis'] = True
+    old = wait_for_job(store, store.job(job))['result']
+    with pytest.raises(ValueError):
+        store.basis_band(old['image'], 1, 0, 127, mode='joint')
+    job['jointBasis'] = True
+    result = wait_for_job(store, store.job(job))['result']
+    end = result['jointBasis']
+    assert 1 <= end <= 5 and 0 < result['jointLimit'] <= 1
+    np.testing.assert_array_equal(store.get(old['image']), store.get(result['image']))
+    base, light = [store.basis_band(result['image'], k, 0, 127, mode='joint').astype('f4')/65535 for k in (0, 1)]
+    for t in [0, .25, .5, 1]:
+        settings['glow']['strength'] = t*end
+        exact, _ = process_stars(content, settings, tmp_path)
+        stars = content[..., :3]+.35*(base-content[..., :3])
+        weight = t+result['jointCurve']*t*(1-t)
+        np.testing.assert_allclose(stars+(1-stars)*light*weight, exact[..., :3], atol=.0008, rtol=0)
+    for strength in [0, .63, 1]:
+        stars, _ = process_stars(content, dict(reduction=dict(enabled=True, strength=strength)), tmp_path)
+        apply_glow(stars[..., :3], store.processing_cache['glow']['halo'], end)
+        quick = content[..., :3]+strength*(base-content[..., :3])
+        np.testing.assert_allclose(quick+(1-quick)*light, stars[..., :3], atol=2/65535, rtol=0)
+    settings['glow'].update(strength=5, radius=.5)
+    new = wait_for_job(store, store.job(job))['result']
+    assert 'jointBasis' not in new and 'alternateBasis' in new
+    with pytest.raises(ValueError, match='已失效'):
+        store.basis_band(result['image'], 0, 0, 1, mode='joint')
+
+
+@pytest.mark.parametrize('mode', ['reduction', 'glow'])
 def test_alternate_strength_endpoints_use_one_result_and_expire_together(tmp_path, mode):
     from backend.star_processing import apply_glow, encode16, process_stars
     store = Store(tmp_path)
