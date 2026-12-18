@@ -1,0 +1,52 @@
+# Star Studio CLI 参考 v1
+
+开发源码入口为 starstudio.cmd 或项目独立环境执行 tools/starstudio.py。默认结构化文本，--json 让 stdout 成为单行 UTF-8 JSON。--help 为人类可读帮助。--dry-run 检查输入、范围和输出位置，跳过像素计算和写出。--progress 在处理时向 stderr 发送进度行。检查命令本身只读，仍会访问输入或本机环境。
+
+| 命令 | 选项与内容 |
+| --- | --- |
+| info | --parameters 列出面板和后台共用的星点参数定义，含默认值、最小最大值、建议步长和单位 |
+| doctor | 报告 Python、虚拟环境、数值与读取库版本、可选引擎的发现状态。不会执行引擎或启动后台 |
+| inspect PATH | 单个 RAW、TIFF 或一层目录，自然排序。返回文件名、几何、位深、曝光、拍摄时间、ICC 信息和不兼容项。缺失元数据为 null。目录只列支持的扩展名 |
+| benchmark TIFF --encoding black | 默认中央原像素裁切。--crop X Y W H 和 --full 二选一。--second TIFF 可指定不同内容、相同几何及 ICC 的第二图 |
+| compare TIFF --encoding black --output NEW_DIR | 全图依次计算 1–12 档，--strengths 数值列表默认为 0.15 0.35 0.55。--crop 只选对照区域。可加 --baseline OLD_DIR 做全图版本回归 |
+
+参数可放在对应子命令后。单独调用 --help 或命令 --help 发现实际支持项。每个输入和路径独立传参。入口脚本不切换工作目录。
+
+## 输入和参数
+
+benchmark 和 compare 只处理单页、已显影、方向为 1、无额外通道、无透明、可直接映射的连续无压缩、像素交错 RGB16 星点 TIFF。要求有效的嵌入 RGB ICC、不含 Photoshop 图层数据或子图，最大边长 65536，总像素不超过 2.5 亿。必须主动声明黑底编码。程序不会据亮度替你判断文件语义。RAW、原始含星图、无星图、浮点与灰底修正层不走此输入。
+
+| 选项 | 共用参数 | 范围 | 默认与含义 |
+| --- | --- | --- | --- |
+| --strengths | reduction.strength | 0–1 | 对照候选强度列表。基准从 0.35 开始 |
+| --radius | reduction.radius | 0.1–8 px | 1，原图收缩半径 |
+| --threshold | reduction.threshold | 0–1 | 0.01，暗星保护阈值 |
+| --protect | reduction.protect | 0.01–1 | 0.8，高光保护起点 |
+| --glow | glow.strength | 0–5 | 不提供时关闭。开启时可从 1 开始 |
+| --glow-radius | glow.radius | 0.5–120 px | 12，需要同时传 --glow |
+
+辉光使用其余共用默认值。缩星先于辉光。参数步长供交互参考，校验不把有效输入吸附到刻度上。裁切以原图左上为零点，宽高为正整数，默认中央最多 512×512。报告中 box 为 [左, 上, 右, 下]，不含右边和下边。对照的裁切总像素含原图不得超过 1600 万。选框不跨边界。全图与局部都按所需邻域扩边，不下采样。
+
+## 输出和复核
+
+所有正常返回包含 schemaVersion、cliVersion、coreVersion、starCoreSha256、parameterVersion、requestId、ok、outputs、warnings、timings、cache、error 和 nextActions。coreVersion 沿用源码面板清单。starCoreSha256 对当前星点算法文件、参数校验和参数定义按顺序计算，不能代替完整 Git 提交号与环境记录。--progress 每行包含 requestId、unit、done、total，单位为处理行数。
+
+- benchmark 的 cold、repeat、strength、radius、newSource 分别为首次计算、相同参数、改强度至 0.7、再换半径、再换输入。未指定 --second 时换用同文件的独立来源键。hits 是实际复用中间数组的分带数。每带开始时重新建立缓存。benchmark 不写照片。
+- compare 输出目录必须全新。先在同级临时目录生成，完成并核对输入未变后发布。outputs 中的名称相对 --output。v01.tif 等为独立全图，v01-crop.tif 等为等比例原像素裁切。original-crop.tif 是原星点局部，comparison.tif 从左到右排列原图和候选。
+- --baseline 只读取旧目录内预期的 report.json 与同名候选。检查输入 SHA-256、完整参数、顺序、候选哈希和 ICC。可另选裁切。同列上旧下新生成 version-comparison.tif。每个 difference16 返回 max、mean、changedChannels、channels，按全图 RGB 分量统计。不要把末位差异当成不同星点数。
+- report.json 含输入哈希、归一化参数、区域、阶段耗时、缓存命中及图像文件哈希。timings.scanMs 覆盖分带扫描与常规图像输出。终端返回另含 totalMs，包含命令内校验和发布，未含解释器启动。decodeMs 为本轮承担的源数据转换，后续候选共享它。outputMs 为每轮写入像素或摘要的耗时。均不含 Photoshop。
+- 正式计算使用共用 float32 核心，输出写成嵌入同一 ICC 的 RGB16，按 Photoshop 写回规则舍入。大半径 FFT 分带不同可引入末位误差，见 warnings。对照和基准均不使用近似预览层。
+
+## 错误恢复
+
+| 退出码 | error.code | 调用者处理 |
+| ---: | --- | --- |
+| 0 | error 为 null | 核对 ok 和 outputs。dryRun 的 plannedOutputs 尚未生成 |
+| 2 | ARGUMENT | 查帮助和参数，改正选项 |
+| 3 | INPUT | 查 inspect、尺寸、ICC、编码或基准来源 |
+| 4 | DEPENDENCY | 核对独立环境与 requirements，修复后再运行 |
+| 5 | OUTPUT_CONFLICT / IO | 改用新目录或检查空间、权限与占用 |
+| 6 | PROCESSING | 保留请求编号与版本，定位后再试 |
+| 130 | CANCELED | 中断已被处理。核对路径后使用新请求重试 |
+
+错误对象提供 message、retryable。nextActions 仅提示下一步，不能拼接成命令自动执行。未能启动 Python、强制结束进程、损坏的源码环境不保证返回 JSON。即使无返回也应检查输出目录，避免重复发布。示例见 [Agent 指南](AGENT_GUIDE.md)。

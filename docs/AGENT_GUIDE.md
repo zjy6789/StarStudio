@@ -1,0 +1,49 @@
+# Star Studio 离线调用指南
+
+面向在 Windows 上运行项目源码的 Agent 和开发者。当前是 P0 开发接口，日用面板和安装包无需改动。可用能力以当前检出的 info 为准。只读检查、测时和缩星对照不需要打开 Photoshop、登录、令牌或启动后台。
+
+## 首次使用
+
+在项目根目录，使用独立的 Python 3.12 x64 环境。已有 .venv 时先运行 doctor，缺少环境才按 [源码说明](../README.md) 创建。不要用公共环境给项目装依赖。
+
+~~~powershell
+.\starstudio.cmd info --parameters --json
+.\starstudio.cmd doctor --json
+.\starstudio.cmd inspect 'D:\素材\星空' --json
+~~~
+
+- 先判断退出码和 ok，读取 commands 与 parameterVersion。info 暴露的面板参数多于本阶段命令行支持的选项。某个参数出现不代表已有独立命令。
+- doctor 的 isolated 应为 true。可选的 Siril、StarNet 状态只表示发现了文件。没有验证引擎许可或 GPU，也不会运行引擎。程序报错时保留 requestId、错误码与有用的选项，勿上传私人照片和目录清单。
+- 查看 files[].starInputIssues、compatibilityIssues 和 captureRange。尺寸、方向、颜色配置、曝光、时段不同，先按拍摄意图分组。格式检查无法判断照片内容。RAW 只能检查，不能直接作为已分离星点层。
+
+## 最小工作流
+
+以下示例假设已取得一张真正的黑底星点 RGB16 TIFF，完整嵌入 RGB 配置文件，无透明或压缩。星点应由上游正常的分离流程产生。不要把无星底图、灰底差值、负星点、含星原图或尚未显影的素材声明成 black。禁止为了命令成功擅自裁切高光、去除透明或猜测色彩空间。
+
+~~~powershell
+$stars = 'D:\素材\猎户座 星点.tif'
+$out = 'D:\结果\缩星第一组'
+.\starstudio.cmd inspect $stars --json
+.\starstudio.cmd benchmark $stars --encoding black --json
+.\starstudio.cmd compare $stars --encoding black --output $out --strengths 0.15 0.35 0.55 --dry-run --json
+.\starstudio.cmd compare $stars --encoding black --output $out --strengths 0.15 0.35 0.55 --progress --json
+~~~
+
+使用现有父目录下的新输出目录。先读 dry-run 的 pixelBytes、plannedOutputs、box 和 settings。pixelBytes 只包括未压缩像素，另留文件头、报告和工作空间。通过后再运行正式对照。路径按调用方的工作目录解释。程序不会替你删除同名目录。
+
+查看 comparison.tif，左起为原图同一位置、候选一、二、三。候选是独立的完整星点 TIFF，可按原工程含义叠回相同无星底图检查。输出保留输入的嵌入 ICC 与 16 位精度。选择亮星、密集星区和稀疏星区，比较星核、暗星、颜色、光晕与背景噪声。把重要审美取舍和候选呈现给摄影师。
+
+若要以同一素材比较两个检出版本，先保存前者的 compare 目录，在后者执行下例。需相同输入内容、参数和候选顺序。示例坐标要求原图不小于 1600×1300。
+
+~~~powershell
+.\starstudio.cmd compare $stars --encoding black --strengths 0.15 0.35 0.55 --crop 800 500 800 800 --baseline $out --output 'D:\结果\缩星复核' --json
+~~~
+
+version-comparison.tif 上排是基准、下排是新结果，每列同一强度和坐标。runs[].difference16 统计完整图像。保留两份 report.json 以及对应的 Git 提交号、环境和输入文件。双方都需支持本阶段的报告格式。旧版日用 0.5.1 没有此命令。
+
+## 自动化边界
+
+- stdout 只解析 --json 的单个对象。进度在 stderr。PowerShell 的 $LASTEXITCODE 非零或 ok 为 false 时停止下游操作。详见 [命令、参数与错误](CLI_REFERENCE.md)。
+- Agent 调用优先直接向项目 .venv\Scripts\python.exe 传递参数数组，入口为 tools\starstudio.py。不要把用户文件名拼入可执行的命令文本。中文路径与空格可原样作为单独参数。
+- 不请求外部服务，不覆盖输入，不开启 Photoshop，不发送按键。执行中可用 Ctrl+C。中断、参数错误或空间不足后先检查报告和输出目录，再决定是否重试。强行结束进程后可能残留临时目录，先确认来源和没有运行中的任务。
+- 当前没有 run、stack、separate、ps 等 CLI 指令，也没有工程写回、常驻任务、远程取消或断点续跑。尚不接收工作流 JSON。不可从其他版本的路线图推测支持能力。需要 Photoshop 验证的画布性能、混合与撤销独立记录在 [原生实验](P0_NATIVE_PREVIEW.md)。
