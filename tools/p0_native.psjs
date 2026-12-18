@@ -1,0 +1,153 @@
+// Single-use UXP diagnostic. Run only the generated script, never on a user document.
+const {app, core, action, imaging, constants} = require('photoshop');
+const {storage, script} = require('uxp');
+const fs = storage.localFileSystem, control = script.executionContext.hostControl;
+const root = "P0_FIXTURE_URL";
+const timingOnly = false;
+const output = await fs.createEntryWithUrl(root+'/native-'+Date.now()+'.json', {overwrite:false});
+const report = {started:Date.now(), trials:[], checks:[]};
+const owned = new Set();
+const delay = ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function check(value, label) {
+  if(!value) throw new Error(label);
+  report.checks.push(label);
+}
+async function step(label) {
+  report.step=label;
+  await output.write(JSON.stringify(report));
+}
+async function openCopy(name) {
+  const entry=await fs.getEntryWithUrl(root+'/'+name+'.tif');
+  const doc=await app.open(entry);
+  owned.add(doc.id);
+  if(doc.mode!==constants.DocumentMode.RGB || doc.bitsPerChannel!==constants.BitsPerChannelType.SIXTEEN ||
+     !doc.colorProfileName || doc.colorProfileType===constants.ColorProfileType.NONE)
+    throw Error('Expected a tagged RGB16 copy: '+name);
+  return doc;
+}
+async function addLayer(doc,name) {
+  const src=await openCopy(name);
+  if(src.width!==doc.width || src.height!==doc.height || src.colorProfileName!==doc.colorProfileName)
+    throw Error('Geometry/profile mismatch: '+name);
+  const copy=await src.layers[0].duplicate(doc);
+  await src.closeWithoutSaving(); owned.delete(src.id);
+  app.activeDocument=doc; copy.name=name;copy.blendMode=constants.BlendMode.NORMAL;
+  return copy;
+}
+async function opacity(layer,value,method) {
+  if(method==='dom') layer.opacity=value;
+  else {
+    const [result]=await action.batchPlay([{_obj:'set',_target:[{_ref:'layer',_id:layer.id}],
+      to:{_obj:'layer',opacity:{_unit:'percentUnit',_value:value}},_options:{dialogOptions:'silent'}}],{});
+    if(result._obj==='error') throw Error('opacity: '+result.result);
+  }
+}
+async function capture(doc,box) {
+  const p=await imaging.getPixels({documentID:doc.id,componentSize:16,applyAlpha:false,sourceBounds:box});
+  try {
+    const image=p.imageData;
+    if(image.width!==box.right-box.left || image.height!==box.bottom-box.top ||
+       p.sourceBounds.left!==box.left || p.sourceBounds.top!==box.top ||
+       image.components!==(image.hasAlpha?4:3) || p.level!==0 || image.colorProfile!==doc.colorProfileName)
+      throw Error('Unexpected composite pixels: '+[image.width,image.height,image.components,p.level,image.colorProfile]);
+    const raw=await image.getData({chunky:true,fullRange:true});
+    if(!image.hasAlpha) return raw;
+    const rgb=new Uint16Array(image.width*image.height*3);
+    for(let src=0,dst=0;src<raw.length;src+=4) {
+      if(raw[src+3]!==65535) throw Error('Expected opaque composite');
+      rgb[dst++]=raw[src];rgb[dst++]=raw[src+1];rgb[dst++]=raw[src+2];
+    }
+    return rgb;
+  } finally { p.imageData.dispose(); }
+}
+async function trial(doc,layer,kind,method,force,sequence,interval) {
+  const trial={kind,method,force,interval,frames:[]};report.trials.push(trial);
+  trial.document=doc.title;
+  await step(kind+'-'+method+'-'+force);
+  const start=Date.now();
+  for(const value of sequence) {
+    if(script.executionContext.isCancelled || app.activeDocument.id!==doc.id) throw Error('Canceled or switched');
+    const input=Date.now();
+    await opacity(layer,value,method);
+    const set=Date.now();
+    const redraw=force?await core.redrawDocument({documentID:doc.id}):null;
+    trial.frames.push({value,input,set,end:Date.now(),redraw});
+    const wait=start+trial.frames.length*interval-Date.now();
+    await delay(Math.max(1,wait));
+  }
+  await delay(250);
+}
+async function run(doc,kind,compare) {
+  await step(kind+'-setup');
+  const ctrl=control, original=doc.activeHistoryState.id, count=doc.layers.length;
+  const key=await ctrl.suspendHistory({documentID:doc.id,name:'P0 opacity probe'});
+  try {
+    const stars=doc.layers.find(l=>l.name==='stars');
+    stars.blendMode=constants.BlendMode.NORMAL;
+    const strong=await addLayer(doc,'reduced-100');
+    const group=await doc.createLayerGroup({name:'P0',fromLayers:[strong,stars]});
+    group.blendMode=constants.BlendMode.SCREEN;
+    check(group.layers[0].id===strong.id && group.layers[1].id===stars.id,kind+' layer order');
+    await core.redrawDocument({documentID:doc.id});
+    const [view]=await action.batchPlay([{_obj:'get',_target:[{_property:'viewInfo'},
+      {_ref:'document',_id:doc.id}],_options:{dialogOptions:'silent'}}],{});
+    report.view=view.viewInfo?.activeView?.globalBounds;
+    report.activeTitle=doc.title;
+    const sequence=[0,100,0,100,25,75,10,90,30,70,15,85,40,60,20,80,5,95,0,100,0];
+    await trial(doc,strong,kind,'dom',true,[0,100,0,100,0],480);
+    for(const [method,force] of [['dom',false],['dom',true],['batch',true]]) {
+      await trial(doc,strong,kind,method,force,sequence,80);
+    }
+    await trial(doc,strong,kind,'dom',true,
+      Array.from({length:200},(_,i)=>i%20<=10?i%20*10:200-i%20*10),50);
+    if(compare) {
+      await step('quality');
+      report.quality=[];
+      for(const value of [0,25,50,75,100]) {
+        const box=report.box;
+        strong.opacity=value;
+        const actual=strong.opacity;
+        const preview=await capture(doc,box);
+        group.visible=false;
+        const ref=await addLayer(doc,value?'reduced-'+value:'stars');
+        ref.blendMode=constants.BlendMode.SCREEN;
+        const baseline=await capture(doc,box);
+        let max=0,sum=0,over=0;
+        for(let i=0;i<preview.length;i++) {
+          const delta=Math.abs(preview[i]-baseline[i]);
+          max=Math.max(max,delta);sum+=delta;if(delta>4)over++;
+        }
+        report.quality.push({value,actual,max,mean:sum/preview.length,over4:over,count:preview.length});
+        await ref.delete();group.visible=true;
+      }
+    }
+  } finally {
+    await ctrl.resumeHistory(key,false);
+  }
+  check(doc.activeHistoryState.id===original && doc.layers.length===count,kind+' rollback history and count');
+}
+try {
+  check(!app.documents.length,'No open documents');
+  await step('create fixture');
+  const doc=await openCopy('StarStudio-P0-sky');
+  const stars=await addLayer(doc,'stars');
+  stars.blendMode=constants.BlendMode.SCREEN;
+  const w=doc.width,h=doc.height;
+  report.width=w;report.height=h;report.profile=doc.colorProfileName;report.zoom=doc.zoom;
+  const dx=Math.min(1024,Math.floor(w/2)),dy=Math.min(768,Math.floor(h/2));
+  report.box={left:Math.floor(w/2)-dx,top:Math.floor(h/2)-dy,right:Math.floor(w/2)+dx,bottom:Math.floor(h/2)+dy};
+  const original=timingOnly?null:await capture(doc,report.box);
+  await run(doc,'current',!timingOnly);
+  if(!timingOnly) {
+    const restored=await capture(doc,report.box);
+    check(original.every((v,i)=>v===restored[i]),'Restored composite');
+    const alt=await doc.duplicate('StarStudio-P0-duplicate',false); owned.add(alt.id);
+    await run(alt,'duplicate',false);
+  }
+  report.ok=true;
+} catch(e) {report.error=String(e);report.stack=e.stack;}
+finally {
+  for(const doc of Array.from(app.documents).reverse()) if(owned.has(doc.id)) await doc.closeWithoutSaving();
+  report.remaining=app.documents.length;report.ended=Date.now();
+  await output.write(JSON.stringify(report));
+}

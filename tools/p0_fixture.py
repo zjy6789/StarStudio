@@ -1,0 +1,75 @@
+"""Prepare throwaway RGB16 Screen layers for the native opacity experiment."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+import tifffile
+
+from backend.algorithms import separate
+from backend.star_processing import process_stars
+
+
+def read_rgb16(path):
+    with tifffile.TiffFile(path) as image:
+        page = image.pages[0]
+        if (len(image.pages) != 1 or page.dtype != np.uint16 or page.photometric.name != 'RGB'
+                or len(page.shape) != 3 or page.shape[-1] != 3 or page.planarconfig != 1
+                or page.tags.valueof('Orientation', 1) != 1):
+            raise ValueError('Expected a single upright chunky RGB16 TIFF')
+        profile = page.tags.valueof(34675)
+        return page.asarray(), profile
+
+
+def prepare(original, background, out, *, timing_only=False):
+    photo, profile = read_rgb16(original)
+    sky, other = read_rgb16(background)
+    if not profile or profile != other or photo.shape != sky.shape:
+        raise ValueError('Use a registered pair with identical dimensions and embedded ICC')
+    out.mkdir(parents=True, exist_ok=False)
+    h, w, _ = photo.shape
+    # Here, only, the pair is known to be the original and its model output.
+    # Recreate the product's default black-base separation before reducing.
+    stars = np.empty_like(photo)
+    for y in range(0, h, 128):
+        sl = slice(y, y+128)
+        b, s = separate(photo[sl].astype(np.float32)/65535, sky[sl].astype(np.float32)/65535)
+        sky[sl] = np.rint(b*65535)
+        stars[sl] = np.rint(s*65535)
+    del photo
+
+    def write(name, pixels):
+        tifffile.imwrite(out/(name+'.tif'), pixels, photometric='rgb', metadata=None, iccprofile=profile)
+
+    write('StarStudio-P0-sky', sky)
+    del sky
+    write('stars', stars)
+    target = np.empty_like(stars)
+    for amount in ([100] if timing_only else [25, 50, 75, 100]):
+        for y in range(0, h, 256):
+            # Include the one-pixel support of the fixed radius before cropping.
+            top, bottom = max(0, y-1), min(y+257, h)
+            band = stars[top:bottom].astype(np.float32)/65535
+            result, _ = process_stars(band, {'reduction': {'enabled': True, 'strength': amount/100}}, out)
+            count = min(h-y, 256)
+            target[y:y+count] = np.rint(result[y-top:y-top+count]*65535)
+        write(f'reduced-{amount}', target)
+    template = Path(__file__).with_name('p0_native.psjs')
+    text = template.read_text(encoding='utf8')
+    if timing_only:
+        text = text.replace('const timingOnly = false;', 'const timingOnly = true;')
+    script = out/'measure.psjs'
+    url = 'file:/'+out.resolve().as_posix()
+    script.write_text(text.replace('"P0_FIXTURE_URL"', json.dumps(url, ensure_ascii=False)), encoding='utf8')
+    print(f'{w}x{h} RGB16, profile {hashlib.sha256(profile).hexdigest()[:12]}, {script}')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('original', type=Path)
+    parser.add_argument('background', type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--timing-only', action='store_true', help='Skip the duplicate and intermediate references')
+    args = parser.parse_args()
+    prepare(args.original, args.background, args.output, timing_only=args.timing_only)
