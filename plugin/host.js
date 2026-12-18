@@ -158,7 +158,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
         const stars=await doc.createLayer({name:'星点预览'});
         for(const layer of copied) await layer.delete();
         check();
-        state={docID:doc.id,sourceDocID:source.id,starLayerID:stars.id,image:undefined};
+        state={docID:doc.id,sourceDocID:source.id,effectID:stars.id};
       } catch(error) {
         await doc.closeWithoutSaving();
         if(previous && app.documents.some(d=>d.id===previous.id)) app.activeDocument=previous;
@@ -169,28 +169,36 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
     const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'更新星点加工预览'});
     try {
       check();
-      let stars=doc.layers.find(l=>l.id===next.starLayerID);
-      const originalKey=meta.sourceKey || meta.id || source.id+':'+meta.layerID;
-      if(!result) {
-        if(!stars || next.image!==null || next.originalKey!==originalKey) {
-          const original=layers(source).find(l=>l.id===meta.layerID)?.layer;
-          if(!original) throw new Error('星点来源图层已删除。');
-          const copy=await original.duplicate(doc);check();
-          if(copy.allLocked) copy.allLocked=false;
-          if(stars) await stars.delete();
-          stars=copy;stars.name='星点预览';
-          next.starLayerID=stars.id;next.originalKey=originalKey;next.image=null;
-        }
-      } else if(!stars || next.image!==result.image) {
-        if(!stars || next.image===null) {
-          const fresh=await doc.createLayer({name:'星点预览'});
-          if(stars) await stars.delete();
-          stars=fresh;next.starLayerID=stars.id;
-        }
-        await write(doc,result.image,{...meta,...result},'星点预览',api,report,
-          {get isCancelled(){return context.isCancelled || !isCurrent();}},stars);
-        check();next.image=result.image;
+      const originalKey=JSON.stringify([source.id,meta.layerID,meta.sourceKey || meta.id]);
+      let original=doc.layers.find(l=>l.id===next.originalID);
+      let effect=doc.layers.find(l=>l.id===next.effectID);
+      let obsolete=null;
+      // Keep at most one original and one processed layer in the preview
+      // document. A/B should only switch visibility after the first load.
+      if(next.originalKey!==originalKey) {
+        // PS won't let us delete the only remaining layer before its replacement exists.
+        obsolete=original;
+        original=null;next.originalID=null;next.effectImage=null;next.originalKey=originalKey;
       }
+      if(!result && !original) {
+        const input=layers(source).find(l=>l.id===meta.layerID)?.layer;
+        if(!input) throw new Error('星点来源图层已删除。');
+        original=await input.duplicate(doc);check();
+        if(original.allLocked) original.allLocked=false;
+        original.name='原星点预览';next.originalID=original.id;
+      }
+      if(!result && effect && !next.effectImage) {
+        await effect.delete();effect=null;next.effectID=null;
+      }
+      if(result && (!effect || next.effectImage!==result.image)) {
+        if(!effect) effect=await doc.createLayer({name:'星点预览'});
+        await write(doc,result.image,{...meta,...result},'星点预览',api,report,
+          {get isCancelled(){return context.isCancelled || !isCurrent();}},effect);
+        check();next.effectID=effect.id;next.effectImage=result.image;
+      }
+      if(obsolete) await obsolete.delete();
+      const stars=result?effect:original, hidden=result?original:effect;
+      next.starLayerID=stars.id;next.image=result?.image ?? null;
       let backdrop=doc.layers.find(l=>l.id===next.backgroundLayerID);
       const backgroundKey=background?background.doc.id+':'+background.layer.id+':'+(background.key || ''):null;
       if(backgroundKey!==next.backgroundKey || (background && !backdrop)) {
@@ -203,8 +211,15 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
         }
         next.backgroundLayerID=backdrop?.id;next.backgroundKey=backgroundKey;
       }
-      stars.visible=true;setStarBlendMode(stars,blendMode,doc);
-      if(backdrop) stars.move(backdrop,constants.ElementPlacement.PLACEBEFORE);
+      if(hidden?.visible) hidden.visible=false;
+      if(!stars.visible) stars.visible=true;
+      for(const item of [original,effect]) if(item) {
+        const added=item.id!==state.originalID && item.id!==state.effectID;
+        if(added || next.blend!==blendMode) setStarBlendMode(item,blendMode,doc);
+        if(backdrop && (next.backgroundLayerID!==state.backgroundLayerID || added))
+          item.move(backdrop,constants.ElementPlacement.PLACEBEFORE);
+      }
+      next.blend=blendMode;
       check();
       await context.hostControl.resumeHistory(history);
       if(!created && previous && app.documents.some(d=>d.id===previous.id)) app.activeDocument=previous;

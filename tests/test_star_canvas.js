@@ -13,14 +13,14 @@ function setup(size=16) {
   const app={documents:[],activeDocument:null};
   function layer(doc,name,kind='pixel') {
     const item={id:nextID++,name,kind,visible:false,opacity:75,blendMode:'normal',
-      delete:async()=>{operations.push('delete');doc.layers.splice(doc.layers.indexOf(item),1);},
+      delete:async()=>{assert.ok(doc.layers.length>1,'Photoshop refuses to delete the last layer');operations.push('delete');doc.layers.splice(doc.layers.indexOf(item),1);},
       duplicate:async target=>{
         operations.push('copyLayer');
         const copy=layer(target,item.name,item.kind);copy.opacity=item.opacity;
         target.layers.unshift(copy);app.activeDocument=target;return copy;
       },
       move:(relative,where)=>{
-        assert.equal(where,'placeBefore');doc.layers.splice(doc.layers.indexOf(item),1);
+        operations.push('move');assert.equal(where,'placeBefore');doc.layers.splice(doc.layers.indexOf(item),1);
         doc.layers.splice(doc.layers.indexOf(relative),0,item);
       }};
     return item;
@@ -216,6 +216,45 @@ test('switching to original or another star layer uses native duplication withou
   assert.equal(h.reads(),1);assert.equal(doc.layers.length,1);
   assert.notEqual(state.starLayerID,firstID);assert.equal(state.image,null);
   assert.equal(h.operations.filter(op=>op==='copyDocument').length,1);
+});
+
+test('repeated original comparison toggles two resident layers without another transfer or duplication',async()=>{
+  const h=setup();
+  const show=(state,result,meta=h.meta)=>h.host.canvasStarPreview(state,result,meta,h.background,'screen',h.api,()=>{});
+  let state=await show(null,null);
+  const preview=h.app.documents.find(d=>d.id===state.docID);
+  const originalID=state.starLayerID;
+  state=await show(state,h.result);
+  const effectID=state.starLayerID;
+  const initialOperations=h.operations.length;
+  for(const result of [null,h.result,null,h.result]) {
+    state=await show(state,result);
+    const shown=preview.layers.filter(l=>l.visible).map(l=>l.id);
+    assert.deepEqual(shown,[result?effectID:originalID,state.backgroundLayerID]);
+    assert.equal(state.starLayerID,shown[0]);
+  }
+  assert.equal(h.reads(),1);
+  assert.equal(h.writes.length,1);
+  assert.deepEqual(h.operations.slice(initialOperations).filter(op=>['delete','copyLayer','createLayer','move'].includes(op)),[]);
+  const replacement=h.layer(h.source,'other stars');h.source.layers.push(replacement);
+  state=await show(state,null,{...h.meta,layerID:replacement.id});
+  assert.equal(preview.layers.length,2);
+  assert.equal(preview.layers.some(l=>[originalID,effectID].includes(l.id)),false);
+});
+
+test('comparison invalidates a deleted effect and a changed source revision',async()=>{
+  const h=setup();
+  let state;
+  const show=async(result,key)=>state=await h.host.canvasStarPreview(state,result,{...h.meta,sourceKey:key},null,'screen',h.api,()=>{});
+  await show(h.result,'a');
+  const preview=h.app.documents.find(d=>d.id===state.docID),effect=preview.layers[0];
+  await show(null,'a');await effect.delete();
+  await show(h.result,'a');
+  assert.equal(h.reads(),2);
+  const id=state.starLayerID;
+  await show(null,'b');
+  assert.equal(preview.layers.some(l=>l.id===id),false);
+  assert.equal(preview.layers.length,1);
 });
 
 test('a stale asynchronous pixel update rolls back only preview changes',async()=>{
