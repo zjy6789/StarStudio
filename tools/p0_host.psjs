@@ -133,6 +133,16 @@ async function exercise() {
       report.changeBytes=(report.changeBytes || 0)+buffer.byteLength;
       return buffer;
     }
+    if(url.includes('&format=rgb16')) {
+      const src=new Uint16Array(disk[key+'.u16'],y*meta.width*8,rows*meta.width*4);
+      const pixels=new Uint16Array(rows*meta.width*3);
+      for(let i=0,j=0;i<src.length;i+=4) {
+        if(src[i+3]!==65535) throw Error('Expected opaque RGB16');
+        pixels[j++]=src[i];pixels[j++]=src[i+1];pixels[j++]=src[i+2];
+      }
+      report.rgbBytes=(report.rgbBytes || 0)+pixels.byteLength;
+      return pixels.buffer;
+    }
     const packed=url.includes('&format=u16');
     const name=end?'end-'+end[1]+'.u16':key+(packed?'.u16':'.f32'),stride=meta.width*(end?6:packed?8:16);
     return disk[joint && end && key==='exact-70'?'refresh.u16':name].slice(y*stride,(y+rows)*stride);
@@ -177,7 +187,8 @@ async function exercise() {
   } else check(report.upload.diff.max===0 && packed.bytes<=legacy.bytes/2,'Equivalent PS16 upload');
   meta.sourceKey='P0:'+history;meta.layerID=stars.id;meta.starEncoding=host.starEncoding(doc,stars);
   const bg={doc,layer:sky,key:history};
-  const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:!signed,basisChanges:changes && amount===35});
+  const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:!signed,rgb16:!signed,
+    basisChanges:changes && amount===35});
   let state=null,preview=null,referenceBands;
   async function show(amount,backdrop=bg) {
     state=await host.canvasStarPreview(state,amount?result(amount):null,meta,backdrop,blend,api,noop,current,
@@ -219,6 +230,7 @@ async function exercise() {
     check(current() && report.undoDistance===1 && doc.layers.length===2 && diff(await capture(doc),original).max===0,'One undo');
     return;
   }
+  check(report.rgbBytes===doc.width*doc.height*6,'Verified opaque RGB16 read');
   // Start with no backdrop on the plain reduction path, then test
   // adding a backdrop to an already resident group.
   const startSolo=!glow && !interval;

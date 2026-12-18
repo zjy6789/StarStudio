@@ -30,10 +30,10 @@ host.core.executeAsModal=async cb=>{
   modal=true;
   try {return await execute(cb);} finally {modal=false;}
 };
-const counts={uploads:0,posted:0,patches:0,basis:0,full:0,received:0,sourceBytes:0};
+const counts={uploads:0,posted:0,patches:0,basis:0,full:0,received:0,sourceBytes:0,fullBytes:0};
 const started=performance.now(),marks={};
 const endpointHashes=[];
-let endpoint;
+let endpoint,renderingFull=false;
 const mark=name=>marks[name]=Math.round(performance.now()-started);
 host.imaging.getPixels=async({sourceBounds,documentID,layerID})=>{
   assert.ok(modal && documentID===doc.id && layerID===original.id);
@@ -45,12 +45,15 @@ host.imaging.getPixels=async({sourceBounds,documentID,layerID})=>{
 };
 host.imaging.putPixels=async({imageData,targetBounds,replace})=>{
   assert.ok(modal);
-  if(verify && imageData.options?.components===3) {
+  if(verify && !renderingFull && imageData.options?.components===3) {
     if(replace) endpoint=createHash('sha256');
     endpoint.update(imageData.raw);
     if(targetBounds.top+imageData.options.height===height) endpointHashes.push(endpoint.digest('hex'));
   }
-  if(imageData.options?.components!==4 || imageData.options.width!==width) return;
+  if(!renderingFull) return;
+  assert.equal(imageData.options.width,width);
+  assert.equal(imageData.options.components,3);
+  counts.fullBytes+=imageData.raw.byteLength;
   if(replace) hash=createHash('sha256');
   hash.update(imageData.raw);
   if(targetBounds.top+imageData.options.height===height) {
@@ -58,7 +61,11 @@ host.imaging.putPixels=async({imageData,targetBounds,replace})=>{
   }
 };
 const compose=host.canvasStarPreview;
-host.canvasStarPreview=async(...args)=>preview=await compose(...args);
+host.canvasStarPreview=async(...args)=>{
+  renderingFull=true;
+  try {return preview=await compose(...args);}
+  finally {renderingFull=false;}
+};
 const region=host.showStarRegion;
 host.showStarRegion=async(...args)=>{
   const result=await region(...args);

@@ -1,6 +1,6 @@
 // Driven by p0_transfer.py. The token never appears on the command line.
 const {createHash}=require('node:crypto');
-const {width,height,port,token,key,expected,rounds}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const {width,height,port,token,key,expected,expectedRGB,rounds}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
 const step=Math.min(512,Math.floor(32*1024*1024/(width*4*4)));
 const host={module:{exports:{}},require:()=>({}),Uint16Array};
 require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('../plugin/host.js'),'utf8'),host);
@@ -10,19 +10,20 @@ async function download(path) {
   if(!response.ok) throw Error('HTTP '+response.status);
   return response.arrayBuffer();
 }
-async function packed() {
+async function packed(rgb16) {
   const start=performance.now();
-  const bands=await host.readStarResult({image:key,packed16:true},
+  const bands=await host.readStarResult({image:key,packed16:true,rgb16},
     {width,height,size:16,components:4,starEncoding:'black'},download,()=>true);
   const totalMs=performance.now()-start;
   const hash=createHash('sha256');
   for(const band of bands) hash.update(band);
   const digest=hash.digest('hex');
-  if(digest!==expected) throw Error('Host reader changed RGBA16 pixels');
-  return {format:'host-u16',bytes:width*height*8,fetchMs:totalMs,conversionMs:0,totalMs,sha256:digest};
+  if(digest!==(rgb16?expectedRGB:expected)) throw Error('Host reader changed 16-bit pixels');
+  return {format:rgb16?'host-rgb16':'host-u16',bytes:width*height*(rgb16?6:8),
+    fetchMs:totalMs,conversionMs:0,totalMs,sha256:digest};
 }
 async function trial(format) {
-  if(format==='host-u16') return packed();
+  if(format.startsWith('host-')) return packed(format==='host-rgb16');
   const hash=createHash('sha256');
   let bytes=0,fetchMs=0,conversionMs=0;
   for(let y=0;y<height;y+=step) {
@@ -50,7 +51,7 @@ async function trial(format) {
 (async()=>{
   const runs=[];
   const formats=['f32','u16'];
-  if(width*height*8<=200*1024*1024) formats.push('host-u16');
+  if(width*height*8<=200*1024*1024) formats.push('host-u16','host-rgb16');
   for(let i=0;i<rounds;i++) {
     for(const format of (i%2?formats.slice().reverse():formats)) runs.push(await trial(format));
   }

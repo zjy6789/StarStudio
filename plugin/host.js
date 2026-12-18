@@ -139,10 +139,12 @@ async function readStarResult(result, meta, api, isCurrent) {
   if(result?.packed16!==true || meta.size!==16 || meta.starEncoding==='signed' ||
      meta.width*meta.height*meta.components*2>200*1024*1024) return null;
   const bands=[],step=writeRows(meta);
+  const rgb=result.rgb16===true && meta.components===4 && meta.starEncoding==='black';
+  if(rgb) bands.components=3;
   await readStripes(meta.height,step,async(y,rows)=>{
     if(!isCurrent()) throw Object.assign(new Error('预览设置已更新。'),{stale:true});
-    const buffer=await api('/images/'+result.image+'?y='+y+'&rows='+rows+'&format=u16',undefined,true);
-    if(buffer.byteLength!==meta.width*rows*meta.components*2) throw Error('星点结果数据长度不符，请检查后台版本。');
+    const buffer=await api('/images/'+result.image+'?y='+y+'&rows='+rows+'&format='+(rgb?'rgb16':'u16'),undefined,true);
+    if(buffer.byteLength!==meta.width*rows*(bands.components || meta.components)*2) throw Error('星点结果数据长度不符，请检查后台版本。');
     bands[y/step]=new Uint16Array(buffer);
     return true;
   });
@@ -152,6 +154,8 @@ async function readStarResult(result, meta, api, isCurrent) {
 async function write(doc, key, meta, name, api, report, context, existingLayer, bands) {
   const layer = existingLayer || await doc.createLayer({name});
   const rowsPerBlock = writeRows(meta);
+  // Keep the RGBA stripe geometry even when the bridge omitted uniform alpha.
+  if(bands?.components===3) meta={...meta,components:3};
   for (let y=0; y<meta.height; y+=rowsPerBlock) {
     if (context.isCancelled) throw new Error('用户取消了操作。');
     const rows = Math.min(rowsPerBlock, meta.height-y);
@@ -211,12 +215,12 @@ async function readStarBasis(image,meta,api,isCurrent,neutral=false,exact=null,a
   const step=Math.min(512,Math.floor(2000000/width)),bands=[[],[]];
   const query=alternate?'&mode='+alternate:'';
   if(exact) {
-    const stripe=writeRows(meta);
+    const stripe=writeRows(meta),rgb=exact.components===3;
     for(let y=0;y<height;y+=stripe) {
       if(!isCurrent()) return null;
       const rows=Math.min(stripe,height-y),count=width*rows,src=exact[y/stripe];
       const buffer=await api('/star-basis/'+image+'?end=changes&y='+y+'&rows='+rows+query,undefined,true);
-      if(!isCurrent() || src?.length!==count*4 || buffer.byteLength<4) return null;
+      if(!isCurrent() || src?.length!==count*(rgb?3:4) || buffer.byteLength<4) return null;
       const n=new Uint32Array(buffer,0,1)[0];
       if(n===0xffffffff && buffer.byteLength===4) {
         exact.length=0;bands[0].length=0;bands[1].length=0;
@@ -224,8 +228,8 @@ async function readStarBasis(image,meta,api,isCurrent,neutral=false,exact=null,a
       }
       if(n>count || buffer.byteLength!==4+16*n) return null;
       const ids=new Uint32Array(buffer,4),values=new Uint16Array(buffer,4);
-      const low=new Uint16Array(count*3);
-      for(let i=0,j=0;i<src.length;i+=4) {
+      const low=rgb?src:new Uint16Array(count*3);
+      if(!rgb) for(let i=0,j=0;i<src.length;i+=4) {
         low[j++]=src[i];low[j++]=src[i+1];low[j++]=src[i+2];
       }
       exact[y/stripe]=null;

@@ -204,7 +204,15 @@ def test_native_ps16_upload_roundtrips_every_code_and_rejects_malformed_stripes(
         for strength in (.3, .6):
             job = post('jobs', dict(op='processStars', image=key, packed16=True, reductionBasis=True,
                                     settings=dict(reduction=dict(enabled=True, strength=strength))))
-            assert wait_for_job(server.store, job['id'])['result']['reductionBasis']
+            result = wait_for_job(server.store, job['id'])['result']
+            assert result['reductionBasis'] and result['rgb16'] is True
+            exact = server.store.get(result['image'])
+            packed = server.store.image_band(result['image'], 'image', 0, 256, 'rgb16')
+            assert packed == star_processing.encode16(exact[..., :3]).tobytes()
+            assert server.store.image_band(result['image'], 'image', 0, 256, 'u16') == star_processing.encode16(exact).tobytes()
+        job = post('jobs', dict(op='processStars', image=key, packed16=True, settings={}))
+        identity = wait_for_job(server.store, job['id'])['result']
+        assert server.store.image_band(identity['image'], 'image', 0, 256, 'rgb16') == raw
         assert not validated
         # A single partial alpha in the first stripe invalidates the shortcut.
         partial = post('images', dict(shape, upload16=True, opaque16=True))['id']
@@ -213,9 +221,12 @@ def test_native_ps16_upload_roundtrips_every_code_and_rejects_malformed_stripes(
         assert not post(f'images/{partial}?y=0&rows=128&format=u16', rgba.tobytes())['ready']
         assert post(f'images/{partial}?y=128&rows=128&format=u16&opaque=1', rgb[128:].tobytes())['ready']
         job = post('jobs', dict(op='processStars', image=partial, packed16=True, reductionBasis=True,
-                                opaque16=True, settings=dict(reduction=dict(enabled=True))))
+                                opaque16=True, rgb16=True, settings=dict(reduction=dict(enabled=True))))
         result = wait_for_job(server.store, job['id'])['result']
         assert 'reductionBasis' not in result
+        assert 'rgb16' not in result
+        with pytest.raises(ValueError, match='格式'):
+            server.store.image_band(result['image'], 'image', 0, 256, 'rgb16')
         assert validated == [(256, 256, 4)]
         assert server.store.get(result['image'])[1, 7, 3] == np.float32(65534/65535)
         key = post('images', dict(shape, upload16=True, components=2))['id']

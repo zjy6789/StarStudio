@@ -95,20 +95,22 @@ def measure(source, rounds):
             key = store.create(w, h, 4)
             entry = store.images[key]
             expected = sha256()
+            expected_rgb = sha256()
             for top in range(0, h, 128):
                 block = entry['data'][top:top+128]
                 rgba = np.full(block.shape, 65535, dtype='<u2')
                 rgba[..., :3] = pixels[top:top+128]
                 expected.update(rgba)
+                expected_rgb.update(np.ascontiguousarray(pixels[top:top+128], dtype='<u2'))
                 np.divide(rgba, 65535, dtype=np.float32, out=block)
                 del block
             entry['data'].flush()
-            entry.update(ready=True, rows=h, packed16=True)
+            entry.update(ready=True, rows=h, packed16=True, rgb16=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             params = dict(width=w, height=h, port=server.server_port, token=token, key=key,
-                          expected=expected.hexdigest(), rounds=rounds)
+                          expected=expected.hexdigest(), expectedRGB=expected_rgb.hexdigest(), rounds=rounds)
             output = subprocess.run(['node', str(Path(__file__).with_suffix('.js'))], input=json.dumps(params),
                                     stdout=subprocess.PIPE, text=True, check=True, timeout=300)
             return json.loads(output.stdout)

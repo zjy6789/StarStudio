@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import threading
 
+import numpy as np
+
 from backend.cli_files import star_input
 from backend.server import Handler, Store
 from backend.star_processing import encode16
@@ -71,11 +73,18 @@ def measure(source, glow=False, *, full_bands=False, verify=False, switch_tools=
             if set(store.images) != {key, final['image']}:
                 raise ValueError('Leaked result or source')
             result = store.get(key)
-            digest = sha256()
+            digest, opaque = sha256(), sha256()
             for y in range(0, h, 128):
-                digest.update(encode16(result[y:y+128]))
-            if report['lastHash'] != digest.hexdigest():
+                band = encode16(result[y:y+128])
+                if not np.all(band[..., 3] == 65535):
+                    raise ValueError('Unexpected alpha on an opaque test source')
+                opaque.update(np.ascontiguousarray(band[..., :3]))
+                digest.update(band)
+            if report['lastHash'] != opaque.hexdigest():
                 raise ValueError('Host received different pixels from the final job')
+            # Retain the canonical RGBA hash to compare with earlier reports.
+            report['writtenRGB16'] = report['lastHash']
+            report['lastHash'] = digest.hexdigest()
             report.update(photoshop=False, fullBands=full_bands, inputSha256=file_sha256(source), settings=settings,
                           width=w, height=h, processPeakBytes=peak_bytes())
             if verify:

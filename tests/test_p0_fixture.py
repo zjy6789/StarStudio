@@ -38,6 +38,8 @@ def test_panel_to_bridge_preserves_final_pixels_through_gesture_and_apply(tmp_pa
     exact, _ = process_stars(raw, dict(reduction=dict(enabled=True, strength=.38),
                                        glow=dict(enabled=glow)), tmp_path)
     assert report['lastHash'] == sha256(encode16(exact)).hexdigest()
+    assert report['writtenRGB16'] == sha256(encode16(exact[..., :3])).hexdigest()
+    assert report['counts']['fullBytes'] == 2*pixels.nbytes
     assert report['frames'] == (7 if glow else 5) and report['counts']['full'] == 2
     assert report['counts']['sourceBytes'] == pixels.nbytes
     assert report['photoshop'] is False

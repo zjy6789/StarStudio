@@ -294,6 +294,39 @@ test('PS16 result bytes arrive before the modal, are reused for A/B, and have th
   }
 });
 
+test('verified RGB16 uses opaque bands on preview and Apply, keeping the source metadata and sparse reference',async()=>{
+  const h=setup(),meta={...h.meta,starEncoding:'black'};
+  const result={...h.result,packed16:true,rgb16:true,basisChanges:true};
+  const read=async path=>{
+    assert.match(path,/format=rgb16$/);
+    const data=new Uint16Array(meta.width*meta.height*3).fill(314);
+    data.set([1,2,65535]);
+    return data.buffer;
+  };
+  let reference;
+  await h.host.canvasStarPreview(null,result,meta,null,'screen',read,()=>{},()=>true,b=>{reference=b;});
+  h.writes[0].imageData.raw.fill(0);
+  const [,high]=await h.host.readStarBasis('id',meta,async()=>new Uint32Array([0]).buffer,()=>true,true,reference);
+  await h.host.applyStarResult({doc:h.source,source:h.original,result,meta,blend:'screen'},read,()=>{});
+  assert.equal(h.writes.length,2);
+  assert.equal(meta.components,4);
+  assert.ok(h.writes.every(b=>b.imageData.options.components===3 && b.imageData.options.fullRange));
+  assert.deepEqual(Array.from(high[0].raw.subarray(0,4)),[1,2,65535,314]);
+  assert.deepEqual(high[0].raw,h.writes[1].imageData.raw);
+});
+
+test('RGB16 refuses inconsistent sizes and never changes correction layers',async()=>{
+  const h=setup(),result={...h.result,packed16:true,rgb16:true};
+  const render=(starEncoding,api)=>h.host.canvasStarPreview(null,result,{...h.meta,starEncoding},null,'screen',api,()=>{});
+  await assert.rejects(render('black',async()=>new ArrayBuffer(h.meta.width*h.meta.height*8)),/长度/);
+  assert.equal(h.history.length,0);
+  await render('gray',async path=>{
+    assert.match(path,/format=u16$/);
+    return new ArrayBuffer(h.meta.width*h.meta.height*8);
+  });
+  assert.equal(h.writes[0].imageData.options.components,4);
+});
+
 test('only two PS16 requests can overlap and reversed responses still write top to bottom',async()=>{
   const h=setup(),reads=[],pending=[];
   h.meta.width=h.source.width=8;

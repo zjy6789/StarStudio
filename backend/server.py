@@ -205,7 +205,10 @@ class Store:
             band = image[y:y+rows]
             if fmt == 'f32':
                 return band.tobytes()
-            if fmt != 'u16' or not self.images[key].get('packed16'):
+            if fmt == 'rgb16' and self.images[key].get('rgb16'):
+                import cv2
+                band = cv2.cvtColor(band, cv2.COLOR_RGBA2RGB)
+            elif fmt != 'u16' or not self.images[key].get('packed16'):
                 raise ValueError("该图像不支持此传输格式")
             from .star_processing import encode16
             # encode16 owns its output. Keep the byte view alive for the
@@ -524,8 +527,13 @@ class Store:
                         # Keep the canonical output float32. Only the final PS16
                         # transfer may use the same rounding as the UXP writer.
                         if request.get("packed16") is True and encoding in ("black", "gray") and scale == 1:
-                            self.images[job["result"]["image"]]["packed16"] = True
+                            stored = self.images[job["result"]["image"]]
+                            stored["packed16"] = True
                             job["result"]["packed16"] = True
+                            # process_stars preserves alpha. Only the verified
+                            # full-range upload may vouch for every pixel.
+                            if encoding == 'black' and pixels.shape[2] == 4 and self.processing_cache.get('opaque16') is pixels:
+                                stored["rgb16"] = job["result"]["rgb16"] = True
                         if want_basis:
                             # Both controls use the same exact image and cache. Only
                             # describe the alternate endpoints, never render them here.
