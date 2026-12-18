@@ -12,6 +12,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   let displayed=null,compositionError=null,selectionError=null,canceling=null,pendingResultKey=null;
   let warming=null,quickPending=null,quickRunning=false,settled=false;
   let strengthControl='reduction';
+  let applyingJob=null;
   const applied=[];
   function related(doc,source) {
     const parent=applied.find(record=>record.docID===doc.id && record.layerID===source.id);
@@ -427,13 +428,17 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       while(true) {
         const state=await api('/jobs/'+created.id);
         if(state.state==='done') {done=true;return state.result;}
-        if(state.state==='canceled') return null;
+        if(state.state==='canceled') {
+          if(applyingJob===created.id) throw new Error('星点加工已取消。');
+          return null;
+        }
         if(state.state==='error') throw new Error(state.error);
         if(box && !checking && (frame.region || (!attempted && same(state.region)))) {
           checking=true;
           refine().catch(()=>{attempted=true;}).finally(()=>{checking=false;});
         }
-        if(!paused && !selectionError && currentPage()==='process' && desired?.key===key) {report(state.progress);status(state.message || '正在更新全分辨率预览…');}
+        if(applyingJob===created.id) report(state.progress);
+        else if(!paused && !selectionError && currentPage()==='process' && desired?.key===key) {report(state.progress);status(state.message || '正在更新全分辨率预览…');}
         await new Promise(resolve=>setTimeout(resolve,150));
       }
     } finally {
@@ -444,7 +449,11 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   function startWorker() {
     if(worker || !settled || paused || selectionError || isBusy() || currentPage()!=='process') return;
     settled=false;
-    worker=render().catch(e=>{failedKey=runningKey;if(!selectionError && currentPage()==='process' && desired?.key===runningKey) {status(e.message || String(e),true);previewHint();}}).finally(()=>{
+    worker=render().catch(e=>{
+      failedKey=runningKey;
+      if(applyingJob) throw e;
+      if(!selectionError && currentPage()==='process' && desired?.key===runningKey) {status(e.message || String(e),true);previewHint();}
+    }).finally(()=>{
       worker=null;
       if(settled && (!desired || desired.key!==failedKey)) startWorker();
     });
@@ -471,7 +480,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(basisKey(target)) request[basisMode(target)+'Basis']=true;
       const result=await process(request,target);
       if(!result) return;
-      if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) {await remove(result.image);return;}
+      if((paused && !applyingJob) || selectionError || currentPage()!=='process' || desired?.key!==target.key) {await remove(result.image);return;}
       if(target.doc.activeHistoryState.id!==target.history) {await remove(result.image);schedule();return;}
       const previous=last;
       last={key:target.key,sourceKey:target.info.sourceKey,encoding:target.info.starEncoding,result};
@@ -503,9 +512,14 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   $('processReset').addEventListener('click',reset);
   $('processNatural').addEventListener('click',()=>preset('reduction'));
   $('processSoft').addEventListener('click',()=>preset('glow'));
-  $('processExecute').addEventListener('click',()=>run(async()=>{
-    const target=selection(),blend=value('processBlend');
-    const initialBackground=background();
+  $('processExecute').addEventListener('click',()=>run(async({target,blend,initialBackground})=>{
+    function checkedBackground() {
+      const backdrop=background();
+      if(selection().key!==target.key || backdrop?.layer.id!==initialBackground?.layer.id || value('processBlend')!==blend)
+        throw new Error('来源图层或参数已变化，请确认后重新应用。');
+      return backdrop;
+    }
+    checkedBackground();
     let output,result,temporary=false;
     try {
       if(target.enabled) {
@@ -517,9 +531,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         result=last?.key===target.key?last.result:await job(starRequest(target));
         temporary=result!==last?.result;
       }
-      const backdrop=background();
-      if(selection().key!==target.key || backdrop?.layer.id!==initialBackground?.layer.id || value('processBlend')!==blend)
-        throw new Error('来源图层或参数已变化，请确认后重新应用。');
+      const backdrop=checkedBackground();
       const family=related(target.doc,target.layer);
       const composition=await native(()=>host.applyStarResult({doc:target.doc,source:target.layer,background:backdrop?.layer,
         history:target.history,blend,result,meta,previous:family.records.map(record=>record.rootID)},api,report));
@@ -536,7 +548,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     } finally {
       if(temporary) await remove(result?.image);
     }
-  }));
+  },true));
   reset();updateActions();
   return {updateActions,previewDocumentID:()=>previewState?.docID,isModalBusy:()=>modalBusy,
     relationFor(doc,layer) {
@@ -558,7 +570,18 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     },
     pageChanged(){if(currentPage()!=='process'){clearPending();++compositionVersion;compositionKey=null;cancel();}else schedule();},
     sync(next,old){if(next?.id!==old?.id || next?.history!==old?.history) schedule();},
-    async pause(){paused=true;clearPending();++compositionVersion;compositionKey=null;cancel();await worker;await nativeQueue;},
+    async pause(applyStars=false){
+      const snapshot=applyStars?{target:selection(),blend:value('processBlend'),initialBackground:background()}:null;
+      paused=true;clearPending();++compositionVersion;compositionKey=null;
+      // The preview job already computes the exact full result. Do not
+      // throw that work away when Apply needs this same source revision.
+      if(snapshot && jobID && jobID!==canceling && runningKey===snapshot.target.key && desired?.key===runningKey) {
+        applyingJob=jobID;clearRegion();status('正在完成本次全分辨率计算…');
+      } else cancel();
+      try {await worker;}
+      finally {applyingJob=null;await nativeQueue;}
+      return snapshot;
+    },
     resume(){paused=false;schedule();}};
 }
 module.exports={setup};

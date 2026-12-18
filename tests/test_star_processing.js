@@ -132,9 +132,9 @@ function processingHarness(setupOverrides={}) {
   const options={api,status:(message,error)=>calls.status.push({message,error}),report(){},selectedLayer,
     useActive:id=>{values[id]=11;},value:id=>values[id],refresh(){},currentPage:()=>'process',ensureService:async()=>{},isBusy:()=>busy,
     job:async request=>{const {id}=await api('/jobs',request);harness.finish(id);return jobs.get(id).result;},
-    run:async action=>{
+    run:async (action,applyStars)=>{
       busy=true;for(const el of elements.values())el.disabled=true;
-      try{await ui.pause();await action();}finally{busy=false;for(const el of elements.values())el.disabled=false;ui.updateActions();ui.resume();}
+      try{await action(await ui.pause(applyStars));}finally{busy=false;for(const el of elements.values())el.disabled=false;ui.updateActions();ui.resume();}
     },...setupOverrides};
   ui=context.module.exports.setup(options);harness.ui=ui;
   harness.emit=(id,event,value)=>{if(value!==undefined){if(id in values)values[id]=value;else document.getElementById(id).value=value;}return document.getElementById(id).listeners[event]?.();};
@@ -432,15 +432,39 @@ test('a failed full render never leaves a partial frame on screen',async()=>{
   assert.doesNotMatch(h.hint(),/局部已精算/);assert.match(h.hint(),/全图计算失败/);
 });
 
-test('applying while a partial frame is shown always requests the exact complete result',async()=>{
+test('apply while a region is showing waits for the matching full job without recomputing',async()=>{
   const h=await regionHarness();
   await h.tick(150);assert.equal(h.shown.length,1);
+  const results=[],applyStar=h.host.applyStarResult;
+  h.host.applyStarResult=async(...args)=>{results.push(args[0].result.image);return applyStar(...args);};
   const apply=h.emit('processExecute','click');
-  await h.flush();await h.tick(150);await apply;
-  const exact=h.jobs.get('job3').request;
-  assert.equal(exact.settings.reduction.strength,.62);
-  assert.equal(exact.previewRegion,undefined);
-  assert.equal(h.calls.applied.length,1);
+  await h.flush();await h.tick(150);
+  assert.equal(h.jobs.get('job2').cancel,undefined);
+  assert.equal(h.calls.outputs.length,0);
+  await h.complete('job2');await apply;
+  assert.equal(h.calls.jobs.length,2);
+  assert.deepEqual(results,['resultjob2']);
+  assert.deepEqual(h.removed,[90]);
+  assert.equal(h.images.has('resultjob2'),true);
+  assert.equal(h.images.has('resultjob1'),false);
+  assert.deepEqual(h.calls.unsafeDeletes,[]);
+});
+
+for(const mode of ['source','history','background','blend','error','cancel']) test('never apply across a changed or failed in-flight job: '+mode,async()=>{
+  const h=await regionHarness();
+  const apply=h.emit('processExecute','click');
+  const rejected=assert.rejects(apply,mode==='error'?/Broken frame/:mode==='cancel'?/取消/:/已变化/);
+  await h.flush();
+  if(mode==='source') h.values.processSource=13;
+  if(mode==='history') h.doc.activeHistoryState.id++;
+  if(mode==='background') h.values.processBackground=13;
+  if(mode==='blend') h.values.processBlend='lighten';
+  if(mode==='error') h.jobs.get('job2').error='Broken frame';
+  h.finish('job2',mode==='error'?'error':mode==='cancel'?'canceled':'done');
+  await h.tick(150);await rejected;
+  assert.equal(h.calls.outputs.length,0);
+  assert.equal(h.calls.jobs.length,2);
+  assert.deepEqual(h.calls.unsafeDeletes,[]);
 });
 
 test('resuming a gesture while refining waits for the latest quiet interval before restarting',async()=>{

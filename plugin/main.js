@@ -328,11 +328,15 @@ async function job(request, started=()=>{}) {
     await new Promise(resolve=>setTimeout(resolve, 700));
   }
 }
-async function run(action) {
+async function run(action,applyStars=false) {
   if (busy) return;
   busy=true;
   for (const e of document.querySelectorAll('button,input,sp-picker')) e.disabled=true;
-  try { await processUI?.pause(); await ensureService(); await action(); }
+  try {
+    const snapshot=await processUI?.pause(applyStars);
+    await ensureService();
+    if(applyStars) await action(snapshot);else await action();
+  }
   catch(e) { status(e.message || String(e), true); console.error(e); }
   finally { busy=false; for (const e of document.querySelectorAll('button,input,sp-picker')) e.disabled=false; updateActions(); processUI?.resume(); }
 }
