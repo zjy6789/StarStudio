@@ -171,12 +171,23 @@ async function putBand(doc,layer,meta,raw,y,rows,left=0) {
   finally {imageData.dispose();}
 }
 
+// Normal opacity interpolates document RGB values only when Photoshop's
+// optional gamma-corrected blending is off. Never change the user's setting.
+async function documentBlending() {
+  try {
+    const [settings]=await action.batchPlay([{_obj:'get',_target:[{_property:'colorSettings'},
+      {_ref:'application',_enum:'ordinal',_value:'targetEnum'}],_options:{dialogOptions:'silent'}}],{});
+    return settings.colorSettings?.RGBBlendGamma===false;
+  } catch(_) {return false;}
+}
+
 // Only a disposable Photoshop preview may host interpolation layers.
 // Fetch outside executeAsModal. Two packed RGB16 images fit within 300 MiB
 // for the 24 MP case. Larger images keep the regular full-precision path.
 async function readStarBasis(image,meta,api,isCurrent,neutral=false,exact=null) {
   const {width,height}=meta;
-  if(meta.size!==16 || meta.components!==4 || width*height*12>300*1024*1024) return null;
+  if(meta.size!==16 || meta.components!==4 || width*height*12>300*1024*1024 ||
+     !isCurrent() || !await documentBlending()) return null;
   const step=Math.min(512,Math.floor(2000000/width)),bands=[[],[]];
   if(exact) {
     const stripe=writeRows(meta);
@@ -308,6 +319,7 @@ async function showStarBasis(state,strength,isCurrent) {
   return core.executeAsModal(async context=>{
     const doc=app.activeDocument;
     if(!isCurrent() || !doc || !ownsStarPreview(state,doc) || context.isCancelled) return false;
+    if(!basis.visible && (!await documentBlending() || !isCurrent() || context.isCancelled)) return false;
     // Keep the first visible state as an anchor, and replace only our own
     // most recent opacity step on the disposable document. Never rewind a
     // user edit. Hosts using non-linear history retain superseded states.

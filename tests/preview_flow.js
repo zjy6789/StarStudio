@@ -18,7 +18,8 @@ doc.duplicate=async(...args)=>{
   tab.createLayer=async options=>Object.assign(await create(options),{opacity:100,fillOpacity:100});
   return tab;
 };
-action.batchPlay=async()=>[
+action.batchPlay=async requests=>requests[0]._target[0]._property==='colorSettings'?
+  [{colorSettings:{RGBBlendGamma:false}}]:[
   {viewInfo:{visible:true,tabGroupPartKind:'tabItem',activeView:{globalBounds:{left:0,top:0,
     right:Math.min(1920,width/3),bottom:Math.min(1080,height/3)}}}},
   {viewTransform:[1,0,0,1,Math.floor(width/3),Math.floor(height/3)]},{zoom:{_value:1}}];

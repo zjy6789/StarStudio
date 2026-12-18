@@ -376,6 +376,29 @@ async function warmBasis(h) {
   return {state,doc,bands};
 }
 
+test('gamma-corrected or unknown Normal blending keeps the exact result and skips endpoint downloads',async()=>{
+  for(const value of [true,undefined,1,'false','error']) {
+    const h=setup();
+    h.action.batchPlay=async requests=>{
+      assert.equal(requests.length,1);assert.equal(requests[0]._obj,'get');
+      assert.equal(requests[0]._target[0]._property,'colorSettings');
+      assert.equal(requests[0]._target[1]._ref,'application');
+      if(value==='error') throw Error('no such property');
+      return [{colorSettings:{RGBBlendGamma:value}}];
+    };
+    const read=await h.host.readStarBasis('test',h.meta,h.api,()=>true);
+    assert.equal(read,null);assert.equal(h.reads(),0);
+  }
+});
+
+test('a color-settings change after warm-up prevents a new gesture, with no edit or history step',async()=>{
+  const h=setup(),{state}=await warmBasis(h),before=h.history.length;
+  h.action.batchPlay=async()=>[{colorSettings:{RGBBlendGamma:true}}];
+  assert.equal(await h.host.showStarBasis(state,.5,()=>true),false);
+  assert.equal(h.history.length,before);assert.equal(state.basis.group.visible,false);
+  assert.equal(state.basis.effect.visible,true);
+});
+
 test('warm RGB16 reduction only adjusts one native opacity, keeps A/B and returns to exact pixels',async()=>{
   const h=setup(),{state,doc}=await warmBasis(h);
   const {group,high,effect}=state.basis;
@@ -413,6 +436,7 @@ function fakeView(h,doc) {
   const viewTransform=[1.25,0,0,1.25,2032.5,1400];
   const zoom={_value:1};
   h.action.batchPlay=async requests=>{
+    if(requests[0]._target[0]._property==='colorSettings') return [{colorSettings:{RGBBlendGamma:false}}];
     assert.deepEqual(Array.from(requests,r=>r._target[0]._property),['viewInfo','viewTransform','zoom']);
     assert.ok(requests.every(r=>r._target[1]._id===doc.id));
     return [{viewInfo},{viewTransform},{zoom}];

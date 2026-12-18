@@ -9,7 +9,7 @@ function setup(size=16) {
     LayerKind:{NORMAL:'pixel',SMARTOBJECT:'smartObject'},
     BlendMode:{NORMAL:'normal',LIGHTEN:'lighten',SCREEN:'screen',COLORDODGE:'colorDodge',LINEARDODGE:'linearDodge',LIGHTERCOLOR:'lighterColor',LINEARLIGHT:'linearLight'},
     ElementPlacement:{PLACEBEFORE:'placeBefore'}};
-  const app={documents:[],activeDocument:null},action={};
+  const app={documents:[],activeDocument:null},action={batchPlay:async()=>[{colorSettings:{RGBBlendGamma:false}}]};
   function layer(doc,name,kind='pixel') {
     const item={id:nextID++,name,kind,visible:false,opacity:75,blendMode:'normal',
       delete:async()=>{
