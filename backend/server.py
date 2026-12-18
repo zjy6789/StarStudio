@@ -309,17 +309,14 @@ class Store:
                                 raise ValueError("蒙版结果已失效，请重新生成")
                             job["result"] = save_mask(self.get(image_id), self.protection_masks[image_id], request["output"], canceled)
                     elif operation == "processStars":
-                        from .star_processing import process_stars, curve_values
+                        from .star_processing import process_stars, curve_values, processing_source
                         if job.get("cancel"):
                             job["state"] = "canceled"
                             return
                         job["message"] = "正在加工星点…"
                         scale = float(request.get("scale", 1))
                         encoding = request.get("starEncoding", "black")
-                        source = (request["image"], scale, encoding)
-                        if self.processing_cache.get("source") != source:
-                            self.processing_cache.clear()
-                            self.processing_cache["source"] = source
+                        processing_source(self.processing_cache, request["image"], scale, encoding)
                         options = {"encoding": encoding} if encoding != "black" else {}
                         options["canceled"] = lambda: job.get("cancel", False)
                         purpose = "star-source" if encoding == "signed" and self.images[request["image"]]["purpose"] == "star-source" else "image"

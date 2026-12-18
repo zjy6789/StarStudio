@@ -91,6 +91,62 @@ def test_reduction_shrinks_and_preserves_hue(tmp_path):
     np.testing.assert_array_equal(result[..., 3], image[..., 3])
 
 
+@pytest.mark.parametrize('encoding', ['black', 'gray', 'signed'])
+def test_reduction_cache_reuses_morphology_and_keeps_exact_pixels(tmp_path, encoding, monkeypatch):
+    from backend import star_processing as stars
+    image = np.random.default_rng(14).random((67, 71, 4), dtype=np.float32)
+    image[0, :, 3] = 0
+    if encoding == 'signed':
+        image[..., :3] -= .3
+    cache, calls = {}, []
+    erode = stars.eroded_luminance
+    def count(lum, radius):
+        calls.append(radius)
+        return erode(lum, radius)
+    monkeypatch.setattr(stars, 'eroded_luminance', count)
+    for params in [dict(strength=.1), dict(strength=.75), dict(protect=.65),
+                   dict(threshold=.03), dict(radius=2.3)]:
+        settings = {'reduction': dict(enabled=True, **params)}
+        actual, _ = process_stars(image, settings, tmp_path, encoding=encoding, cache=cache)
+        with monkeypatch.context() as fresh:
+            fresh.setattr(stars, 'eroded_luminance', erode)
+            expected, _ = process_stars(image, settings, tmp_path, encoding=encoding)
+        np.testing.assert_array_equal(actual, expected)
+    assert calls == [1, 2.3]
+    assert set(cache) == {'reduction'}
+    assert cache['reduction']['eroded'].shape == image.shape[:2]
+
+
+def test_cancelled_erosion_does_not_cache_a_partial_result(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    done = threading.Event()
+    cache = {}
+    def erode(lum, radius):
+        done.set()
+        return lum
+    monkeypatch.setattr(stars, 'eroded_luminance', erode)
+    with pytest.raises(InterruptedError):
+        process_stars(star_image(), {'reduction': dict(enabled=True)}, tmp_path,
+                      cache=cache, canceled=done.is_set)
+    assert 'reduction' not in cache
+
+
+def test_processing_source_lifetime_and_monochrome_cache(tmp_path):
+    from backend.star_processing import processing_source
+    image = np.random.default_rng(8).random((43, 29, 1), dtype=np.float32)
+    cache = {}
+    opts = {'reduction': dict(enabled=True, strength=.25)}
+    for amount in (.25, .88, .63):
+        opts['reduction']['strength'] = amount
+        result, _ = process_stars(image, opts, tmp_path, cache=processing_source(cache, 'upload1'))
+        expected, _ = process_stars(image, opts, tmp_path)
+        np.testing.assert_array_equal(result, expected)
+    for source in [('upload2', 1, 'black'), ('upload2', .5, 'black'), ('upload2', .5, 'gray')]:
+        cache['glow'] = object()
+        processing_source(cache, *source)
+        assert cache == {'source': source}
+
+
 def test_glow_selects_bright_sources_radius_and_range(tmp_path):
     image = np.zeros((192, 192, 4), dtype=np.float32)
     image[..., 3] = 1

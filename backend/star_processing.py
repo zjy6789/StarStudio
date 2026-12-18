@@ -39,6 +39,15 @@ def check_cancel(canceled):
         raise InterruptedError('星点加工已取消')
 
 
+def processing_source(cache, source_id, scale=1., encoding='black'):
+    """Bind transient stages to one immutable upload or file revision."""
+    source = (source_id, scale, encoding)
+    if cache.get('source') != source:
+        cache.clear()
+        cache['source'] = source
+    return cache
+
+
 def number(options, key, default, low, high):
     value = float(options.get(key, default))
     if not np.isfinite(value) or not low <= value <= high:
@@ -221,6 +230,8 @@ def eroded_luminance(lum, radius):
         kernel = (x*x+y*y <= r*r).astype(np.uint8)
         return cv2.erode(lum, kernel, borderType=cv2.BORDER_REFLECT_101)
     low = int(np.floor(radius))
+    if radius == low:
+        return erode(low)
     return erode(low)*(1-(radius-low))+erode(low+1)*(radius-low)
 
 
@@ -265,10 +276,28 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         radius = number(reduction, 'radius', 1, .1, 8)*scale
         threshold = number(reduction, 'threshold', .01, 0, 1)
         protect = number(reduction, 'protect', .8, .01, 1)
-        lum = luminance(rgb)
+        # One immutable source per cache (see processing_source). Only the
+        # preceding shape correction and radius affect the erosion target.
+        key = (radius, json.dumps(coma, sort_keys=True) if coma.get('enabled') else None)
+        cached = cache.get('reduction') if cache is not None else None
+        if cached and cached['key'] == key:
+            lum, eroded = cached['lum'], cached['eroded']
+        else:
+            if cache is not None:
+                cache.pop('reduction', None)
+            cached = None
+            lum = luminance(rgb)
+            if n == 1:
+                # luminance(gray) aliases the RGB workspace mutated below.
+                lum = lum.copy()
+            eroded = eroded_luminance(lum, radius)
+            check_cancel(canceled)
+            if cache is not None and lum.nbytes+eroded.nbytes <= 256*1024**2:
+                cache['reduction'] = dict(key=key, lum=lum, eroded=eroded)
         weight = smooth((lum-threshold)/.03)*(1-smooth((lum-protect)/max(1-protect, .001)))
-        target = lum+(eroded_luminance(lum, radius)-lum)*weight*amount
+        target = lum+(eroded-lum)*weight*amount
         rgb *= np.divide(target, lum, out=np.ones_like(lum), where=lum > 1e-12)[..., None]
+        del lum, eroded, weight, target, cached
     progress(.4)
     check_cancel(canceled)
     curve = settings.get('curve', {})
