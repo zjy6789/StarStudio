@@ -113,6 +113,21 @@ class Store:
         if self.processing_cache.get("source", (None,))[0] == key:
             self.processing_cache.clear()
 
+    def release_images(self):
+        """Release only this worker's handles, after its request threads have drained."""
+        if any(job['state'] in ('running', 'queued') for job in self.jobs.values()):
+            return
+        for key in list(self.images):
+            if key in self.images:  # A dependent model can release its candidate too.
+                try:
+                    self.delete(key)
+                except OSError:
+                    print('Could not release a temporary image.', flush=True)
+        try:
+            self.path.rmdir()  # Only succeeds on an empty session directory.
+        except OSError:
+            pass
+
     def image_band(self, key, purpose, y, rows, fmt):
         with self.basis_lock:
             image = self.get(key, purpose)
@@ -669,13 +684,16 @@ def main():
     config = json.loads((ROOT / "plugin/bridge.json").read_text(encoding="utf-8"))
     folder = ROOT / "artifacts/jobs" / time.strftime("%Y%m%d-%H%M%S")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    # server_close must wait for any last image read/upload before unmapping.
+    server.daemon_threads = False
+    Handler.timeout = max(10, args.idle_seconds)
     server.token = config["token"]
     server.store = Store(folder)
     server.last_activity = time.monotonic()
     def idle_exit():
         while True:
             time.sleep(min(5, args.idle_seconds))
-            working = any(j["state"] in ("running", "queued") for j in server.store.jobs.values())
+            working = any(j["state"] in ("running", "queued") for j in list(server.store.jobs.values()))
             if not working and time.monotonic()-server.last_activity > args.idle_seconds:
                 print("Panel disconnected; stopping idle component.", flush=True)
                 server.shutdown()
@@ -684,6 +702,7 @@ def main():
     print(f"Star Layers bridge listening on 127.0.0.1:{args.port}", flush=True)
     server.serve_forever()
     server.server_close()
+    server.store.release_images()
 
 
 if __name__ == "__main__":

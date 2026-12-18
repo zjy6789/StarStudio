@@ -854,9 +854,27 @@ def test_processing_cache_tracks_one_source_and_releases_deleted_input(tmp_path,
     assert store.processing_cache == {}
 
 
+def test_exit_keeps_live_work_and_releases_only_owned_files(tmp_path):
+    store = Store(tmp_path / "session")
+    image = np.zeros((10, 12, 4), np.float32)
+    source = store.save(image)
+    result = store.save_star_result(image.copy())
+    candidate = store.save(image)
+    store.denoise_models[source] = {'candidate': {'image': candidate}}
+    store.jobs['work'] = {'state': 'running'}
+    store.release_images()
+    assert store.get(result).shape == image.shape and store.get(source).shape == image.shape
+    store.jobs['work']['state'] = 'done'
+    store.release_images()
+    assert not store.images and not store.path.exists() and not store.resident_bytes
+
+
 def test_component_stays_alive_for_panel_then_exits_without_client(tmp_path):
     root = Path(__file__).resolve().parents[1]
     config = {"token": "lifecycle-test-token"}
+    other = tmp_path / "artifacts/jobs/older/keep.npy"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b'other session')
     (tmp_path / "plugin").mkdir()
     (tmp_path / "plugin/bridge.json").write_text(json.dumps(config), encoding="utf-8")
     (tmp_path / "plugin/manifest.json").write_bytes((root / "plugin/manifest.json").read_bytes())
@@ -877,6 +895,15 @@ def test_component_stays_alive_for_panel_then_exits_without_client(tmp_path):
                 time.sleep(.1)
         else:
             raise AssertionError("Test component did not start")
+        create = urllib.request.Request(f"http://127.0.0.1:{port}/images",
+                                        data=b'{"width":24,"height":24,"components":4}',
+                                        headers={"X-Star-Token": config["token"]})
+        with urllib.request.urlopen(create, timeout=2) as response:
+            image_id = json.load(response)["id"]
+        # The panel may vanish during an upload. Clean the map, never the folder tree.
+        cache, = (tmp_path / "artifacts/jobs").glob(f"*/{image_id}.npy")
+        keep = cache.with_name("not-in-store.npy")
+        keep.write_bytes(b'not a preview cache')
         for body in [b"{}", b"null", b"[]"]:
             bad = urllib.request.Request(f"http://127.0.0.1:{port}/jobs", data=body,
                                          headers={"X-Star-Token": config["token"]})
@@ -889,6 +916,8 @@ def test_component_stays_alive_for_panel_then_exits_without_client(tmp_path):
                 assert json.load(response)["ok"]
             assert process.poll() is None
         assert process.wait(timeout=5) == 0
+        assert other.read_bytes() == b'other session' and keep.read_bytes() == b'not a preview cache'
+        assert not cache.exists()
     finally:
         if process.poll() is None:
             process.terminate()
