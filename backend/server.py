@@ -26,6 +26,7 @@ class Store:
     def __init__(self, path):
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
+        self.session = uuid.uuid4().hex
         self.images, self.jobs = {}, {}
         self.worker = threading.Lock()
         self.basis_lock = threading.Lock()
@@ -528,7 +529,7 @@ class Handler(BaseHTTPRequestHandler):
             parts = path.path.strip("/").split("/")
             q = {k: v[0] for k, v in parse_qs(path.query).items()}
             if self.command == "GET" and parts == ["health"]:
-                self.reply({"ok": True, "version": VERSION})
+                self.reply({"ok": True, "version": VERSION, "session": store.session})
                 return
             length = int(self.headers.get("Content-Length", 0))
             if length < 0 or length > 64*1024*1024:

@@ -12,7 +12,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   let displayed=null,compositionError=null,selectionError=null,canceling=null,pendingResultKey=null;
   let warming=null,quickPending=null,quickRunning=false,settled=false;
   let strengthControl='reduction';
-  let applyingJob=null;
+  let applyingJob=null,session=null;
   const applied=[];
   function related(doc,source) {
     const parent=applied.find(record=>record.docID===doc.id && record.layerID===source.id);
@@ -560,6 +560,18 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   },true));
   reset();updateActions();
   return {updateActions,previewDocumentID:()=>previewState?.docID,isModalBusy:()=>modalBusy,
+    serviceSession(id) {
+      if(!id || id===session) return;
+      if(session) {
+        // A restarted worker has an empty store. Forget its handles, but
+        // retain ownership of the Photoshop document for the next render.
+        ++compositionVersion;compositionKey=null;pendingResultKey=null;
+        warming=null;quickPending=null;failedKey=null;meta=null;last=null;
+        if(previewState?.basis) previewState.basis.key=null;
+        clearRegion();
+      }
+      session=id;
+    },
     relationFor(doc,layer) {
       const record=applied.find(item=>item.docID===doc.id && item.layerID===layer.id && item.depth===doc.bitsPerChannel);
       return record?{encoding:record.encoding,mode:record.mode}:null;

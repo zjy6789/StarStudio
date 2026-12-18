@@ -239,13 +239,18 @@ function useActive(id) {
   if (index<0) throw new Error('请选择像素图层或智能对象。');
   $(id).selectedIndex=index;
 }
+async function connectService() {
+  const info=await api('/health');
+  processUI?.serviceSession(info.session);
+  serviceReady=true;
+}
 async function ensureService() {
-  try { await api('/health'); serviceReady=true; return; } catch(e) { serviceReady=false; }
+  try { await connectService(); return; } catch(e) { serviceReady=false; }
   status('正在准备图像处理…');
   const error=await require('uxp').shell.openPath(config.launcher,'启动星点处理组件，仅在使用插件期间后台运行，不会设置开机自启。');
   if(error) throw new Error('未能启动图像处理组件：'+error);
   for(let i=0;i<30;i++) {
-    try { await api('/health'); serviceReady=true; return; }
+    try { await connectService(); return; }
     catch(e) { if(i===29) throw new Error('图像处理组件启动失败，请检查 artifacts/bridge-background.log。'); }
     await new Promise(resolve=>setTimeout(resolve,500));
   }

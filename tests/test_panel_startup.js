@@ -36,7 +36,7 @@ function panel(options={}) {
     write:async value=>calls.writes.push(JSON.parse(value))};
   const storage={getDataFolder:async()=>({getEntries:async()=>options.fresh?[]:[settings],createFile:async()=>settings}),
     getFileForOpening:async()=>{if(h.fileGate)await h.fileGate;return h.chosenFile;}};
-  const processUI={updateActions(){},pause:async()=>{calls.pause++;},resume:()=>{calls.resume++;},
+  const processUI={updateActions(){},serviceSession:id=>{h.session=id;},pause:async()=>{calls.pause++;},resume:()=>{calls.resume++;},
     isModalBusy:()=>h.modalBusy,previewDocumentID:()=>h.previewID,pageChanged:()=>{calls.pages++;},
     sync:(next,old)=>calls.sync.push({next:plain(next),old:plain(old)})};
   let stackSetups=0,processSetups=0,prepareSetups=0;
@@ -54,7 +54,7 @@ function panel(options={}) {
       if(route==='/starnet-info' && h.modelError)throw new Error(h.modelError);
       if(route==='/starnet-discover' && h.discoveryGate)await h.discoveryGate;
       if(route==='/jobs')h.jobRequest=JSON.parse(requestOptions.body);
-      const data=route==='/starnet-info'?(options.infoByPath?.[JSON.parse(requestOptions.body).executable]||h.modelInfo):route==='/starnet-discover'?h.candidate:{ok:true,version:'0.6.0'};
+      const data=route==='/starnet-info'?(options.infoByPath?.[JSON.parse(requestOptions.body).executable]||h.modelInfo):route==='/starnet-discover'?h.candidate:{ok:true,version:'0.6.0',session:'worker1'};
       return {ok:true,json:async()=>route==='/jobs'?{id:'extract-job'}:route==='/jobs/extract-job'?(h.jobState || {state:'done',progress:1,result:{background:'bg',stars:'stars',provider:'test',starEncoding:h.jobRequest.preserveModelBackground?h.jobRequest.starEncoding:'black'}}):data};
     },
     require:name=>{
@@ -334,6 +334,7 @@ test('startup launches on demand and waits for health before enabling actions',a
   assert.equal(h.get('extract').disabled,true);assert.equal(h.calls.resume,0);
   await h.timeout(500);
   assert.equal(h.get('extract').disabled,false);assert.equal(h.calls.resume,1);
+  assert.equal(h.session,'worker1');
   assert.equal(h.get('stride').selectedIndex,1);assert.equal(h.calls.errors.length,0);
 });
 

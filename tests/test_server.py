@@ -338,7 +338,9 @@ def test_jobs_http_rejects_bad_bodies_and_recovers(tmp_path):
                                         headers={"X-Star-Token": server.token})
         with urllib.request.urlopen(health, timeout=3) as response:
             manifest = json.loads((Path(__file__).resolve().parents[1] / "plugin/manifest.json").read_text(encoding="utf-8"))
-            assert json.load(response) == {"ok": True, "version": manifest["version"]}
+            session = server.store.session
+            assert json.load(response) == {"ok": True, "version": manifest["version"], "session": session}
+            assert session and session != server.token and session != Store(tmp_path / "next").session
     finally:
         server.shutdown(); server.server_close(); thread.join(timeout=3)
 

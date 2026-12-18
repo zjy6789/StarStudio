@@ -134,7 +134,7 @@ function processingHarness(setupOverrides={}) {
     job:async request=>{const {id}=await api('/jobs',request);harness.finish(id);return jobs.get(id).result;},
     run:async (action,applyStars)=>{
       busy=true;for(const el of elements.values())el.disabled=true;
-      try{await action(await ui.pause(applyStars));}finally{busy=false;for(const el of elements.values())el.disabled=false;ui.updateActions();ui.resume();}
+      try{const snapshot=await ui.pause(applyStars);await options.ensureService();await action(snapshot);}finally{busy=false;for(const el of elements.values())el.disabled=false;ui.updateActions();ui.resume();}
     },...setupOverrides};
   ui=context.module.exports.setup(options);harness.ui=ui;
   harness.emit=(id,event,value)=>{if(value!==undefined){if(id in values)values[id]=value;else document.getElementById(id).value=value;}return document.getElementById(id).listeners[event]?.();};
@@ -152,6 +152,27 @@ function processingHarness(setupOverrides={}) {
   };
   return harness;
 }
+
+test('reconnecting to another worker forgets old image handles before preview or direct Apply',async()=>{
+  for(const apply of [true,false]) {
+    let session='first';
+    const h=processingHarness({ensureService:async()=>h.ui.serviceSession(session)});
+    await h.enableGlow();h.finish('job1');await h.tick(150);
+    await h.ui.pause();h.ui.serviceSession(session);h.ui.resume();await h.tick(180);
+    assert.equal(h.calls.uploads.length,1);assert.equal(h.calls.jobs.length,1);
+    h.images.clear();session='next';
+    if(apply) await h.emit('processExecute','click');
+    else {
+      await h.ui.pause();h.ui.serviceSession(session);h.ui.resume();await h.tick(180);
+      h.finish('job2');await h.tick(150);
+    }
+    assert.equal(h.calls.uploads.length,2);assert.equal(h.calls.jobs.length,2);
+    assert.equal(h.calls.jobs[1].request.image,h.calls.uploads[1].id);
+    assert.deepEqual(h.calls.deleted,[]);
+    if(apply) assert.equal(h.calls.applied.length,1);
+    else assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  }
+});
 
 test('gray correction layers send their encoding and retain Linear Light in preview and output',async()=>{
   const h=processingHarness();h.layers.get(11).blendMode='linearLight';h.values.processBlend='linearLight';
