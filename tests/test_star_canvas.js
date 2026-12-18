@@ -26,7 +26,7 @@ function setup(size=16) {
     return item;
   }
   function document(name) {
-    const doc={id:nextID++,name,width:2048,height:8,bitsPerChannel:size,profile:'Unregistered embedded ICC',layers:[],
+    const doc={id:nextID++,name,width:2048,height:8,bitsPerChannel:size,profile:'Unregistered embedded ICC',layers:[],activeHistoryState:{id:1},
       createLayer:async options=>{const fresh=layer(doc,options.name);doc.layers.unshift(fresh);app.activeDocument=doc;return fresh;},
       createLayerGroup:async options=>{
         const group=layer(doc,options.name,'group');group.layers=Array.from(options.fromLayers);
@@ -49,6 +49,7 @@ function setup(size=16) {
     },
     resumeHistory:async(snapshot,commit)=>{
       operations.push(commit===false?'rollback':'commit');
+      if(commit!==false) snapshot.doc.activeHistoryState.id++;
       if(commit===false){snapshot.doc.layers=snapshot.layers;for(let i=0;i<snapshot.layers.length;i++)Object.assign(snapshot.layers[i],snapshot.properties[i]);}
     }
   }})};
@@ -280,6 +281,83 @@ test('a stale asynchronous pixel update rolls back only preview changes',async()
   assert.deepEqual(doc.layers,originalPreviewLayers);
   assert.equal(state.image,null);assert.equal(h.source.layers.length,2);
   assert.ok(h.operations.includes('rollback'));
+});
+
+async function warmBasis(h) {
+  const state=await h.host.canvasStarPreview(null,h.result,h.meta,h.background,'screen',h.api,()=>{});
+  const doc=h.app.activeDocument;
+  const bands=await h.host.readStarBasis('processed',h.meta,async(path,body,binary)=>{
+    assert.match(path,/^\/star-basis\/processed\?end=[01]&y=0&rows=8$/);
+    assert.equal(body,undefined);assert.equal(binary,true);
+    return new Uint16Array(h.meta.width*8*3).fill(path.includes('end=1')?65535:0).buffer;
+  },()=>true);
+  state.basis=await h.host.installStarBasis(state,'r1',bands,h.meta,()=>true);
+  return {state,doc,bands};
+}
+
+test('warm RGB16 reduction only adjusts one native opacity, keeps A/B and returns to exact pixels',async()=>{
+  const h=setup(),{state,doc}=await warmBasis(h);
+  const {group,high,effect}=state.basis;
+  assert.equal(group.visible,false);assert.equal(group.blendMode,'screen');
+  assert.deepEqual(group.layers.map(l=>l.blendMode),['normal','normal']);
+  assert.equal(h.writes.length,3);
+  assert.deepEqual(h.writes.slice(1).map(w=>w.imageData.raw[0]),[0,65535]);
+  for(const w of h.writes.slice(1)) {
+    assert.equal(w.documentID,doc.id);assert.equal(w.imageData.options.components,3);
+    assert.equal(w.imageData.options.colorSpace,'RGB');assert.equal(w.replace,true);
+  }
+  for(const amount of [.05,.65,.42,1,0]) {
+    assert.equal(await h.host.showStarBasis(state,amount,()=>true),true);
+    assert.equal(high.opacity,100*amount);
+    assert.equal(effect.visible,false);assert.equal(group.visible,true);
+  }
+  assert.equal(h.writes.length,3);assert.equal(h.reads(),1);
+  assert.equal(h.source.layers.length,2);assert.equal(doc.layers.length,3);
+  const show=(s,r,b=h.background)=>h.host.canvasStarPreview(s,r,h.meta,b,'screen',h.api,()=>{});
+  const original=await show(state,null);
+  assert.equal(group.visible,false);assert.equal(effect.visible,false);
+  const again=await show(original,h.result);
+  assert.equal(h.reads(),1);assert.equal(group.visible,false);assert.equal(effect.visible,true);
+  assert.equal(await h.host.showStarBasis(again,.4,()=>true),true);
+  const exact=await show(again,{...h.result,image:'newer'});
+  assert.equal(group.visible,false);assert.equal(effect.visible,true);assert.equal(h.reads(),2);
+  assert.equal(doc.layers.filter(l=>l.kind==='group').length,1);
+  const changed=await show(exact,h.result,{...h.background,key:'newRevision'});
+  assert.equal(changed.basis,null);assert.equal(doc.layers.some(l=>l.id===group.id),false);
+});
+
+test('no late or out-of-session opacity updates and no deletion of edited layers',async()=>{
+  const h=setup(),{state,doc}=await warmBasis(h);
+  const show=()=>h.host.showStarBasis(state,.4,()=>true);
+  assert.equal(await h.host.showStarBasis(state,.4,()=>false),false);
+  assert.equal(await h.host.showStarBasis(state,1.01,()=>true),false);
+  h.app.activeDocument=h.source;assert.equal(await show(),false);
+  h.app.activeDocument=doc;doc.activeHistoryState.id++;
+  assert.equal(await show(),false);
+  assert.equal(state.basis.high.opacity,100);
+  const next=await h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{});
+  assert.equal(next.basis,null);assert.ok(doc.layers.includes(state.basis.group));
+  assert.ok(state.basis.effect.visible);assert.equal(state.basis.group.visible,false);
+});
+
+test('partial, stale or oversized preview downloads cannot start an installation',async()=>{
+  const h=setup();let reads=0,current=true;
+  const read=(meta,api)=>h.host.readStarBasis('id',meta,api,()=>current);
+  const expired=async()=>{reads++;current=false;return new ArrayBuffer(h.meta.width*8*6);};
+  assert.equal(await read({...h.meta,size:32},expired),null);
+  assert.equal(await read({...h.meta,width:7000,height:5000},expired),null);
+  assert.equal(await read(h.meta,async()=>new ArrayBuffer(20)),null);
+  assert.equal(await read(h.meta,expired),null);
+  assert.equal(reads,1);assert.equal(h.history.length,0);
+});
+
+test('canceling while installing restores the preview and releases image data',async()=>{
+  const h=setup(),{state,doc,bands}=await warmBasis(h);
+  const before=doc.layers.slice(),writes=h.writes.length;
+  await assert.rejects(h.host.installStarBasis(state,'r2',bands,h.meta,()=>h.writes.length===writes),/停止/);
+  assert.deepEqual(doc.layers,before);
+  assert.equal(h.operations.at(-1),'rollback');assert.equal(h.operations.at(-2),'dispose');
+  assert.equal(h.source.layers.length,2);
 });
 
 test('32-bit unsupported blend modes reject without converting either document',async()=>{

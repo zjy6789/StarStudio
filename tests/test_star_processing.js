@@ -248,6 +248,142 @@ test('a parameter change supersedes an in-flight native write even if the image 
   assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
 });
 
+async function reductionHarness({glow=false,overrides={},held,configure=()=>{}}={}) {
+  const h=processingHarness(overrides);
+  Object.assign(h.calls,{warm:[],quick:[],installed:[]});
+  const preview=h.host.canvasStarPreview;
+  h.host.canvasStarPreview=async(...args)=>({...await preview(...args),image:args[1]?.image});
+  h.host.readStarBasis=async(image,meta,api,current)=>{
+    h.calls.warm.push({image,meta,current});
+    if(held) await held.promise;
+    return [image];
+  };
+  h.host.installStarBasis=async(state,key,bands,meta,current)=>{
+    assert.ok(current());h.calls.installed.push(bands[0]);return {key};
+  };
+  h.host.showStarBasis=async(state,strength,current)=>{
+    h.calls.quick.push({strength,current,image:state.basis.image});return current();
+  };
+  h.values.processBackground=12;
+  configure(h);
+  h.emit('processSource','change',11);
+  if(glow) h.elements.get('glowEnabled').checked=true;
+  h.elements.get('reductionEnabled').checked=true;h.emit('reductionEnabled','change');
+  h.drag=x=>h.emit('process_reduction_strength_range','input',x);
+  h.hint=()=>h.elements.get('processPreviewHint').textContent;
+  h.complete=async id=>{
+    h.finish(id);
+    if(h.jobs.get(id).request.reductionBasis) h.jobs.get(id).result.reductionBasis=true;
+    await h.tick(150);
+  };
+  await h.tick(180);
+  await h.complete('job1');
+  return h;
+}
+
+test('a burst has one native opacity operation and one replaceable latest value, with no image traffic',async()=>{
+  const h=await reductionHarness(),gate=deferred(),show=h.host.showStarBasis;
+  assert.equal(h.jobs.get('job1').request.reductionBasis,true);
+  assert.deepEqual(h.calls.installed,['resultjob1']);assert.match(h.hint(),/已就绪/);
+  const before=h.calls.api.length,normal=h.calls.native.length;
+  h.host.showStarBasis=async(...args)=>{await show(...args);await gate.promise;return true;};
+  h.drag(.15);await h.flush();
+  for(let i=16;i<=95;i++) h.drag(i/100);
+  await h.flush();
+  assert.equal(h.calls.quick.length,1);assert.equal(h.calls.quick[0].current(),false);
+  gate.resolve();await h.flush();
+  assert.deepEqual(h.calls.quick.map(q=>q.strength),[.15,.95]);
+  assert.equal(h.calls.api.length,before);assert.equal(h.calls.native.length,normal);
+  assert.match(h.hint(),/快速预览.*精算/);
+  await h.tick(180);
+  assert.equal(h.jobs.get('job2').request.settings.reduction.strength,.95);
+  await h.complete('job2');
+  assert.match(h.hint(),/已更新.*已就绪/);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  assert.equal(h.calls.warm.length,1);
+  h.drag(.86);await h.flush();assert.equal(h.calls.quick.length,3);
+  h.drag(.95);await h.flush();await h.tick(180);
+  assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  assert.match(h.hint(),/已更新/);
+});
+
+test('reduction changes only reuse the last exact halo and refresh both endpoints after settling',async()=>{
+  const h=await reductionHarness({glow:true});
+  h.drag(.29);await h.flush();
+  assert.match(h.hint(),/辉光待更新/);
+  await h.tick(180);await h.complete('job2');
+  assert.deepEqual(h.calls.installed,['resultjob1','resultjob2']);
+  assert.doesNotMatch(h.hint(),/辉光待更新/);
+  h.drag(.25);await h.flush();assert.equal(h.calls.quick.at(-1).image,'resultjob2');
+  h.emit('process_glow_radius_range','input',20);h.drag(.2);await h.flush();
+  assert.equal(h.calls.quick.length,2);
+  await h.tick(180);await h.complete('job3');
+  assert.equal(h.calls.installed.at(-1),'resultjob3');
+  h.emit('process_reduction_protect_range','input',.55);await h.flush();
+  assert.equal(h.calls.quick.length,2);
+});
+
+test('apply during a fast frame computes the exact selected settings and never writes an endpoint',async()=>{
+  const h=await reductionHarness({glow:true});let applied;
+  const apply=h.host.applyStarResult;
+  h.host.applyStarResult=async(...args)=>{applied=args[0].result;return apply(...args);};
+  h.drag(.7);await h.flush();assert.match(h.hint(),/辉光待更新/);
+  await h.emit('processExecute','click');
+  assert.equal(h.jobs.get('job2').request.reductionBasis,undefined);
+  assert.equal(h.jobs.get('job2').request.settings.glow.enabled,true);
+  assert.equal(h.jobs.get('job2').request.settings.reduction.strength,.7);
+  assert.equal(applied.image,'resultjob2');assert.equal(h.calls.outputs.length,1);
+  assert.equal(h.calls.quick[0].current(),false);
+});
+
+for(const change of ['page','source','background','blend','original','reset','history','exact']) {
+  test('a queued quick frame loses publication rights on '+change,async()=>{
+    let page='process';
+    const h=await reductionHarness({overrides:{currentPage:()=>page}}),gate=deferred();
+    const show=h.host.showStarBasis;
+    h.host.showStarBasis=async(...args)=>{await show(...args);await gate.promise;return true;};
+    h.drag(.5);await h.flush();
+    if(change==='page') {page='stack';h.ui.pageChanged();}
+    if(change==='source') h.emit('processSource','change',13);
+    if(change==='background') h.emit('processBackground','change',13);
+    if(change==='blend') h.emit('processBlend','change','normal');
+    if(change==='original') {h.elements.get('processOriginal').checked=true;h.emit('processOriginal','change');}
+    if(change==='reset') h.emit('processReset','click');
+    if(change==='history') h.doc.activeHistoryState.id++;
+    if(change==='exact') {await h.tick(180);await h.complete('job2');}
+    assert.equal(h.calls.quick[0].current(),false);
+    gate.resolve();await h.flush();
+    assert.doesNotMatch(h.hint(),/快速预览.*精算/);
+    if(change==='exact') assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  });
+}
+
+test('slow or failed prewarming is optional, does not block switching photos or the normal renderer',async()=>{
+  const held=deferred(),h=await reductionHarness({held});
+  assert.equal(h.calls.warm.length,1);assert.equal(h.calls.installed.length,0);
+  h.emit('processSource','change',13);await h.tick(180);
+  assert.equal(h.calls.uploads.length,2);assert.equal(h.calls.warm[0].current(),false);
+  h.host.readStarBasis=async()=>{throw Error('old bridge');};
+  held.resolve();await h.complete('job2');
+  assert.equal(h.calls.installed.length,0);assert.match(h.hint(),/已更新/);
+  h.drag(.51);await h.tick(180);await h.complete('job3');
+  assert.equal(h.calls.quick.length,0);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob3');
+});
+
+test('unsupported star and composition combinations bypass basis generation',async()=>{
+  for(const configure of [
+    h=>h.doc.bitsPerChannel='thirtytwo',h=>h.doc.mode='gray',h=>h.values.processBlend='lighten',
+    h=>h.values.processBackground=null,h=>h.layers.get(11).blendMode='linearLight',h=>h.doc.width=9000,
+    h=>h.elements.get('curveEnabled').checked=true,h=>h.elements.get('colorEnabled').checked=true,
+    h=>h.elements.get('comaEnabled').checked=true
+  ]) {
+    const h=await reductionHarness({configure});
+    assert.equal(h.jobs.get('job1').request.reductionBasis,undefined);
+    assert.equal(h.calls.warm.length,0);
+  }
+});
+
 test('invisible controls of a disabled effect do not schedule another image job',async()=>{
   const h=processingHarness();await h.enableGlow();h.finish('job1');await h.tick(150);
   h.emit('process_reduction_strength_range','input',.8);

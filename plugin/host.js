@@ -99,16 +99,102 @@ async function write(doc, key, meta, name, api, report, context, existingLayer) 
       const alpha=meta.size===8?255:meta.size===16?65535:1;
       for(let i=meta.components-1;i<raw.length;i+=meta.components)raw[i]=alpha;
     }
-    const imageData = await imaging.createImageDataFromBuffer(raw, {
-      width:meta.width, height:rows, components:meta.components, colorSpace:meta.colorSpace,
-      // Pixels are already in this document's space. An empty profile inherits
-      // its embedded ICC, including profiles unavailable by registered name.
-      colorProfile:'', fullRange:true});
-    try { await imaging.putPixels({documentID:doc.id, layerID:layer.id, imageData, replace:y===0, targetBounds:{left:0,top:y}}); }
-    finally { imageData.dispose(); }
+    await putBand(doc,layer,meta,raw,y,rows);
     report((y+rows)/meta.height);
   }
   return layer;
+}
+
+async function putBand(doc,layer,meta,raw,y,rows) {
+  const imageData=await imaging.createImageDataFromBuffer(raw,{
+    width:meta.width,height:rows,components:meta.components,colorSpace:meta.colorSpace,
+    // Inherit the document's ICC, including profiles unavailable by name.
+    colorProfile:'',fullRange:true});
+  try {await imaging.putPixels({documentID:doc.id,layerID:layer.id,imageData,replace:y===0,targetBounds:{left:0,top:y}});}
+  finally {imageData.dispose();}
+}
+
+// Only a disposable Photoshop preview may host interpolation layers.
+// Fetch outside executeAsModal. Two packed RGB16 images fit within 300 MiB
+// for the 24 MP case. Larger images keep the regular full-precision path.
+async function readStarBasis(image,meta,api,isCurrent) {
+  const {width,height}=meta;
+  if(meta.size!==16 || meta.components!==4 || width*height*12>300*1024*1024) return null;
+  const step=Math.min(512,Math.floor(2000000/width)),bands=[[],[]];
+  for(let end=0;end<=1;end++) for(let y=0;y<height;y+=step) {
+    if(!isCurrent()) return null;
+    const rows=Math.min(height-y,step);
+    const buffer=await api('/star-basis/'+image+'?end='+end+'&y='+y+'&rows='+rows,undefined,true);
+    if(!isCurrent() || buffer.byteLength!==width*rows*6) return null;
+    bands[end].push({y,rows,raw:new Uint16Array(buffer)});
+  }
+  return bands;
+}
+
+async function installStarBasis(state,key,bands,meta,isCurrent) {
+  const doc=app.activeDocument;
+  if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===meta.docID || state.sourceDocID!==meta.docID ||
+     doc.width!==meta.width || doc.height!==meta.height || doc.bitsPerChannel!==constants.BitsPerChannelType.SIXTEEN ||
+     state.blend!=='screen' || !state.backgroundLayerID || !state.image) return null;
+  const basis=await transaction(doc,'准备缩星快速预览',async context=>{
+    function check() {
+      if(context.isCancelled || !isCurrent() || app.activeDocument?.id!==doc.id)
+        throw new Error('已停止准备快速预览。');
+    }
+    check();
+    const effect=doc.layers.find(l=>l.id===state.effectID);
+    if(!effect?.visible || !doc.layers.some(l=>l.id===state.backgroundLayerID && l.visible)) return null;
+    if(state.basis && state.basis.history!==doc.activeHistoryState.id) return null;
+    doc.activeLayers=[effect];
+    const ends=[];
+    for(const parts of bands) {
+      const layer=await doc.createLayer({name:ends.length?'缩星 100%':'缩星 0%'});
+      layer.blendMode=constants.BlendMode.NORMAL;layer.opacity=100;layer.visible=false;
+      for(const {raw,y,rows} of parts) {
+        check();
+        await putBand(doc,layer,{width:meta.width,components:3,colorSpace:'RGB'},raw,y,rows);
+      }
+      ends.push(layer);
+    }
+    check();
+    const [low,high]=ends;
+    const group=await doc.createLayerGroup({name:'缩星快速预览',fromLayers:[high,low]});
+    if(group.layers[0].id!==high.id || group.layers[1].id!==low.id) throw new Error('预览层顺序已变化。');
+    group.visible=false;group.blendMode=constants.BlendMode.SCREEN;
+    low.visible=true;high.visible=true;group.visible=false;
+    group.move(effect,constants.ElementPlacement.PLACEBEFORE);
+    const old=doc.layers.find(l=>l.id===state.basis?.groupID);
+    if(old) await old.delete();
+    check();
+    return {key,groupID:group.id,group,high,effect};
+  });
+  if(basis) basis.history=doc.activeHistoryState.id;
+  return basis;
+}
+
+async function showStarBasis(state,strength,isCurrent) {
+  const basis=state.basis;
+  if(!basis || !(strength>=0 && strength<=1)) return false;
+  return core.executeAsModal(async context=>{
+    const doc=app.activeDocument;
+    if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===state.sourceDocID ||
+       doc.activeHistoryState.id!==basis.history || context.isCancelled) return false;
+    // A resident frame only changes one property. Showing the group for
+    // the first time also hides the full result, with a single undo step.
+    if(!basis.visible) {
+      const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'快速缩星'});
+      try {
+        if(!isCurrent() || context.isCancelled) {
+          await context.hostControl.resumeHistory(history,false);return false;
+        }
+        basis.high.opacity=100*strength;basis.effect.visible=false;basis.group.visible=true;
+      } catch(e) {await context.hostControl.resumeHistory(history,false);throw e;}
+      await context.hostControl.resumeHistory(history);
+      basis.visible=true;
+    } else basis.high.opacity=100*strength;
+    basis.history=doc.activeHistoryState.id;
+    return true;
+  },{commandName:'快速缩星'});
 }
 
 function starBlendModes(doc) {
@@ -170,6 +256,22 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
     try {
       check();
       const originalKey=JSON.stringify([source.id,meta.layerID,meta.sourceKey || meta.id]);
+      const backgroundKey=background?background.doc.id+':'+background.layer.id+':'+(background.key || ''):null;
+      if(next.basis) {
+        const group=doc.layers.find(l=>l.id===next.basis.groupID);
+        if(!group) next.basis=null;
+        else if(next.basis.history!==doc.activeHistoryState.id) {
+          // Never discard edits someone made to the temporary group.
+          if(group.visible) group.visible=false;
+          next.basis=null;
+        } else if(next.originalKey!==originalKey || blendMode!=='screen' ||
+                  !background || next.backgroundKey!==backgroundKey) {
+          await group.delete();next.basis=null;
+        } else {
+          if(group.visible) group.visible=false;
+          next.basis={...next.basis,visible:false};
+        }
+      }
       let original=doc.layers.find(l=>l.id===next.originalID);
       let effect=doc.layers.find(l=>l.id===next.effectID);
       let obsolete=null;
@@ -200,7 +302,6 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       const stars=result?effect:original, hidden=result?original:effect;
       next.starLayerID=stars.id;next.image=result?.image ?? null;
       let backdrop=doc.layers.find(l=>l.id===next.backgroundLayerID);
-      const backgroundKey=background?background.doc.id+':'+background.layer.id+':'+(background.key || ''):null;
       if(backgroundKey!==next.backgroundKey || (background && !backdrop)) {
         if(backdrop) await backdrop.delete();
         backdrop=background?await background.layer.duplicate(doc):null;check();
@@ -222,6 +323,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       next.blend=blendMode;
       check();
       await context.hostControl.resumeHistory(history);
+      if(next.basis) next.basis.history=doc.activeHistoryState.id;
       if(!created && previous && app.documents.some(d=>d.id===previous.id)) app.activeDocument=previous;
       return next;
     } catch(error) {
@@ -481,4 +583,4 @@ async function applyStarResult({doc,source,background,blend,result,meta,previous
   });
 }
 
-module.exports = {app, core, imaging, constants, layers, findLayer, archiveLayer, documentInfo, upload, write, starBlendModes, starEncoding, setStarBlendMode, canvasStarPreview, transaction, applyStarResult, uploadSelection, applySelection, uploadBackground, canvasBackgroundPreview, applyBackgroundResult, canvasFloatPreview:canvasBackgroundPreview, applyFloatResult:applyBackgroundResult, openStackLayers};
+module.exports = {app, core, imaging, constants, layers, findLayer, archiveLayer, documentInfo, upload, write, starBlendModes, starEncoding, setStarBlendMode, canvasStarPreview, readStarBasis, installStarBasis, showStarBasis, transaction, applyStarResult, uploadSelection, applySelection, uploadBackground, canvasBackgroundPreview, applyBackgroundResult, canvasFloatPreview:canvasBackgroundPreview, applyFloatResult:applyBackgroundResult, openStackLayers};
