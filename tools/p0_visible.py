@@ -1,7 +1,7 @@
-"""Measure scripted PS canvas changes on Windows, never store screen pixels.
+"""Measure PS canvas changes on Windows, never store screen pixels.
 
-Run this in the directory containing the generated measure.psjs before launching
-the script. Samples come only from the center of a foreground P0 test document.
+Use the folder containing the generated measure.psjs for script tests, or
+--panel-at X Y on the named foreground test preview for one reduction drag.
 """
 import argparse
 import ctypes
@@ -50,8 +50,9 @@ class RegionMeter:
         self.user.ReleaseDC(None, self.src)
 
 
-def visible_trial(user, pid, title):
-    hwnd = user.GetForegroundWindow()
+def visible_trial(user, pid, title, hwnd=None):
+    if hwnd is None:
+        hwnd = user.GetForegroundWindow()
     owner = ctypes.c_ulong()
     user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
     if owner.value != pid:
@@ -59,6 +60,36 @@ def visible_trial(user, pid, title):
     name = ctypes.create_unicode_buffer(512)
     user.GetWindowTextW(hwnd, name, len(name))
     return name.value.startswith(title+' @')
+
+
+def panel_samples(user, pid, meter, center):
+    """Opt-in, 45 s maximum. Keep scalar samples only on the named test tab."""
+    expected = '星点加工预览 · StarStudio-P0-sky.tif'
+    x, y = center[0]-meter.width//2, center[1]-meter.height//2
+    rect = wintypes.RECT()
+
+    def visible():
+        hwnd = user.GetForegroundWindow()
+        return (visible_trial(user, pid, expected, hwnd)
+                and user.GetWindowRect(hwnd, ctypes.byref(rect))
+                and rect.left <= x and rect.top <= y
+                and x+meter.width <= rect.right and y+meter.height <= rect.bottom)
+
+    samples = []
+    until = time.monotonic()+45
+    while time.monotonic() < until:
+        if not visible():
+            if samples:
+                break
+            time.sleep(.02)
+            continue
+        row = meter.read(x, y)
+        if visible():
+            samples.append(row)
+        time.sleep(.001)
+    if not samples:
+        raise ValueError('未采到前台 StarStudio-P0-sky.tif 测试预览。')
+    return samples
 
 
 def sample(path, user, pid, meter):
@@ -118,7 +149,7 @@ def analyze(report, samples, *, traces=None):
         result = {k: trial[k] for k in ('kind', 'method', 'force', 'interval')}
         result.update(samples=len(rows), requests=len(events), elapsedMs=int(events[-1]['input']-events[0]['input']))
         start = events[0]['input']
-        if 'events' in trial:
+        if 'events' in trial and 'planned' in events[0]:
             def stats(delay):
                 return np.percentile(delay, [50, 95, 100]).tolist()
             result.update(submitted=len(frames), jobs=trial['jobs'],
@@ -145,7 +176,7 @@ def analyze(report, samples, *, traces=None):
                 vals = np.asarray(levels)
                 zero, full = vals[v==0], vals[v==100]
                 span = zero.mean()-full.mean()
-                if span > .03 and max(np.ptp(zero), np.ptp(full)) < span*.04:
+                if span > .03 and max(np.ptp(zero), np.ptp(full)) < span*(.01 if kind == 'panel' else .04):
                     refs[kind] = (zero.mean(), span)
             result['calibration'] = levels
             continue
@@ -154,15 +185,18 @@ def analyze(report, samples, *, traces=None):
             continue
         zero, span = refs[kind]
         measured = (zero-rows[:, 2])*100/span
+        # Real 1% input ticks can be too close to distinguish. The panel
+        # protocol checks repeatability to 1% and needs disjoint matches.
+        tolerance = 1.25 if kind == 'panel' else 4.5
         latency = []
         changes_at = []
         for i in range(1, len(v)):
             # A redraw may take longer than the requested cadence. Associate
             # one unique change with an actual request, never a later cycle.
-            if abs(int(v[i])-int(v[i-1])) < 9:
+            if abs(v[i]-v[i-1]) < 2*tolerance:
                 continue
-            before = np.abs(measured-v[i-1]) < 4.5
-            match = np.abs(measured-v[i]) < 4.5
+            before = np.abs(measured-v[i-1]) < tolerance
+            match = np.abs(measured-v[i]) < tolerance
             deadline = frames[i+1].get('start', ts[i+1]) if i+1 < len(ts) else frames[i].get('end', ts[i])+trial['interval']
             changes = np.where(before[:-1] & match[1:] & (rows[1:, 1]>=frames[i].get('start', ts[i]))
                                & (rows[1:, 0]<deadline))[0]
@@ -180,7 +214,7 @@ def analyze(report, samples, *, traces=None):
         if 'events' in trial:
             final = rows[(rows[:, 0] > frames[-1]['end']+40), 2]
             result['finalVisible'] = bool(frames[-1]['seq'] == events[-1]['seq'] and len(final) >= 3 and
-                                          np.max(abs((zero-final[-3:])*100/span-v[-1])) < 4.5)
+                                          np.max(abs((zero-final[-3:])*100/span-v[-1])) < tolerance)
             if valid:
                 result['longestGapMs'] = float(np.diff([start, *changes_at, max(changes_at[-1], ts[-1])]).max())
         if valid:
@@ -196,9 +230,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', type=Path)
     parser.add_argument('pid', type=int)
+    parser.add_argument('--panel-at', nargs=2, type=int, metavar=('X', 'Y'),
+                        help='Sample this screen point inside the disposable PS preview, not a script')
     args = parser.parse_args()
     user = ctypes.windll.user32
     user.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    if args.panel_at:
+        path = args.folder/f'panel-{time.time_ns()//1_000_000}.visible.json'
+        meter = RegionMeter(user)
+        try:
+            samples = panel_samples(user, args.pid, meter, args.panel_at)
+        finally:
+            meter.close()
+        with path.open('x', encoding='utf8') as out:
+            json.dump(dict(samples=samples), out)
+        print(path)
+        return
     existing = set(args.folder.glob('native-*.json'))
     deadline = time.monotonic()+60
     print('Waiting for a new P0 run.', flush=True)

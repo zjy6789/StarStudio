@@ -123,3 +123,88 @@ def test_panel_trace_separates_callbacks_from_screen_and_rejects_unfinished_runs
                 dict(events=[*events, events[-1]]), dict(events=[*events, dict(t=1, stage='pointerup')])):
         with pytest.raises(ValueError):
             summarize({**data, **bad})
+
+
+def test_visual_panel_measurement_needs_calibration_and_actual_pixels():
+    origin = 1800000000000
+    events, samples = [], []
+    last = .35
+    def change(t, value, hold, release=True):
+        nonlocal last
+        i = len(events)
+        events.append(dict(stage='input', t=t, name='reduction_strength', value=value))
+        events.append(dict(stage='showStarBasis', id=i+1, t=t+2, mode='reduction', amount=value, input=i))
+        events.append(dict(stage='end', t=t+15, id=i+1, ok=True))
+        if release:
+            events.append(dict(stage='pointerup', name='reduction_strength', value=value, t=t+30))
+        for delay in range(0, hold, 5):
+            time = origin+t+delay
+            samples.append([time, time+1, 100-(value if delay>=35 else last)])
+        last = value
+
+    for i, value in enumerate([0, 1, 0, 1, 0]):
+        change(500*i, value, 500)
+    for i, value in enumerate([.1, .4, .43, .47, .42, .37, .34, .31]):
+        if i == 1:
+            events.append(dict(stage='input', t=2550, name='reduction_strength', value=.25))
+        change(2500+100*i, value, 100 if i<7 else 350, release=i==7)
+    trace = dict(version=1, start=origin, end=3550, truncated=False, events=events)
+    summary = summarize(trace, samples)
+    assert summary['callbacks']['inputToQuick']['medianMs'] == 15
+    assert summary['displayLatencyMs'] == dict(median=[30, 36], p95=None)
+    assert summary['display']['inputs'] == 9 and summary['display']['submitted'] == 8
+    assert summary['display']['transitions'] == 7 and summary['display']['finalVisible']
+    assert summary['visibleFramesPerSecond'] == 10
+    for bad in [[], samples[500:], samples[:-100], samples[:200]+samples[300:],
+                list(reversed(samples)), [[a,b,100] for a,b,_ in samples],
+                [[a,b,110 if a==origin+2900 else value] for a,b,value in samples]]:
+        with pytest.raises(ValueError):
+            summarize(trace, bad)
+    with pytest.raises(ValueError):
+        summarize(dict(trace, start=origin-10000), samples)
+    events[0]['name'] = 'glow_strength'
+    with pytest.raises(ValueError):
+        summarize(trace, samples)
+
+
+def test_panel_sampling_stays_in_one_foreground_test_window(monkeypatch):
+    from tools import p0_visible
+
+    class Window:
+        title, pid = '星点加工预览 · StarStudio-P0-sky.tif @ 100%', 22
+
+        def GetForegroundWindow(self):
+            return 42
+
+        def GetWindowTextW(self, hwnd, name, length):
+            name.value = self.title
+
+        def GetWindowThreadProcessId(self, hwnd, owner):
+            owner._obj.value = self.pid
+
+        def GetWindowRect(self, hwnd, rect):
+            rect._obj.right, rect._obj.bottom = 1400, 820
+            return True
+
+    class Meter:
+        width, height = 470, 192
+        calls = 0
+
+        def read(self, x, y):
+            assert (x, y) == (465, 304)
+            self.calls += 1
+            if self.calls == 2:
+                user.title = 'changed @ 100%'
+            return [self.calls, self.calls, 100.]
+
+    user, meter = Window(), Meter()
+    monkeypatch.setattr(p0_visible.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(p0_visible.time, 'monotonic', iter(range(500)).__next__)
+    for pid, center in [(21, (700, 400)), (22, (0, 0))]:
+        with pytest.raises(ValueError):
+            p0_visible.panel_samples(user, pid, meter, center)
+        assert not meter.calls
+    assert p0_visible.panel_samples(user, 22, meter, (700, 400)) == [[1, 1, 100.]]
+    with pytest.raises(ValueError):
+        p0_visible.panel_samples(user, 22, meter, (700, 400))
+    assert meter.calls == 2
