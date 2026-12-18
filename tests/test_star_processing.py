@@ -14,6 +14,24 @@ from backend.server import Store
 from backend.star_parameters import normalize_settings, SPEC
 
 
+def test_cold_shrink_does_not_start_the_curve_or_halo_libraries(tmp_path):
+    probe = """
+import sys
+from pathlib import Path
+import numpy as np
+from backend.star_processing import process_stars, curve_values
+pixels = np.ones((64, 64, 4), 'f4')
+pixels[..., :3] = 0
+pixels[34, 25, :3] = .5
+output, _ = process_stars(pixels, {'reduction': {'enabled': True}}, Path(sys.argv[1]))
+assert output[34, 25, 0] < .5
+assert curve_values(np.linspace(0, 1, 256), {})[-1] == 1
+assert not {'scipy.interpolate', 'scipy.signal', 'scipy.ndimage'}.intersection(sys.modules)
+"""
+    subprocess.run([sys.executable, '-B', '-c', probe, str(tmp_path)], check=True,
+                   cwd=Path(__file__).resolve().parents[1])
+
+
 def test_shared_star_settings_resolve_defaults_and_reject_invalid_active_values():
     assert SPEC['version'] == 1
     for name, spec in SPEC['tools'].items():
@@ -552,14 +570,15 @@ def test_glow_source_can_be_stopped_before_diffusion():
 
 @pytest.mark.parametrize('sigma, operation', [(12, 'gaussian_filter1d'), (36, 'oaconvolve')])
 def test_cancel_glow_after_first_batch_stops_and_does_not_cache_partial_halo(tmp_path, monkeypatch, sigma, operation):
-    from backend import star_processing
-    real_filter = getattr(star_processing, operation)
+    from scipy import ndimage, signal
+    filters = ndimage if sigma < 32 else signal
+    real_filter = getattr(filters, operation)
     calls = []
     def interrupted(*args, **kwargs):
         result = real_filter(*args, **kwargs)
         calls.append(1)
         return result
-    monkeypatch.setattr(star_processing, operation, interrupted)
+    monkeypatch.setattr(filters, operation, interrupted)
     image, cache = star_image(271), {}
     original = image.copy()
     settings = {'glow': dict(enabled=True, radius=sigma, lower=.01)}
@@ -573,13 +592,14 @@ def test_cancel_glow_after_first_batch_stops_and_does_not_cache_partial_halo(tmp
 @pytest.mark.parametrize('sigma', [.5, 12, 31.875, 32, 36, 120, 360])
 @pytest.mark.parametrize('channels', [1, 3])
 def test_large_gaussian_uses_bounded_parallel_batches_without_changing_values(monkeypatch, sigma, channels):
-    from backend import star_processing
+    from scipy import ndimage, signal
+    filters = ndimage if sigma < 32 else signal
     operation = 'gaussian_filter1d' if sigma < 32 else 'oaconvolve'
     image = np.random.default_rng(811).random((1025, 1024, channels*2), dtype=np.float32)[..., ::2]
     original = image.copy()
     monkeypatch.setattr(os, 'cpu_count', lambda: 1)
     expected = gaussian_halo(image, sigma)
-    real_filter = getattr(star_processing, operation)
+    real_filter = getattr(filters, operation)
     workers, lock, overlap = set(), threading.Lock(), threading.Event()
     def traced(*args, **kwargs):
         with lock:
@@ -589,7 +609,7 @@ def test_large_gaussian_uses_bounded_parallel_batches_without_changing_values(mo
         if threading.current_thread() is not threading.main_thread():
             assert overlap.wait(5), 'Independent native filter blocks must overlap'
         return real_filter(*args, **kwargs)
-    monkeypatch.setattr(star_processing, operation, traced)
+    monkeypatch.setattr(filters, operation, traced)
     monkeypatch.setattr(os, 'cpu_count', lambda: 128)
     actual = gaussian_halo(image, sigma)
     assert overlap.is_set() and 2 <= len(workers) <= 4
@@ -599,22 +619,23 @@ def test_large_gaussian_uses_bounded_parallel_batches_without_changing_values(mo
 
 @pytest.mark.parametrize('sigma, operation', [(12, 'gaussian_filter1d'), (36, 'oaconvolve')])
 def test_wide_fields_split_the_same_batch_over_eight_workers(monkeypatch, sigma, operation):
-    from backend import star_processing
+    from scipy import ndimage, signal
+    filters = ndimage if sigma < 32 else signal
     monkeypatch.setattr(os, 'cpu_count', lambda: 20)
     image = np.zeros((2049, 4001, 1), np.float32)
     image[::149, ::397, 0] = .4
     original = image.copy()
     calls = []
-    real_filter = getattr(star_processing, operation)
+    real_filter = getattr(filters, operation)
     def trace(pixels, *args, **kwargs):
         calls.append(pixels.shape[1])
         return real_filter(pixels, *args, **kwargs)
-    monkeypatch.setattr(star_processing, operation, trace)
+    monkeypatch.setattr(filters, operation, trace)
     with pytest.raises(InterruptedError):
         gaussian_halo(image, sigma, canceled=lambda: len(calls) >= 8)
     assert calls == [64]*8
     np.testing.assert_array_equal(original, image)
-    monkeypatch.setattr(star_processing, operation, real_filter)
+    monkeypatch.setattr(filters, operation, real_filter)
     result = gaussian_halo(image, sigma)
     monkeypatch.setattr(os, 'cpu_count', lambda: 4)
     reference = gaussian_halo(image, sigma)
@@ -623,8 +644,9 @@ def test_wide_fields_split_the_same_batch_over_eight_workers(monkeypatch, sigma,
 
 @pytest.mark.parametrize('sigma, operation', [(12, 'gaussian_filter1d'), (36, 'oaconvolve')])
 def test_cancel_large_parallel_glow_drains_current_batch_and_preserves_source(tmp_path, monkeypatch, sigma, operation):
-    from backend import star_processing
-    real_filter = getattr(star_processing, operation)
+    from scipy import ndimage, signal
+    filters = ndimage if sigma < 32 else signal
+    real_filter = getattr(filters, operation)
     canceled, calls = threading.Event(), []
     def interrupted(*args, **kwargs):
         result = real_filter(*args, **kwargs)
@@ -632,7 +654,7 @@ def test_cancel_large_parallel_glow_drains_current_batch_and_preserves_source(tm
         canceled.set()
         return result
     monkeypatch.setattr(os, 'cpu_count', lambda: 4)
-    monkeypatch.setattr(star_processing, operation, interrupted)
+    monkeypatch.setattr(filters, operation, interrupted)
     image = np.full((1025, 1024, 4), .4, dtype=np.float32)
     original, cache = image.copy(), {}
     with pytest.raises(InterruptedError, match='已取消'):

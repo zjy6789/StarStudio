@@ -15,9 +15,6 @@ import json
 import cv2
 import numpy as np
 import tifffile
-from scipy.interpolate import PchipInterpolator
-from scipy.ndimage import gaussian_filter1d
-from scipy.signal import oaconvolve
 
 from .algorithms import color_count, validate_image
 
@@ -82,6 +79,7 @@ def adjust_color(rgb, saturation, protect):
 def curve_values(values, curve):
     if not curve.get('enabled'):
         return values
+    from scipy.interpolate import PchipInterpolator
     curve = normalize_tool('curve', curve)
     anchors = [0, curve['shadows'], curve['midtones'], curve['highlights'], 1]
     exposure = curve['exposure']
@@ -175,11 +173,15 @@ def gaussian_halo(source, sigma, canceled=lambda: False):
     check_cancel(canceled)
     if sigma <= 1e-15:
         return source.copy()
+    # Import only the filter used by the requested pass, before starting workers.
     if sigma >= 32:
+        from scipy.signal import oaconvolve
         radius = int(4*sigma+.5)
         x = np.arange(-radius, radius+1, dtype=np.float64)
         kernel = np.exp(-.5*x*x/(sigma*sigma))
         kernel = (kernel/kernel.sum()).astype(np.float32)
+    else:
+        from scipy.ndimage import gaussian_filter1d
     result = source
     output = np.empty_like(source)
     pixels, cpus = source.shape[0]*source.shape[1], os.cpu_count() or 1
