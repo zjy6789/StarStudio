@@ -122,14 +122,14 @@ def _compare_versions(prior, files, folder, report, icc):
         sheet._mmap.close()
 
 
-def _render(images, runs, rows, box, full, folder, icc, progress):
+def _render(images, runs, rows, box, scope, folder, icc, progress):
     """Visit each band once for the scan, sharing its bounded, disposable cache."""
     left, top, right, bottom = box
     h, w = images[0].shape[:2]
-    x0, y0, x1, y1 = (0, 0, w, h) if full else box
+    x0, y0, x1, y1 = box if scope == 'offline-region' else (0, 0, w, h)
     # Include the same padding for the entire scan. A change of radius
     # must invalidate the target even when the outer region is unchanged.
-    step = max(1, min(256, 1_500_000//(x1-x0))) if full else y1-y0
+    step = min(256, 1_500_000//w) if scope == 'offline-banded' else y1-y0
     targets = []
     try:
         if folder:
@@ -148,7 +148,8 @@ def _render(images, runs, rows, box, full, folder, icc, progress):
                     source = index
                     processing_source(cache, (index, sx, sy, ex, ey))
                     start = perf_counter()
-                    pixels = images[index][sy:ey, sx:ex].astype(np.float32)/65535
+                    pixels = images[index][sy:ey, sx:ex].astype(np.float32)
+                    pixels /= 65535
                     row['decodeMs'] += (perf_counter()-start)*1000
                 stages = {'reduction': 'eroded', 'glow': 'halo'}
                 old = {k: ref(cache[k][v]) for k, v in stages.items() if k in cache}
@@ -167,7 +168,10 @@ def _render(images, runs, rows, box, full, folder, icc, progress):
                     row['channelSum'] += float(np.sum(area, dtype=np.float64))
                 row['outputMs'] += (perf_counter()-start)*1000
                 del area, result
-            progress(last-y0, y1-y0)
+                if scope == 'offline-frame':
+                    progress((i+1)*h, len(runs)*h)
+            if scope != 'offline-frame':
+                progress(last-y0, y1-y0)
         if folder:
             crop = np.s_[top:bottom, left:right]
             views = [images[0][crop]]
@@ -218,11 +222,16 @@ def run_scan(args, report, progress):
         crop_pixels = (right-left)*(bottom-top)
         if crop_pixels*(len(runs)+1 if compare else 1) > 16_000_000:
             raise UsageError('请缩小裁切范围或减少对照数量。')
-        report.update(input=meta, encoding='black', box=list(box) if compare or not full else None,
-                      runs=rows, scope='full' if full else 'crop',
-                      timingScope='offline-banded' if full else 'offline-region')
+        scope = 'offline-banded' if full else 'offline-region'
         if args.glow is not None and rows[0]['settings']['glow']['radius']*3 >= 32:
-            report['warnings'].append('大半径辉光采用分块 FFT，舍入到 RGB16 时可能与整图相差末位。')
+            # Different FFT lengths can straddle a 16-bit rounding boundary.
+            # Use the bridge's complete axes within the P0 memory budget.
+            if full and pixels.shape[0]*pixels.shape[1] <= 25_000_000:
+                scope = 'offline-frame'
+            else:
+                report['warnings'].append('大半径辉光采用分块 FFT，舍入到 RGB16 时可能与整图相差末位。')
+        report.update(input=meta, encoding='black', box=list(box) if compare or not full else None,
+                      runs=rows, scope='full' if full else 'crop', timingScope=scope)
         if compare:
             report.update(plannedOutputs=_outputs(rows), pixelBytes=6*(len(rows)*pixels.shape[0]*pixels.shape[1]
                                                                       +2*(len(rows)+1)*crop_pixels))
@@ -241,7 +250,7 @@ def run_scan(args, report, progress):
             report['inputHashes'] = [hashes[p] for p in paths]
         folder = stack.enter_context(staging(args.output)) if compare else None
         start = perf_counter()
-        _render(images, runs, rows, box, full, folder, icc, progress)
+        _render(images, runs, rows, box, scope, folder, icc, progress)
         report['timings']['scanMs'] = round((perf_counter()-start)*1000, 3)
         if compare and args.baseline:
             start = perf_counter()

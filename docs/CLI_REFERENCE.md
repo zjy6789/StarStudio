@@ -35,7 +35,11 @@ benchmark 和 compare 只处理单页、已显影、方向为 1、无额外通�
 - compare 输出目录必须全新。先在同级临时目录生成，完成并核对输入未变后发布。outputs 中的名称相对 --output。v01.tif 等为独立全图，v01-crop.tif 等为等比例原像素裁切。original-crop.tif 是原星点局部，comparison.tif 从左到右排列原图和候选。
 - --baseline 只读取旧目录内预期的 report.json 与同名候选。检查输入 SHA-256、完整参数、顺序、候选哈希和 ICC。可另选裁切。同列上旧下新生成 version-comparison.tif。每个 difference16 返回 max、mean、changedChannels、channels，按全图 RGB 分量统计。不要把末位差异当成不同星点数。
 - report.json 含输入哈希、归一化参数、区域、阶段耗时、缓存命中及图像文件哈希。timings.scanMs 覆盖分带扫描与常规图像输出。终端返回另含 totalMs，包含命令内校验和发布，未含解释器启动。decodeMs 为本轮承担的源数据转换，后续候选共享它。outputMs 为每轮写入像素或摘要的耗时。均不含 Photoshop。
-- 正式计算使用共用 float32 核心，输出写成嵌入同一 ICC 的 RGB16，按 Photoshop 写回规则舍入。大半径 FFT 分带不同可引入末位误差，见 warnings。对照和基准均不使用近似预览层。
+- 正式计算使用共用 float32 核心，输出写成嵌入同一 ICC 的 RGB16，按 Photoshop 写回规则舍入。对照和基准均不使用近似预览层。
+
+通过 timingScope 区分测量方式。compare 和 benchmark --full 在使用大半径辉光（3 倍半径 ≥32 px）且全图不超过 2500 万像素时采用 offline-frame。此方式沿用后台完整行列，避免 [SciPy 分段卷积](https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.oaconvolve.html) 使用不同变换长度带来的末位差。每个候选完成时更新进度，total 为图高乘候选数，bands 为 1。24 MP 单次实测进程峰值约 2 GiB，多候选另计输出映射。
+
+其他全图任务采用 offline-banded，计时和进度按分带统计。benchmark 默认及 --crop 为 offline-region。大于 2500 万像素的全图及局部基准使用 FFT 时，warnings 提示可能出现 RGB16 末位差。保持完整采样与浮点精度，未对超出该范围的结果承诺逐码相同。
 
 ## 错误恢复
 

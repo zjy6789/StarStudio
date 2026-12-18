@@ -158,9 +158,32 @@ def test_compare_handles_deep_unicode_paths_and_progress_on_stderr(capsys, sourc
 def test_benchmark_reports_actual_stage_reuse_and_invalidation(capsys, source):
     result = cli(capsys, 'benchmark', source, '--encoding', 'black', '--crop', 16, 210, 100, 71, '--glow', .75)
     assert result['timingScope'] == 'offline-region'
+    assert any('FFT' in warning for warning in result['warnings'])
     assert result['runs'][0]['channelSum'] == result['runs'][1]['channelSum']
     assert [tuple(x['hits'].values()) for x in result['runs']] == [(0,0), (1,1), (1,0), (0,0), (0,0)]
     assert result['outputs'] == []
+
+
+def test_frame_scan_reports_per_candidate_progress_and_bands_oversized_inputs(capsys, tmp_path, source):
+    args = ['benchmark', str(source), '--encoding', 'black', '--glow', '1', '--full', '--progress', '--json']
+    assert main(args) == 0
+    raw, progress = capsys.readouterr()
+    report = json.loads(raw)
+    assert report['timingScope'] == 'offline-frame'
+    assert [row['bands'] for row in report['runs']] == [1]*5
+    assert [list(v.values()) for v in report['cache'].values()] == [[0,0],[1,1],[1,0],[0,0],[0,0]]
+    events = [json.loads(line) for line in progress.splitlines()]
+    assert [event['done'] for event in events] == [539*i for i in range(1, 6)]
+    assert events[-1]['total'] == events[-1]['done']
+    with tifffile.TiffFile(source) as file:
+        icc = file.pages[0].tags.valueof(34675)
+    big = tmp_path/'large.tif'
+    # Reserve a sparse TIFF for the header-only dry run, never read a pixel.
+    tifffile.imwrite(big, shape=(5001, 5000, 3), dtype=np.uint16, photometric='rgb', metadata=None, iccprofile=icc)
+    plan = cli(capsys, *compare(big, tmp_path/'out'), '--glow', 1, '--dry-run')
+    assert plan['timingScope'] == 'offline-banded'
+    assert any('FFT' in warning for warning in plan['warnings'])
+    assert not (tmp_path/'out').exists()
 
 
 def test_version_compare_verifies_full_images_then_recrops_at_same_coordinates(capsys, source, tmp_path):
@@ -249,9 +272,11 @@ def test_full_cli_candidates_match_direct_calculation_across_bands(capsys, sourc
 
 
 @pytest.mark.parametrize('upload16', [False, True])
-def test_http_formal_job_matches_banded_cli_at_ps16_precision(capsys, tmp_path, source, upload16):
+@pytest.mark.parametrize('glow', [False, True])
+def test_http_formal_job_matches_cli_at_ps16_precision(capsys, tmp_path, source, upload16, glow):
     out = tmp_path/'compare'
-    result = cli(capsys, *compare(source, out), '--strengths', .39, '--radius', 1.6)
+    extra = ['--glow', 1, '--glow-radius', 12] if glow else []
+    result = cli(capsys, *compare(source, out), '--strengths', .39, '--radius', 1.6, *extra)
     input_pixels = tifffile.imread(source).astype(np.float32)/65535
     h, w, _ = input_pixels.shape
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -294,6 +319,8 @@ def test_http_formal_job_matches_banded_cli_at_ps16_precision(capsys, tmp_path, 
         rgba16 = np.frombuffer(packed, dtype='<u2').reshape(h, w, 4)
         np.testing.assert_array_equal(rgba16[..., :3], expected)
         assert np.all(rgba16[..., 3] == 65535)
+        assert result['timingScope'] == ('offline-frame' if glow else 'offline-banded')
+        assert result['warnings'] == []
     finally:
         server.shutdown()
         server.server_close()

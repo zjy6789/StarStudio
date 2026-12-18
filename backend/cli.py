@@ -55,7 +55,7 @@ def parser():
                            help='缩星强度 0..1，默认 0.15 0.35 0.55')
         if cmd == 'benchmark':
             p.add_argument('--second', type=Path, help='同尺寸与 ICC 的第二张星点图')
-            p.add_argument('--full', action='store_true', help='按带测试全图，默认只测原像素裁切')
+            p.add_argument('--full', action='store_true', help='测试全图，默认只测原像素裁切')
     return root
 
 
