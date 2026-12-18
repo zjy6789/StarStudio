@@ -260,6 +260,14 @@ try {
   report.transfer=diff(await capture(preview),exact);
   check(report.transfer.max===0,'Packed and float composites agree');
   check(current() && diff(await capture(doc),original).max===0,'Source unchanged');
+  await step('visibility edit');
+  const hidden=preview,background=hidden.layers.find(layer=>layer.id===state.backgroundLayerID);
+  const originalVisibilityHistory=hidden.activeHistoryState.id;
+  background.visible=false;
+  report.visibilityWithoutHistory=originalVisibilityHistory===hidden.activeHistoryState.id;
+  check(!host.ownsStarPreview(state,hidden),'Visibility edit detached');
+  check(diff(await show(70),exact).max===0 && preview.id!==hidden.id,'Rebuild after visibility edit');
+  check(!background.visible,'Manual visibility preserved');
   await step('edited preview');
   const edited=preview;
   const marker=await edited.createLayer({name:'Keep this manual edit'});

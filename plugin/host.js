@@ -208,8 +208,17 @@ async function copyStarPixels(doc,layer,meta,check) {
 function ownsStarPreview(state,doc) {
   // Save As can keep the same history ID. A file-backed document is no
   // longer a disposable tab even if its pixels haven't changed.
-  return state.docID===doc.id && doc.id!==state.sourceDocID && !doc.path &&
-    (state.basis?.history ?? state.history)===doc.activeHistoryState.id;
+  const {basis,original,effect,backdrop}=state;
+  if(state.docID!==doc.id || doc.id===state.sourceDocID || doc.path ||
+     (basis?.history ?? state.history)!==doc.activeHistoryState.id) return false;
+  // Visibility can change without an undo step. Check only our own layers.
+  const quick=!!basis?.visible;
+  if(backdrop && !backdrop.visible) return false;
+  if(original && original.visible!==!state.image) return false;
+  if(effect && effect.visible!==(!!state.image && !quick)) return false;
+  if(basis?.group && basis.group.visible!==quick) return false;
+  if(quick && (!basis.high.visible || (basis.low && !basis.low.visible))) return false;
+  return !basis?.region || basis.region.visible;
 }
 
 async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction') {
@@ -252,7 +261,7 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction')
     const old=doc.layers.find(l=>l.id===state.basis?.groupID);
     if(old) await old.delete();
     check();
-    return {key,groupID:group.id,group,high,effect};
+    return {key,groupID:group.id,group,high,low,effect};
   });
   if(basis) basis.history=doc.activeHistoryState.id;
   return basis;
@@ -294,8 +303,7 @@ async function showStarBasis(state,strength,isCurrent) {
 function activeBasis(state) {
   const doc=app.activeDocument,basis=state?.basis;
   if(!basis || !doc || !state.image || !ownsStarPreview(state,doc)) return null;
-  if(basis.visible) return basis.group.visible && !basis.effect.visible?doc:null;
-  return !basis.group.visible && basis.effect.visible && basis.effect.blendMode===constants.BlendMode.SCREEN?doc:null;
+  return basis.visible || basis.effect.blendMode===constants.BlendMode.SCREEN?doc:null;
 }
 
 async function starView(state) {
@@ -502,7 +510,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
         if(backdrop && (next.backgroundLayerID!==state.backgroundLayerID || added))
           item.move(backdrop,constants.ElementPlacement.PLACEBEFORE);
       }
-      next.blend=blendMode;
+      Object.assign(next,{original,effect,backdrop,blend:blendMode});
       check();
       await context.hostControl.resumeHistory(history);
       next.history=doc.activeHistoryState.id;

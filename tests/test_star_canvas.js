@@ -599,6 +599,27 @@ test('a manually edited preview is never overwritten, closed or used as a cached
   assert.equal(h.operations.includes('closeDocument'),false);
 });
 
+for(const role of ['effect','background','group','high','low','original']) {
+  test('a visibility edit outside history detaches the preview: '+role,async()=>{
+    const h=setup(),warm=await warmBasis(h),doc=warm.doc;
+    let state=warm.state;
+    if(role==='high'||role==='low') await h.host.showStarBasis(state,.7,()=>true);
+    if(role==='original') state=await h.host.canvasStarPreview(state,null,h.meta,h.background,'screen',h.api,()=>{});
+    assert.ok(h.host.ownsStarPreview(state,doc));
+    const layer={effect:state.basis.effect,group:state.basis.group,high:state.basis.high,low:state.basis.group.layers[1],
+      background:doc.layers.find(l=>l.id===state.backgroundLayerID),original:doc.layers.find(l=>l.id===state.originalID)}[role];
+    const before=layer.visible,history=doc.activeHistoryState.id;
+    layer.visible=!before;
+    assert.equal(h.host.ownsStarPreview(state,doc),false);
+    assert.equal(await h.host.showStarBasis(state,.35,()=>true),false);
+    const next=await h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{});
+    assert.notEqual(next.docID,doc.id);
+    assert.ok(h.app.documents.includes(doc));
+    assert.equal(doc.activeHistoryState.id,history);
+    assert.equal(layer.visible,!before);
+  });
+}
+
 test('a saved preview loses all ownership even if Photoshop keeps the same history id',async()=>{
   const h=setup(),{state,doc}=await warmBasis(h);
   assert.equal(h.host.ownsStarPreview(state,doc),true);
