@@ -124,7 +124,9 @@ class Store:
             if fmt != 'u16' or not self.images[key].get('packed16'):
                 raise ValueError("该图像不支持此传输格式")
             from .star_processing import encode16
-            return encode16(band).tobytes()
+            # encode16 owns its output. Keep the byte view alive for the
+            # socket, independent of any later deletion of the input map.
+            return memoryview(encode16(band)).cast('B')
 
     def basis_band(self, key, end, y, rows):
         from .star_processing import star_basis_band
@@ -593,7 +595,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply({"ok": True})
             elif self.command == "GET" and len(parts) == 2 and parts[0] == "star-basis":
                 band = store.basis_band(parts[1], int(q["end"]), int(q["y"]), int(q["rows"]))
-                self.reply(band.tobytes(), kind="application/octet-stream")
+                self.reply(memoryview(band).cast('B'), kind="application/octet-stream")
             elif self.command == "POST" and parts == ["starnet-info"]:
                 self.reply(starnet_info(json.loads(body)["executable"]))
             elif self.command == "POST" and parts == ["starnet-discover"]:
@@ -605,7 +607,7 @@ class Handler(BaseHTTPRequestHandler):
                 region = store.star_regions.get(parts[1])
                 if region is None or store.jobs[parts[1]].get("cancel"):
                     raise ValueError("当前视野已失效")
-                self.reply(region.tobytes(), kind="application/octet-stream")
+                self.reply(memoryview(region).cast('B'), kind="application/octet-stream")
             elif len(parts) == 2 and parts[0] == "jobs" and self.command in ("GET", "DELETE"):
                 if self.command == "DELETE":
                     store.jobs[parts[1]]["cancel"] = True

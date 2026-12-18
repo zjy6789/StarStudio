@@ -241,9 +241,12 @@ def test_resident_star_results_bound_overlap_without_evicting_an_active_reader(t
     assert store.resident_bytes == image.nbytes
     fourth = render()
     assert store.image_band(second, 'image', 0, 20, 'f32') == image.tobytes()
-    assert store.image_band(fourth, 'image', 0, 20, 'u16') == store.image_band(extra, 'image', 0, 20, 'u16')
+    packed = store.image_band(extra, 'image', 0, 20, 'u16')
+    assert store.image_band(fourth, 'image', 0, 20, 'u16') == packed
     for key in [fourth, extra, second]:
         store.delete(key)
+    expected = np.floor(image.astype(np.float64)*65535+.5).astype('<u2')
+    assert len(packed) == expected.nbytes and bytes(packed) == expected.tobytes()
     assert store.resident_bytes == 0
     legacy = render(resident=False)
     assert (tmp_path/f'{legacy}.npy').exists()
