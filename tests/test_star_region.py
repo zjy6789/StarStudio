@@ -159,6 +159,38 @@ def test_cold_display_uses_the_shortest_path_for_common_radii(monkeypatch):
     assert not stars._use_cosine((100, 100, 3), 12, .35)
 
 
+def test_display_can_expand_but_must_never_clip_support_or_exceed_its_pixel_budget():
+    from backend.star_processing import _display_bounds
+    from scipy.fft import next_fast_len
+
+    # Touch the right and lower image edges. Extra samples must come from the other side.
+    shape = (1400, 1650, 4)
+    bounds = (752, 502, 1650, 1400)
+    length = next_fast_len(898, real=True)
+    assert _display_bounds(shape, bounds) == (1650-length, 1400-length, 1650, 1400)
+    assert _display_bounds((1000, 1615, 4), (0, 0, 898, 898)) == (0, 0, 898, 898)
+    assert _display_bounds((9000, 6000, 4), (0, 0, 2119, 2119)) == (0, 0, 2119, 2119)
+
+
+@pytest.mark.parametrize('box', [[0, 0, 423, 398], [624, 509, 1047, 907], [295, 317, 718, 715]])
+def test_fast_display_uses_real_margins_and_retains_original_coordinates(tmp_path, box):
+    from scipy.fft import next_fast_len
+
+    image = np.zeros((907, 1047, 4), np.float32)
+    image[..., 3] = 1
+    image[::7, 1::5, :3] = (.4, .9, 1.)
+    image[:8, :15, :3] = image[-15:, -8:, :3] = (.9, .1, .02)
+    settings = dict(reduction=dict(enabled=True, radius=1.4), glow=dict(enabled=True, radius=8, strength=5))
+    expected = process_region(image, box, settings, tmp_path)
+    cache = processing_source({}, 'source')
+    actual = process_region(image, box, settings, tmp_path, _display=True, cache=cache)
+    x, y, r, b = region_bounds(image.shape, box, settings)
+    assert cache['region']['glow']['halo'].shape[:2] == tuple(next_fast_len(n, real=True) for n in (b-y, r-x))
+    np.testing.assert_allclose(encode16(actual), encode16(expected), atol=1, rtol=0)
+    exact = process_region(image, box, settings, tmp_path, cache=cache)
+    np.testing.assert_array_equal(exact, expected)
+
+
 @pytest.mark.parametrize('radius,spread', [(12, .35), (12.5, .35), (24, 1), (45, 0), (120, .9)])
 def test_large_display_glow_reflects_the_finite_kernel_even_on_short_axes(radius, spread):
     from backend import star_processing as stars

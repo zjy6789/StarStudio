@@ -557,12 +557,34 @@ def _display_halo(source, sigma, canceled):
     return dest
 
 
-def _use_cosine(shape, radius, spread):
+def _use_cosine(shape, radius, spread, *, can_expand=False):
     # Keep common radii on OpenCV until full-frame work has imported SciPy.
     sigma = 3*radius if spread else radius
     if 'scipy.ndimage' not in sys.modules and 'scipy.fft' not in sys.modules:
         return sigma > 72
-    return sigma > 36 or (spread > 0 and radius >= 12 and shape[0]*shape[1] >= 256_000)
+    if sigma > 36:
+        return True
+    if not spread or radius < 6 or shape[0]*shape[1] < 256_000:
+        return False
+    if radius >= 12 or can_expand:
+        return True
+    # At smaller radii, the direct filter wins on awkward transform lengths.
+    from scipy.fft import next_fast_len
+    return all(next_fast_len(n, real=True) == n for n in shape[:2])
+
+
+def _display_bounds(shape, bounds):
+    """Add real samples outside the full kernel support, never cuts or rescaling."""
+    from scipy.fft import next_fast_len
+
+    h, w = shape[:2]
+    x, y, right, bottom = bounds
+    width = next_fast_len(right-x, real=True)
+    height = next_fast_len(bottom-y, real=True)
+    if width > w or height > h or width*height > min(4_500_000, w*h//2):
+        return bounds
+    x, y = min(x, w-width), min(y, h-height)
+    return x, y, x+width, y+height
 
 
 def _display_glow(source, radius, spread, canceled):
@@ -620,6 +642,12 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
     bounds = region_bounds(image.shape, box, settings)
     if bounds is None:
         raise ValueError('拉长星点修整需要全图分析，请使用全图精算。')
+    if _display:
+        active = normalize_settings(settings)
+        glow = active.get('glow')
+        size = bounds[3]-bounds[1], bounds[2]-bounds[0]
+        if glow and _use_cosine(size, glow['radius'], glow['spread'], can_expand=True):
+            bounds = _display_bounds(image.shape, bounds)
     x, y, end_x, end_y = bounds
     left, top, right, bottom = box
     # The caller binds its cache to an immutable source. Include padding
@@ -636,7 +664,7 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
     stored = stages
     if _display and cache is not None:
         reduction = cache.get('reduction')
-        radius = normalize_settings(settings).get('reduction', {}).get('radius')
+        radius = active.get('reduction', {}).get('radius')
         if reduction and reduction['key'] == (radius, None):
             stages = dict(stages, reduction=dict(key=reduction['key'], lum=reduction['lum'][area],
                                                  eroded=reduction['eroded'][area]))
