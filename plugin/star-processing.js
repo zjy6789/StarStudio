@@ -174,7 +174,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       const reduction={...tool,radius:basis.radius,strength};
       target={...target,options:{...target.options,reduction}};
     }
-    const key=basisKey(target);
+    // An exact reduction-only result has no joint descriptor, but its
+    // preview tab may still contain the light from before it was muted.
+    const joint=basis?.mode==='joint' && tool.enabled && target.options.glow.enabled;
+    const key=basisKey(target,joint?'joint':undefined);
     if(!usableBasis(target,key) || $('processOriginal').checked || displayed?.sourceKey!==target.info.sourceKey ||
        displayed.composition!==compositionKey) return;
     quickPending={target,key,version:compositionVersion};
@@ -365,7 +368,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     timer=setTimeout(onSettled,180);
     if(!quick) checkEarlyView(next);
   }
-  function schedule() {
+  function schedule(changedTool) {
     settingsHint();
     if(isUpdatingPickers() || paused || isBusy() || currentPage()!=='process') return;
     forgetClosedPreview();
@@ -381,7 +384,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(desired) background();
       if(selectionError) failedKey=null;
       selectionError=null;
-      compose();updateActions();previewHint();
+      if(changedTool!=='glow' || !desired?.options.reduction.enabled || last?.key===desired.key ||
+         !quickPreview(desired)) compose();
+      updateActions();previewHint();
       if(desired && (desired.enabled && last?.key!==desired.key || !desired.enabled && (meta || last)))
         if(desired.key!==failedKey) timer=setTimeout(onSettled,180);
       if(!desired && (meta || last || previewState || worker)) timer=setTimeout(onSettled,180);
@@ -453,7 +458,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     });
     $(name+'Enabled').addEventListener('change',()=>{
       if($(name+'Enabled').checked) expand(name);
-      schedule();
+      schedule(name);
     });
   }
   function forgetClosedPreview() {

@@ -966,6 +966,73 @@ test('a shared preview survives a glow-only settle but not a radius change',asyn
   assert.equal(h.calls.warm.at(-1).neutral,true,'only the light depends on glow radius');
 });
 
+test('the glow switch immediately mutes and restores a prepared light while keeping reduction',async()=>{
+  const h=await reductionHarness({glow:true,joint:true,alternate:true});
+  const toggle=async enabled=>{
+    h.elements.get('glowEnabled').checked=enabled;
+    h.emit('glowEnabled','change');await h.flush();
+  };
+  h.drag(.43);await h.flush();
+  const reads=h.calls.api.length,normal=h.calls.native.length;
+  await toggle(false);
+  assert.equal(h.calls.quick.at(-1).light,0);
+  assert.equal(h.calls.quick.at(-1).strength,.43);
+  assert.doesNotMatch(h.hint(),/辉光待更新/);
+  await toggle(true);
+  assert.equal(h.calls.quick.at(-1).light,.5);
+  assert.equal(h.calls.quick.at(-1).strength,.43);
+  assert.equal(h.calls.native.length,normal);
+  assert.equal(h.calls.api.length,reads);
+  await h.tick(180);await h.complete('job2');
+  assert.equal(h.calls.jobs.length,2);
+  assert.equal(h.jobs.get('job2').request.settings.glow.enabled,true);
+});
+
+test('rapid light comparisons drop the superseded switch and return to the exact layer without work',async()=>{
+  const h=await reductionHarness({glow:true,joint:true,alternate:true}),gate=deferred();
+  const show=h.host.showStarBasis,reads=h.calls.api.length;
+  h.host.showStarBasis=async(...args)=>{await show(...args);await gate.promise;return true;};
+  const toggle=enabled=>{
+    h.elements.get('glowEnabled').checked=enabled;
+    h.emit('glowEnabled','change');
+  };
+  toggle(false);await h.flush();
+  assert.equal(h.calls.quick.at(-1)?.light,0);
+  toggle(true);toggle(false);toggle(true);await h.flush();
+  assert.equal(h.calls.quick[0].current(),false);
+  gate.resolve();await h.flush();await h.tick(180);
+  assert.equal(h.calls.api.length,reads);
+  assert.equal(h.calls.quick.length,1);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob1');
+  assert.match(h.hint(),/全分辨率预览已更新/);
+});
+
+test('after the unlit exact result, turning glow back on still checks its saved parameters',async()=>{
+  for(const change of ['none','radius','history','limit','original']) {
+    const h=await reductionHarness({glow:true,joint:true,alternate:true});
+    h.elements.get('glowEnabled').checked=false;
+    h.emit('glowEnabled','change');await h.flush();
+    assert.equal(h.calls.quick.at(-1)?.light,0);
+    await h.tick(180);await h.complete('job2');
+    assert.equal(h.jobs.get('job2').request.settings.glow.enabled,false);
+    if(change==='radius') h.emit('process_glow_radius_range','input',22);
+    if(change==='history') h.doc.activeHistoryState.id++;
+    if(change==='limit') {h.drag(.95);await h.flush();}
+    if(change==='original') {
+      h.elements.get('processOriginal').checked=true;
+      h.emit('processOriginal','change');await h.flush();
+    }
+    const reads=h.calls.api.length,frames=h.calls.quick.length;
+    h.elements.get('glowEnabled').checked=true;
+    h.emit('glowEnabled','change');await h.flush();
+    assert.equal(h.calls.quick.length,frames+(change==='none'?1:0),change);
+    if(change==='none') assert.equal(h.calls.quick.at(-1).light,.5);
+    assert.equal(h.calls.api.length,reads);
+    await h.tick(180);
+    if(change!=='history') assert.equal(h.jobs.get('job3').request.settings.glow.enabled,true);
+  }
+});
+
 test('switching from reduction to joint keeps only compatible unlit targets and avoids extra traffic',async()=>{
   for(const change of ['none','source','radius','protect','threshold']) {
     const h=await reductionHarness({glow:false,alternate:true,joint:true});
