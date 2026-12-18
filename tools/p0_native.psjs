@@ -6,6 +6,7 @@ const root = "P0_FIXTURE_URL";
 const timingOnly = false;
 const actualPixels = false;
 const testZoom = /* ZOOM */null;
+const depthProbe = /* DEPTH */null;
 const hostModule={exports:{}};
 ((module)=>{
 /* HOST_MODULE */
@@ -49,14 +50,16 @@ async function opacity(layer,value,method) {
   }
 }
 async function capture(doc,box) {
-  const p=await imaging.getPixels({documentID:doc.id,componentSize:16,applyAlpha:false,sourceBounds:box});
+  const eight=doc.bitsPerChannel===constants.BitsPerChannelType.EIGHT;
+  const p=await imaging.getPixels({documentID:doc.id,componentSize:eight?8:16,applyAlpha:false,sourceBounds:box});
   try {
     const image=p.imageData;
     if(image.width!==box.right-box.left || image.height!==box.bottom-box.top ||
        p.sourceBounds.left!==box.left || p.sourceBounds.top!==box.top ||
        image.components!==(image.hasAlpha?4:3) || p.level!==0 || image.colorProfile!==doc.colorProfileName)
       throw Error('Unexpected composite pixels: '+[image.width,image.height,image.components,p.level,image.colorProfile]);
-    const raw=await image.getData({chunky:true,fullRange:true});
+    const samples=await image.getData({chunky:true,fullRange:!eight});
+    const raw=eight?Uint16Array.from(samples,v=>257*v):samples;
     if(!image.hasAlpha) return raw;
     const rgb=new Uint16Array(image.width*image.height*3);
     for(let src=0,dst=0;src<raw.length;src+=4) {
@@ -96,6 +99,16 @@ async function runHost(source) {
   if(group.layers[0].id===low.id) high.move(low,constants.ElementPlacement.PLACEBEFORE);
   check(group.layers[0].id===high.id && group.layers[1].id===low.id,'Warm layer order');
   group.blendMode=constants.BlendMode.SCREEN;group.visible=false;
+  const origin=doc.activeHistoryState;
+  const initial=depthProbe?await capture(doc,report.box):null;
+  if(depthProbe) {
+    const start=Date.now();
+    if(depthProbe===8) doc.bitsPerChannel=constants.BitsPerChannelType.EIGHT;
+    report.convertMs=Date.now()-start;
+    report.depthProbe=depthProbe;
+    check(doc.bitsPerChannel===(depthProbe===8?constants.BitsPerChannelType.EIGHT:constants.BitsPerChannelType.SIXTEEN) &&
+      doc.layers.some(l=>l.id===group.id),'Disposable preview depth and group');
+  }
   const state={docID:doc.id,sourceDocID:source.id,basis:{high,group,effect,history:doc.activeHistoryState.id}};
   const frame={state,current:()=>source.activeHistoryState.id===original};
   if(testZoom) {
@@ -114,11 +127,47 @@ async function runHost(source) {
     {_ref:'document',_id:doc.id}],_options:{dialogOptions:'silent'}}],{});
   report.zoom=doc.zoom;report.view=view.viewInfo?.activeView?.globalBounds;report.activeTitle=doc.title;
   report.historyBefore=doc.historyStates.length;
-  await trial(doc,frame,'duplicate','host',true,[0,100,0,100,0],480);
+  await trial(doc,frame,'duplicate','host',true,[0,100,0,100,0],depthProbe?840:480);
   await trial(doc,frame,'duplicate','host',true,
-    Array.from({length:200},(_,i)=>i%20<=10?i%20*10:200-i%20*10),50);
+    Array.from({length:depthProbe?81:200},(_,i)=>i%20<=10?i%20*10:200-i%20*10),50);
   report.historyAfter=doc.historyStates.length;
   if(!await hostModule.exports.showStarBasis(state,0,frame.current)) throw Error('Final frame failed');
+  if(depthProbe) {
+    await step('quality');
+    async function saveBox(name) {
+      const raw=await capture(doc,report.box);
+      const file=await fs.createEntryWithUrl(root+'/depth-'+report.started+'-'+name+'.u16',{overwrite:false});
+      await file.write(raw.buffer,{format:storage.formats.binary});
+    }
+    for(const value of [0,50,100]) {
+      check(await hostModule.exports.showStarBasis(state,value/100,frame.current),'Frame '+value);
+      await saveBox(value);
+    }
+    const beforeHide=doc.activeHistoryState.id;
+    group.visible=false;
+    await saveBox('sky');
+    report.visibilityInHistory=doc.activeHistoryState.id!==beforeHide;
+    const start=Date.now();
+    doc.activeHistoryState=origin;
+    await core.redrawDocument({documentID:doc.id});
+    report.restoreMs=Date.now()-start;
+    check(doc.bitsPerChannel===constants.BitsPerChannelType.SIXTEEN &&
+      doc.activeHistoryState.id===origin.id,'Restored 16-bit preview');
+    // Recording visibility is a Photoshop preference. Restore it explicitly
+    // on this test duplicate if navigation through history left it changed.
+    report.afterRewind={group:group.visible, effect:effect.visible};
+    if(group.visible) group.visible=false;
+    if(!effect.visible) effect.visible=true;
+    const restored=await capture(doc,report.box);
+    report.restoredDifferences=[initial,await capture(source,report.box)].map(ref=>{
+      let count=0,max=0;
+      for(let i=0;i<restored.length;i++) if(restored[i]!==ref[i]) {
+        count++;max=Math.max(max,Math.abs(restored[i]-ref[i]));
+      }
+      return {count,max};
+    });
+    check(!report.restoredDifferences[0].count,'Restored full comparison patch');
+  }
   const box={left:128,top:128,right:Math.min(640,doc.width),bottom:Math.min(640,doc.height)};
   if(box.right>box.left && box.bottom>box.top) {
     const zero=await capture(doc,box),ref=await capture(source,box);

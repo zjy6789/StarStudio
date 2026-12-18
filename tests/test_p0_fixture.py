@@ -8,6 +8,7 @@ from PIL import ImageCms
 from backend.algorithms import separate
 from backend.star_processing import process_stars
 from tools.p0_fixture import prepare, read_rgb16, script_source
+from tools.p0_depth import compare as compare_depth
 from tools.p0_host import prepare_host
 from tools import p0_host_compare
 from tools.p0_regions import measure as measure_regions
@@ -56,6 +57,37 @@ def test_probe_rejects_untagged_sources(tmp_path):
     with pytest.raises(ValueError, match='ICC'):
         prepare(path, path, tmp_path/'bad')
     assert not (tmp_path/'bad').exists()
+
+
+def test_depth_probe_separates_background_quantization_from_star_signal(tmp_path):
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    stars = np.zeros((80, 80, 3), dtype='<u2')
+    stars[38:42, 39:43] = 2400
+    tifffile.imwrite(tmp_path/'stars.tif', stars, iccprofile=profile, photometric='rgb')
+    records = []
+    for depth in [16, 8]:
+        script = script_source(tmp_path, depth_probe=depth)
+        assert f'const depthProbe = {depth};' in script and 'async function showStarBasis' in script
+        data = dict(started=depth, box=dict(left=0, top=0, right=80, bottom=80),
+                    height=80, width=80, profile='sRGB', depthProbe=depth, remaining=0,
+                    ok=True, restoredDifferences=[dict(count=0), dict(count=0)])
+        path = tmp_path/f'probe-{depth}.json'
+        path.write_text(json.dumps(data), encoding='utf8')
+        records.append(path)
+        bg = depth*1000
+        for value in ['sky', 0, 50, 100]:
+            a = np.full_like(stars, bg)
+            if value != 'sky':
+                a += stars//2 if value == 100 and depth == 8 else stars
+            a.tofile(tmp_path/f'depth-{depth}-{value}.u16')
+    out = tmp_path/'report'
+    result = compare_depth(*records, out)
+    assert result['weak'] == 1
+    assert [row['weakOver20'] for row in result['rows']] == [0, 0, 1]
+    assert result['rows'][0]['mean'] == 8000
+    assert read_rgb16(out/'preview.tif')[1] == profile
+    with pytest.raises(ValueError, match='closed, restored'):
+        compare_depth(*reversed(records), tmp_path/'bad')
 
 
 @pytest.mark.parametrize('variant', ['legacy', 'dev'])
