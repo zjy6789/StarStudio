@@ -401,11 +401,12 @@ async function showStarBasis(state,strength,isCurrent,glow,fromOriginal=false) {
   return core.executeAsModal(async context=>{
     const doc=app.activeDocument;
     if(!isCurrent() || !doc || !ownsStarPreview(state,doc) || context.isCancelled) return false;
-    if(!basis.visible && (!await documentBlending() || !isCurrent() || context.isCancelled)) return false;
+    const first=!basis.visible;
+    if(first && (!await documentBlending() || !isCurrent() || context.isCancelled)) return false;
     // Keep the first visible state as an anchor, and replace only our own
     // most recent opacity step on the disposable document. Never rewind a
     // user edit. Hosts using non-linear history retain superseded states.
-    if(!basis.visible) {
+    if(first) {
       const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'星点快速预览'});
       try {
         if(!isCurrent() || context.isCancelled) {
@@ -426,8 +427,10 @@ async function showStarBasis(state,strength,isCurrent,glow,fromOriginal=false) {
       adjust(basis.anchorValues);
     }
     basis.history=doc.activeHistoryState.id;
-    // A modal can finish without Photoshop presenting the new composite.
-    if(core.redrawDocument) await core.redrawDocument({documentID:doc.id});
+    // Only the first frame awaited a history commit. Keep its state for
+    // cleanup, but don't force a redraw if the user already moved on.
+    if(core.redrawDocument && !context.isCancelled && (!first || isCurrent()))
+      await core.redrawDocument({documentID:doc.id});
     return true;
   },{commandName:'星点快速预览'});
 }
@@ -493,7 +496,8 @@ async function showStarRegion(state,box,raw,isCurrent) {
       basis.region=layer;basis.history=doc.activeHistoryState.id;
     } catch(e) {await context.hostControl.resumeHistory(history,false);throw e;}
     // A redraw timeout must not lose track of a committed display layer.
-    if(core.redrawDocument) await core.redrawDocument({documentID:doc.id}).catch(()=>{});
+    if(core.redrawDocument && !context.isCancelled && isCurrent())
+      await core.redrawDocument({documentID:doc.id}).catch(()=>{});
     return true;
   },{commandName:'星点局部精算'});
 }

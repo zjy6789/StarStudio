@@ -629,6 +629,32 @@ test('missing, ambiguous, rotated, offscreen or oversized views automatically de
   }
 });
 
+for(const kind of ['opacity','region']) test('a request superseded during '+kind+' commit skips redraw but keeps its cleanup state',async()=>{
+  const h=setup(),{doc,state}=await warmBasis(h);
+  const {viewTransform,viewInfo}=fakeView(h,doc);
+  viewTransform[4]=124;viewTransform[5]=0;viewInfo.activeView.globalBounds.right=252;
+  const box=await h.host.starView(state),raw=new Uint16Array(296*8*4);
+  const modal=h.host.core.executeAsModal;
+  let current=true,redraws=0;
+  h.host.core.redrawDocument=async()=>{redraws++;};
+  h.host.core.executeAsModal=action=>modal(context=>{
+    const resume=context.hostControl.resumeHistory;
+    context.hostControl.resumeHistory=async(...args)=>{await resume(...args);current=false;};
+    return action(context);
+  });
+  const committed=kind==='opacity'?await h.host.showStarBasis(state,.3,()=>current):
+    await h.host.showStarRegion(state,box,raw,()=>current);
+  assert.equal(committed,true);
+  assert.equal(current,false);
+  assert.equal(redraws,0);
+  assert.equal(h.host.ownsStarPreview(state,doc),true);
+  h.host.core.executeAsModal=modal;
+  if(kind==='region') assert.equal(await h.host.hideStarRegion(state),true);
+  assert.equal(await h.host.showStarBasis(state,.7,()=>true),true);
+  assert.equal(state.basis.high.opacity,70);
+  assert.equal(redraws,1);
+});
+
 test('an exact region replaces stars inside the quick group and never survives A/B or a new view',async()=>{
   const h=setup(),{doc,state}=await warmBasis(h),current=()=>true;
   await h.host.showStarBasis(state,.45,current);
