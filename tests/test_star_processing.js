@@ -401,6 +401,67 @@ test('a burst has one native opacity operation and one replaceable latest value,
   assert.match(h.hint(),/已更新/);
 });
 
+test('crossing a prepared shrink strength stays on the live layers until release',async()=>{
+  const h=await reductionHarness({glow:true,alternate:true,joint:true});
+  const normal=h.calls.native.length,before=h.calls.api.length;
+  for(const r of [.34,.35,.36,.35]) {h.drag(r);await h.flush();}
+  assert.deepEqual(h.calls.quick.map(q=>q.strength),[.34,.35,.36,.35]);
+  assert.equal(h.calls.native.length,normal);
+  h.emit('process_reduction_strength_range','pointerup');await h.flush();await h.tick(180);
+  assert.equal(h.calls.native.length,normal+1);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob1');
+  assert.equal(h.calls.api.length,before);
+  assert.match(h.hint(),/全分辨率预览已更新/);
+});
+
+test('the quiet timer restores exact light at the end of a slider crossing without recomputing',async()=>{
+  const h=await reductionHarness({glow:true,alternate:true,joint:true});
+  const normal=h.calls.native.length,before=h.calls.api.length;
+  for(const g of [.95,1,1.05,1]) {h.emit('process_glow_strength_range','input',g);await h.flush();}
+  assert.deepEqual(h.calls.quick.map(q=>q.light),[.475,.5,.525,.5]);
+  assert.equal(h.calls.native.length,normal);
+  await h.tick(180);
+  assert.equal(h.calls.native.length,normal+1);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob1');
+  assert.equal(h.calls.api.length,before);
+});
+
+test('release at the prepared value discards queued opacity and a numeric change restores immediately',async()=>{
+  const h=await reductionHarness(),before=h.calls.api.length;
+  h.drag(.34);h.drag(.35);h.emit('process_reduction_strength_range','pointerup');await h.flush();
+  assert.equal(h.calls.quick.length,0);
+  h.drag(.36);await h.flush();
+  h.emit('process_reduction_strength','change',.35);await h.flush();
+  assert.equal(h.calls.quick.length,1);
+  assert.match(h.hint(),/全分辨率预览已更新/);
+  assert.equal(h.calls.api.length,before);
+});
+
+test('resync with a queued crossing keeps the exact layer when the quiet timer has cleared',async()=>{
+  const h=await reductionHarness();
+  h.drag(.34);h.drag(.35);
+  h.emit('processSource','change',11);await h.flush();await h.tick(180);
+  assert.equal(h.calls.quick.length,0);
+  assert.match(h.hint(),/全分辨率预览已更新/);
+});
+
+test('an opacity write still running at release cannot cover the saved exact frame',async()=>{
+  const h=await reductionHarness(),gate=deferred(),show=h.host.showStarBasis;
+  const before=h.calls.api.length,normal=h.calls.native.length;
+  h.drag(.34);await h.flush();
+  h.host.showStarBasis=async(...args)=>{await show(...args);await gate.promise;return true;};
+  h.drag(.35);await h.flush();
+  const frame=h.calls.quick.at(-1);
+  assert.equal(frame.strength,.35);assert.equal(frame.current(),true);
+  h.emit('process_reduction_strength_range','pointerup');await h.flush();
+  assert.equal(frame.current(),false);
+  gate.resolve();await h.flush();
+  assert.equal(h.calls.native.length,normal+1);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob1');
+  assert.match(h.hint(),/全分辨率预览已更新/);
+  assert.equal(h.calls.api.length,before);
+});
+
 test('A/B during refinement returns to the requested fast value without flashing the previous result',async()=>{
   const h=await reductionHarness({glow:true,joint:true,alternate:true});
   const compare=async checked=>{

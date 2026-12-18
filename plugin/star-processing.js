@@ -189,14 +189,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         quickPending=null;
         if(!frame) return;
         const {target,key,version}=frame;
-        // A drag often crosses the last exact strength. Only switch back
-        // to the exact layer if that is still the newest requested value.
-        if(version===compositionVersion && desired?.key===target.key && last?.key===target.key) {
-          compose();return;
-        }
         const current=()=>version===compositionVersion && !paused && !isBusy() && !selectionError &&
           currentPage()==='process' && !$('processOriginal').checked && desired?.key===target.key &&
-          last?.key!==target.key && usableBasis(target,key) && target.doc.activeHistoryState.id===target.history;
+          (last?.key!==target.key || (timer!==null && last.presented)) &&
+          usableBasis(target,key) && target.doc.activeHistoryState.id===target.history;
         if(!current()) return;
         // Invalidate the exact composition before a gesture can return to it.
         compositionKey=null;
@@ -316,7 +312,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     // The last quiet interval can finish while a canceled job is still
     // releasing its input. A newer gesture invalidates this flag immediately.
     clearTimeout(viewTimer);viewTimer=null;
-    timer=null;settled=true;
+    timer=null;
+    if(desired?.enabled && last?.key===desired.key) {compose();return;}
+    settled=true;
     startWorker();
   }
   function released() {
@@ -340,7 +338,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       } catch(_) {} // The ordinary timer and pointerup still handle this edit.
     },80);
   }
-  function parameterChanged() {
+  function parameterChanged(dragging=false) {
     // A slider never changes a layer selection. Revalidate the revision before
     // processing and publishing, not by rebuilding every picker per input.
     if(!desired || selectionError || compositionError || paused || isBusy() ||
@@ -358,9 +356,12 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       pendingResultKey=null;
     }
     if(last?.key===next.key) {
-      if(quickRunning && usableBasis(next,basisKey(next)) && !$('processOriginal').checked)
-        quickPreview(next);
-      else compose();
+      // Keep live layers through the previous exact value. Switching layers
+      // twice mid-gesture can block the frames immediately after the crossing.
+      if(dragging && last.presented && (displayed?.quick || quickRunning) && quickPreview(next)) {
+        timer=setTimeout(onSettled,180);
+        previewHint();
+      } else compose();
       return;
     }
     const quick=quickPreview(next);
@@ -437,7 +438,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       el.innerHTML='<div class="row"><label>'+label+'</label><input id="'+id+'" type="number" class="numeric" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'"></div><input id="'+id+'_range" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'">';
       (primary.includes(key)?basic:advanced).appendChild(el);
       $(id).addEventListener('change',()=>{$(id+'_range').value=$(id).value;parameterChanged();});
-      $(id+'_range').addEventListener('input',()=>{$(id).value=$(id+'_range').value;parameterChanged();});
+      $(id+'_range').addEventListener('input',()=>{$(id).value=$(id+'_range').value;parameterChanged(true);});
       $(id+'_range').addEventListener('pointerup',released);
     }
     toggle.addEventListener('click',()=>{
