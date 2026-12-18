@@ -15,7 +15,8 @@ function setup(size=16) {
       delete:async()=>{
         assert.ok(doc.layers.length>1,'Photoshop refuses to delete the last layer');operations.push('delete');
         const layers=doc.layers.find(group=>group.layers?.includes(item))?.layers || doc.layers;
-        layers.splice(layers.indexOf(item),1);
+        // Photoshop's DOM removes the group container but promotes its children.
+        layers.splice(layers.indexOf(item),1,...(item.layers || []));
       },
       duplicate:async target=>{
         operations.push('copyLayer');

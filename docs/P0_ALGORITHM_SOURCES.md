@@ -114,3 +114,9 @@ gauss-core-batch-{12,36}.json 记录单步。flow-workers-{0-base,1-trial,2-tria
 模拟记录 halo-shape.json。按 10001 个位置 × 401 个光场级别比较，旧上限的线性路径最大约 60 个 16 位码值。D=0.15 直接加宽约 189，曲线约 45。实际用更保守的 D=0.14，测试另以 4097×257 网格和正式光场的多半径、亮暗边界验证。实拍全图 35% 缩星、辉光 1 时，半径 12 的旧区间约 0.474–1.526，新区间约 0.079–1.921。半径 4 分别约 0.898–1.102 和 0.822–1.178。依据 halo-interaction.json 的全图峰值计算，不能按某张裁片的峰值替代全图。
 
 Photoshop 脚本 tools.p0_host --size 1024 --vary-glow，host39/host-1797603136658.json。原生 Display P3 裁片、只开辉光、范围 0–4.9568，相同裁片原区间 0–2.8324。按新区间的 35% 与 70% 两个位置核对，最大合成差均为 30，平均约 3.86 和 3.67 码值。两轮位置对应的实际辉光强度不同，不能拿旧版平均值直接计算改善比例。正式应用及撤销差 0。
+
+### 卸下 Photoshop 快速预览组
+
+2026-12-18，在 RGB16 实拍图切换端点时，隐藏组被删除，两个可见的 Normal 子层却出现在文档顶层。中心 768² 有 1,769,341 个通道值改变，最大误差 56,479。与 [Adobe 开发者社区的复现](https://forums.creativeclouddeveloper.com/t/deleting-a-group-doesnt-delete-group-contents/2875) 及 [2025 年的后续报告](https://forums.creativeclouddeveloper.com/t/whats-the-most-reliable-way-to-remove-a-layer-and-all-its-contents/11320) 一致。[Layer 接口](https://developer.adobe.com/photoshop/uxp/ps_reference/classes/layer/) 暴露组的子层列表。这里的组只有本插件临时建立的一层深度，因此直接取子层快照、逐个删除、最后移除空组，不依赖选择状态或未公开的删除选项。只作用于通过所有权检查的预览文档，整个操作仍在一次可回滚事务内。
+
+测试替身同步模拟组被解散时子层上浮。修改前切换背景和重建快速组两个断言失败。修改后实机连续更换缩星、辉光、缩星和联动端点，四次准备期间中心与全精度画面逐像素相同，正式应用后一次撤销恢复源合成。记录位于本地 `host43/host-1797605601529.json` 和 `host43/host-1797605653511.json`。

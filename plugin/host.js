@@ -275,6 +275,13 @@ function ownsStarPreview(state,doc) {
   return !basis?.region || basis.region.visible;
 }
 
+async function removeStarBasis(group) {
+  // Photoshop's DOM can ungroup rather than discard the children. These
+  // are our flat, visible endpoints inside a disposable preview group.
+  for(const layer of Array.from(group.layers)) await layer.delete();
+  await group.delete();
+}
+
 async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction') {
   const doc=app.activeDocument;
   if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===meta.docID || state.sourceDocID!==meta.docID ||
@@ -313,7 +320,7 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction')
     low.visible=true;high.visible=true;group.visible=false;
     group.move(effect,constants.ElementPlacement.PLACEBEFORE);
     const old=doc.layers.find(l=>l.id===state.basis?.groupID);
-    if(old) await old.delete();
+    if(old) await removeStarBasis(old);
     check();
     return {key,groupID:group.id,group,high,low,effect};
   });
@@ -512,7 +519,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
         else if(next.originalKey!==originalKey || blendMode!=='screen' ||
                   !background || next.backgroundKey!==backgroundKey) {
           if(next.basis.region && !next.basis.visible) await next.basis.region.delete();
-          await group.delete();next.basis=null;
+          await removeStarBasis(group);next.basis=null;
         } else {
           if(group.visible) group.visible=false;
           if(next.basis.region) await next.basis.region.delete();

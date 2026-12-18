@@ -437,6 +437,7 @@ test('warm RGB16 reduction only adjusts one native opacity, keeps A/B and return
   assert.equal(doc.layers.filter(l=>l.kind==='group').length,1);
   const changed=await show(exact,h.result,{...h.background,key:'newRevision'});
   assert.equal(changed.basis,null);assert.equal(doc.layers.some(l=>l.id===group.id),false);
+  assert.equal(doc.layers.some(l=>group.layers.includes(l)),false);
 });
 
 function fakeView(h,doc) {
@@ -666,6 +667,7 @@ test('Photoshop grouping can preserve the reverse stack order of hidden inputs',
   const basis=await h.host.installStarBasis(state,'r2',bands,h.meta,()=>true);
   assert.equal(basis.group.layers[0].id,basis.high.id);
   assert.equal(doc.layers.filter(layer=>layer.kind==='group').length,1);
+  assert.equal(doc.layers.length,3,'replacing a hidden group must not expose previous endpoints');
 });
 
 test('sparse endpoints restore the exact untouched RGB and both changed colors across stripes',async()=>{
