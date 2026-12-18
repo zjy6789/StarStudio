@@ -90,3 +90,9 @@ OpenCL 环境初始化另约 103 ms。σ=12 的 OpenCV CPU 用进程 CPU 时间�
 复用 [NumPy flatnonzero](https://numpy.org/doc/stable/reference/generated/numpy.flatnonzero.html) 和缩星已有的分块执行。当一块中发光条件成立的像素不到 20% 时，只为可能非零的位置求 KinoBloom 权重，其余置零。判据按原 float32 顺序计算峰值减阈值再加柔和宽度，大于 0 才有贡献。高密度区、非连续视图仍做完整矢量运算，按块检查取消。在参考图的原始星点层，默认参数只有 268498 / 24498560 个像素符合条件。不能据此删除暗星，筛选只决定光晕能量，星点层保留。
 
 本机同进程、旧新新旧轮换，selection-1.json 中默认筛选旧 747/773 ms、新 115/119 ms，三组阈值数据散列各自一致。matched-src.json 用 21d06d6 对照 6064×4040 RGBA 全图，缩星 35% 加默认辉光，不使用缓存，旧 4063/4491 ms、新 3918/3907 ms，四份 float32 结果 SHA-256 相同。stages-source-fast.json 六组正式计算与基线的 float32 和 PS16 也均相同。单步提速不能按比例外推到完整流程。[SciPy 轴向实现](https://github.com/scipy/scipy/blob/main/scipy/ndimage/src/ni_filters.c#L34-L143) 对称核沿整条线计算。该图默认筛选后 99.88% 的列仍有信号，外晕半径 36 的两轴支撑几乎覆盖全图，不能把空白点比例当作可跳过的整行数。
+
+### 只传缩星改变的位置
+
+参照 [SciPy COO 坐标存储](https://docs.scipy.org/doc/scipy/reference/generated/scipy.sparse.coo_matrix.html)，用 [NumPy flatnonzero](https://numpy.org/doc/stable/reference/generated/numpy.flatnonzero.html) 取条带内按顺序排列的像素偏移。这里的底值是刚收到的同一全图精算结果。缩星不改变的地方，两个端点都使用这份底值，光晕也相同。剩余位置以原始 float32 计算两个 RGB16 三元组。没有对星点亮度或色差设置额外的舍弃阈值，也不把快览用于正式输出。实拍 6064×4040、默认缩星与辉光，2151592 / 24498560 个位置需要发送，先导检查见 sparse-trial-v2.json。
+
+仅在两端协商支持、RGB16 不透明黑底、滤色、调缩星且带辉光时使用。数据为小端 uint32 计数，再依次存储 uint32 索引和两个 RGB16。超过 20% 活跃位置的条带可返回标记 0xffffffff，客户端丢弃本次临时解码并按原方法读全端点。过期、乱序、越界、缺失都不能安装快速层。每块最多 2²¹ 像素，逐块释放参考条带，精算显示给 [Photoshop Imaging](https://developer.adobe.com/photoshop/uxp/2022/ps-reference/media/imaging) 的全范围 16 位缓冲单独复制，避免宿主转换影响基准。此处只改变传输，宿主内仍是同一对完整分辨率图层。

@@ -97,7 +97,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     return key && basis?.key===key && basis.mode==='reduction' && target.options.glow.enabled &&
       Math.abs(target.options.reduction.strength-basis.reference)>basis.haloLimit;
   }
-  function warm(target,result) {
+  function warm(target,result,exact) {
     const mode=basisMode(target),key=basisKey(target,mode),state=previewState,version=compositionVersion;
     if(!key || !result?.[mode+'Basis'] || !state || state.image!==result.image || warming?.image===result.image ||
        usableBasis(target,key) || $('processOriginal').checked) return;
@@ -115,7 +115,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     // An older bridge or a failed warm-up only disables the shortcut.
     // No download or wait for idle input holds a Photoshop modal.
     const neutral=interval[0]===0 && !(mode==='glow'?target.options.reduction.enabled:target.options.glow.enabled);
-    host.readStarBasis(result.image,data,api,current,neutral).then(bands=>{
+    host.readStarBasis(result.image,data,api,current,neutral,exact).then(bands=>{
       if(!bands || !current()) return;
       return native(async()=>{
         const valid=()=>current() && target.doc.activeHistoryState.id===target.history;
@@ -229,12 +229,14 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     return native(async()=>{
       if(version!==compositionVersion || paused) return;
       try {
+        let exact;
         previewState=await host.canvasStarPreview(previewState,result,meta?.sourceKey===selected.info.sourceKey?meta:selected.info,
-          backdrop,blend,api,processingReport,()=>version===compositionVersion && !paused && selected.doc.activeHistoryState.id===selected.history);
+          backdrop,blend,api,processingReport,()=>version===compositionVersion && !paused && selected.doc.activeHistoryState.id===selected.history,
+          bands=>{exact=bands;});
         if(version===compositionVersion && !paused) {
           if(result && last?.result.image===result.image) last.presented=true;
           displayed={sourceKey:selected.info.sourceKey,key:shownKey,composition:key};previewHint();
-          if(shownKey===desired?.key) warm(selected,result);
+          if(shownKey===desired?.key) warm(selected,result,exact);
         }
       } catch(e) {
         if(version===compositionVersion) compositionKey=null;
@@ -487,6 +489,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) return;
       const request=starRequest(target);
       if(basisKey(target)) request[basisMode(target)+'Basis']=true;
+      if(request.packed16 && request.reductionBasis && target.options.glow.enabled) request.basisChanges=true;
       const result=await process(request,target);
       if(!result) return;
       if((paused && !applyingJob) || selectionError || currentPage()!=='process' || desired?.key!==target.key) {await remove(result.image);return;}

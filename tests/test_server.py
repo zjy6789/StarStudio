@@ -574,6 +574,33 @@ def test_reduction_basis_is_opaque_rgb16_with_the_last_exact_halo(tmp_path, glow
         server.shutdown(); server.server_close(); thread.join(timeout=10)
 
 
+def test_changed_basis_only_for_negotiated_packed_results_of_current_source(tmp_path):
+    store = Store(tmp_path)
+    image = np.zeros((34, 65, 4), np.float32)
+    image[..., 3] = 1
+    image[0, 0, :3] = [.5, 1., .9]
+    src = store.save(image)
+    req = dict(op='processStars', image=src, settings=dict(reduction=dict(enabled=True), glow=dict(enabled=True)),
+               reductionBasis=True, packed16=True, basisChanges=True)
+    for override in [dict(packed16=False), dict(basisChanges=False)]:
+        old = wait_for_job(store, store.job({**req, **override}))['result']
+        assert 'basisChanges' not in old
+        with pytest.raises(ValueError):
+            store.basis_band(old['image'], 'changes', 0, 34)
+    current = wait_for_job(store, store.job(req))['result']
+    assert current['basisChanges'] is True
+    key = current['image']
+    assert store.basis_band(key, 'changes', 1, 33) == bytes(4)
+    raw = store.basis_band(key, 'changes', 0, 1)
+    assert len(raw) == 20 and int.from_bytes(raw[:4], 'little') == 1
+    for y, rows in [(-1, 2), (0, 0), (33, 2)]:
+        with pytest.raises(ValueError):
+            store.basis_band(key, 'changes', y, rows)
+    store.delete(src)
+    with pytest.raises(ValueError):
+        store.basis_band(key, 'changes', 0, 1)
+
+
 @pytest.mark.parametrize("delete_source", [True, False])
 def test_reduction_basis_deletion_waits_only_for_inflight_stripe(tmp_path, monkeypatch, delete_source):
     from backend import star_processing

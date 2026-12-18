@@ -2,7 +2,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const {createHash}=require('node:crypto');
 const {setTimeout:delay}=require('node:timers/promises');
-const {port,token,width,height,input,offset,glow}=JSON.parse(fs.readFileSync(0,'utf8'));
+const {port,token,width,height,input,offset,glow,verify}=JSON.parse(fs.readFileSync(0,'utf8'));
 const fd=fs.openSync(input,'r');
 const {host,constants,source:doc,original,backdrop,action}=require('./star_canvas_host')();
 constants.DocumentMode={RGB:'rgb'};
@@ -31,6 +31,8 @@ host.core.executeAsModal=async cb=>{
 };
 const counts={uploads:0,posted:0,patches:0,basis:0,full:0,received:0,sourceBytes:0};
 const started=performance.now(),marks={};
+const endpointHashes=[];
+let endpoint;
 const mark=name=>marks[name]=Math.round(performance.now()-started);
 host.imaging.getPixels=async({sourceBounds,documentID,layerID})=>{
   assert.ok(modal && documentID===doc.id && layerID===original.id);
@@ -42,6 +44,11 @@ host.imaging.getPixels=async({sourceBounds,documentID,layerID})=>{
 };
 host.imaging.putPixels=async({imageData,targetBounds,replace})=>{
   assert.ok(modal);
+  if(verify && imageData.options?.components===3) {
+    if(replace) endpoint=createHash('sha256');
+    endpoint.update(imageData.raw);
+    if(targetBounds.top+imageData.options.height===height) endpointHashes.push(endpoint.digest('hex'));
+  }
   if(imageData.options?.components!==4 || imageData.options.width!==width) return;
   if(replace) hash=createHash('sha256');
   hash.update(imageData.raw);
@@ -51,6 +58,12 @@ host.imaging.putPixels=async({imageData,targetBounds,replace})=>{
 };
 const compose=host.canvasStarPreview;
 host.canvasStarPreview=async(...args)=>preview=await compose(...args);
+const region=host.showStarRegion;
+host.showStarRegion=async(...args)=>{
+  const result=await region(...args);
+  if(result) mark('patch');
+  return result;
+};
 const show=host.showStarBasis;
 let frames=0;
 host.showStarBasis=async(...args)=>{
@@ -129,6 +142,6 @@ async function main(){
   assert.equal(counts.uploads,1);assert.equal(counts.posted,2);
   assert.deepEqual(errors,[]);
   await ui.pause();
-  console.log(JSON.stringify({marks,counts,frames,lastHash,client:process.version}));
+  console.log(JSON.stringify({marks,counts,frames,lastHash,endpointHashes,client:process.version}));
 }
 main().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fs.closeSync(fd));

@@ -262,7 +262,7 @@ test('a parameter change supersedes an in-flight native write even if the image 
   h.host.canvasStarPreview=async(...args)=>{
     if(args[1]?.image==='resultjob1'){
       await gate.promise;
-      current=args.at(-1)();
+      current=args[7]();
       if(!current)throw Object.assign(Error('old frame'),{stale:true});
     }
     return original(...args);
@@ -543,7 +543,7 @@ test('clearing the source while the previous exact result is being shown release
   h.host.canvasStarPreview=async(...args)=>{
     if(args[1]) {
       await gate.promise;
-      if(!args.at(-1)())throw Object.assign(Error('stale'),{stale:true});
+      if(!args[7]())throw Object.assign(Error('stale'),{stale:true});
     }
     return show(...args);
   };
@@ -762,7 +762,7 @@ test('native readers finish or cancel before stale image buffers are deleted',as
   h.host.canvasStarPreview=async(...args)=>{
     if(args[1]?.image==='resultjob1'){
       await gate.promise;
-      if(!args.at(-1)()){const error=new Error('Native preview superseded');error.stale=true;throw error;}
+      if(!args[7]()){const error=new Error('Native preview superseded');error.stale=true;throw error;}
     }
     return native(...args);
   };
@@ -776,7 +776,7 @@ test('native readers finish or cancel before stale image buffers are deleted',as
 
 test('delayed duplicate picker changes do not cancel an unchanged pending native preview',async()=>{
   const h=processingHarness(),native=h.host.canvasStarPreview,gate=deferred();let callbacks=0;
-  h.host.canvasStarPreview=async(...args)=>{callbacks++;await gate.promise;assert.equal(args.at(-1)(),true,'An unchanged composition must remain current');return native(...args);};
+  h.host.canvasStarPreview=async(...args)=>{callbacks++;await gate.promise;assert.equal(args[7](),true,'An unchanged composition must remain current');return native(...args);};
   h.emit('processSource','change',11);await h.flush();
   h.emit('processSource','change',11);h.emit('processBlend','change','screen');h.emit('processBackground','change',null);await h.flush();
   gate.resolve();await h.flush();
@@ -892,7 +892,7 @@ test('a superseded native render cannot announce that the latest parameters are 
   h.host.canvasStarPreview=async(...args)=>{
     if(args[1]?.image==='resultjob1') {
       await gate.promise;
-      if(!args.at(-1)()){const error=new Error('Superseded');error.stale=true;throw error;}
+      if(!args[7]()){const error=new Error('Superseded');error.stale=true;throw error;}
     }
     return native(...args);
   };
@@ -949,7 +949,7 @@ test('correcting an invalid background restores the cached result and never publ
   h.host.canvasStarPreview=async(...args)=>{
     if(args[3]?.layer.id===13) {
       await gate.promise;
-      if(!args.at(-1)()){const error=new Error('Superseded');error.stale=true;throw error;}
+      if(!args[7]()){const error=new Error('Superseded');error.stale=true;throw error;}
     }
     return native(...args);
   };
@@ -1098,7 +1098,7 @@ test('page exit while old native readers finish skips the next source upload',as
   await h.enableGlow();h.finish('job1');await h.tick(150);
   h.host.canvasStarPreview=async(...args)=>{
     await gate.promise;
-    if(!args.at(-1)()){const error=new Error('Superseded');error.stale=true;throw error;}
+    if(!args[7]()){const error=new Error('Superseded');error.stale=true;throw error;}
     return native(...args);
   };
   h.emit('processBackground','change',13);await h.flush();

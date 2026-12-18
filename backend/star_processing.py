@@ -409,6 +409,32 @@ def star_basis_band(image, cache, basis, end, rows):
     return encode16(np.clip(rgb, 0, 1))
 
 
+def star_basis_changes(image, cache, basis, rows):
+    """Both endpoints at pixels changed by reduction, relative to the same exact halo."""
+    if basis['mode'] != 'reduction':
+        return None
+    stage, reduction = cache['reduction'], basis['reduction']
+    lum, eroded = stage['lum'][rows], stage['eroded'][rows]
+    active = (lum > reduction['threshold']) & (lum != eroded)
+    if np.count_nonzero(active) > .2*active.size:
+        return None  # Use ordinary bands for dense fields.
+    ids = np.flatnonzero(active)
+    # Little endian uint32 index followed by two RGB16 triples per pixel.
+    changes = np.empty((len(ids), 8), '<u2')
+    if len(ids):
+        changes[:, :2] = ids.astype('<u4').view('<u2').reshape(-1, 2)
+        low = image[rows].reshape(-1, 4)[ids, :3]
+        gain = _reduction_gain(lum.ravel()[ids], eroded.ravel()[ids], 1.,
+                               reduction['threshold'], reduction['protect'])
+        high = low*gain[:, None]
+        halo = cache['glow']['halo'][rows].reshape(-1, 3)[ids] if basis['glow'] else None
+        for start, rgb in [(2, low), (5, high)]:
+            if halo is not None:
+                apply_glow(rgb[:, None, :], halo[:, None, :], basis['glow'])
+            changes[:, start:start+3] = encode16(np.clip(rgb, 0, 1))
+    return changes
+
+
 def encode16(image):
     """Match Math.round(float32 * 65535) on normalized star pixels, including ties."""
     source = np.ascontiguousarray(image).reshape(-1)

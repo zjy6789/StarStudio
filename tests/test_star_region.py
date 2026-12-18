@@ -4,6 +4,35 @@ import pytest
 from backend.star_processing import encode16, preview_region, processing_source, process_region, process_stars, region_bounds
 
 
+@pytest.mark.parametrize('amount', [0, .35, 1])
+@pytest.mark.parametrize('radius', [1.5, 12])
+def test_changed_endpoints_rebuild_both_full_bands_from_the_packed_result(tmp_path, amount, radius):
+    from backend.star_processing import star_basis, star_basis_band, star_basis_changes
+    pixels = np.zeros((283, 376, 4), np.float32)
+    pixels[..., 3] = 1
+    pixels[::7, ::5, :3] = np.random.default_rng(24).random(pixels[::7, ::5, :3].shape)
+    pixels[160:, :, :3] = 0
+    pixels[0, 0, :3] = 1
+    cache = {}
+    settings = dict(reduction=dict(enabled=True, strength=amount, radius=1.2),
+                    glow=dict(enabled=True, strength=2, radius=radius))
+    exact, _ = process_stars(pixels, settings, tmp_path, cache=cache)
+    basis = star_basis(pixels, settings, cache)
+    for rows in [slice(0, 113), slice(113, 173), slice(173, 283)]:
+        changes = star_basis_changes(pixels, cache, basis, rows)
+        ids = changes[:, :2].copy().view('<u4').ravel()
+        assert len(ids) < pixels[rows].shape[0]*pixels.shape[1]//10
+        if rows.start == 173:
+            assert not len(ids)
+        for end in [0, 1]:
+            rgb = encode16(exact[rows])[..., :3].copy()
+            rgb.reshape(-1, 3)[ids] = changes[:, 2+end*3:5+end*3]
+            np.testing.assert_array_equal(rgb, star_basis_band(pixels, cache, basis, end, rows))
+    cache['reduction']['lum'].fill(.5)
+    cache['reduction']['eroded'].fill(0)
+    assert star_basis_changes(pixels, cache, basis, slice(None)) is None
+
+
 def test_region_bounds_follow_finite_support_and_true_image_edges():
     shape, box = (4040, 6064, 4), (2000, 1500, 2512, 2012)
     settings = dict(reduction=dict(enabled=True, radius=1.5), glow=dict(enabled=True, radius=12))

@@ -136,7 +136,11 @@ async function write(doc, key, meta, name, api, report, context, existingLayer, 
     if (context.isCancelled) throw new Error('用户取消了操作。');
     const rows = Math.min(rowsPerBlock, meta.height-y);
     let raw;
-    if(bands) raw=bands[y/rowsPerBlock];
+    if(bands) {
+      raw=bands[y/rowsPerBlock];
+      // Keep the full-range reference independent of PS16 conversion.
+      if(meta.basisChanges) raw=raw.slice();
+    }
     else {
       const response = await api('/images/'+key+'?y='+y+'&rows='+rows, undefined, true);
       const floats = new Float32Array(response);
@@ -170,10 +174,41 @@ async function putBand(doc,layer,meta,raw,y,rows,left=0) {
 // Only a disposable Photoshop preview may host interpolation layers.
 // Fetch outside executeAsModal. Two packed RGB16 images fit within 300 MiB
 // for the 24 MP case. Larger images keep the regular full-precision path.
-async function readStarBasis(image,meta,api,isCurrent,neutral=false) {
+async function readStarBasis(image,meta,api,isCurrent,neutral=false,exact=null) {
   const {width,height}=meta;
   if(meta.size!==16 || meta.components!==4 || width*height*12>300*1024*1024) return null;
   const step=Math.min(512,Math.floor(2000000/width)),bands=[[],[]];
+  if(exact) {
+    const stripe=writeRows(meta);
+    for(let y=0;y<height;y+=stripe) {
+      if(!isCurrent()) return null;
+      const rows=Math.min(stripe,height-y),count=width*rows,src=exact[y/stripe];
+      const buffer=await api('/star-basis/'+image+'?end=changes&y='+y+'&rows='+rows,undefined,true);
+      if(!isCurrent() || src?.length!==count*4 || buffer.byteLength<4) return null;
+      const n=new Uint32Array(buffer,0,1)[0];
+      if(n===0xffffffff && buffer.byteLength===4) {
+        exact.length=0;bands[0].length=0;bands[1].length=0;
+        return readStarBasis(image,meta,api,isCurrent,neutral);
+      }
+      if(n>count || buffer.byteLength!==4+16*n) return null;
+      const ids=new Uint32Array(buffer,4),values=new Uint16Array(buffer,4);
+      const low=new Uint16Array(count*3);
+      for(let i=0,j=0;i<src.length;i+=4) {
+        low[j++]=src[i];low[j++]=src[i+1];low[j++]=src[i+2];
+      }
+      exact[y/stripe]=null;
+      const high=low.slice();
+      let prior=-1;
+      for(let i=0;i<n;i++) {
+        const index=ids[i*4],offset=index*3,from=i*8+2;
+        if(index<=prior || index>=count) return null;
+        prior=index;
+        for(let c=0;c<3;c++) {low[offset+c]=values[from+c];high[offset+c]=values[from+c+3];}
+      }
+      bands[0].push({y,rows,raw:low});bands[1].push({y,rows,raw:high});
+    }
+    return bands;
+  }
   if(neutral) bands[0]=null;
   for(let end=neutral?1:0;end<=1;end++) for(let y=0;y<height;y+=step) {
     if(!isCurrent()) return null;
@@ -398,7 +433,7 @@ function setStarBlendMode(layer, mode, doc) {
   layer.blendMode=constants.BlendMode[names[mode]];
 }
 
-async function canvasStarPreview(state, result, meta, background, blendMode, api, report, isCurrent=()=>true) {
+async function canvasStarPreview(state, result, meta, background, blendMode, api, report, isCurrent=()=>true, onBands) {
   // Treat user edits in a preview as a new, independent document. Never
   // replace, rewind or close it, even if the selected source also changes.
   const existing=app.documents.find(d=>d.id===state?.docID);
@@ -516,6 +551,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       next.history=doc.activeHistoryState.id;
       if(next.basis) next.basis.history=next.history;
       if(!created && previous && app.documents.some(d=>d.id===previous.id)) app.activeDocument=previous;
+      if(bands && result.basisChanges===true) onBands?.(bands);
       return next;
     } catch(error) {
       if(!isCurrent()) error.stale=true;

@@ -621,6 +621,40 @@ test('Photoshop grouping can preserve the reverse stack order of hidden inputs',
   assert.equal(doc.layers.filter(layer=>layer.kind==='group').length,1);
 });
 
+test('sparse endpoints restore the exact untouched RGB and both changed colors across stripes',async()=>{
+  const h=setup(),meta={...h.meta,width:257,height:513},calls=[];
+  const exact=[new Uint16Array(257*512*4).fill(11),new Uint16Array(257*4).fill(65535)];
+  const api=async path=>{
+    calls.push(path);
+    if(path.endsWith('rows=1')) return new Uint32Array([0]).buffer;
+    const buffer=new ArrayBuffer(4+16*2);
+    new Uint32Array(buffer).set([2,0,0,0,0,257*512-1]);
+    const values=new Uint16Array(buffer);
+    values.set([12,13,14,15,16,17],4);values.set([18,19,20,21,22,23],12);
+    return buffer;
+  };
+  const [low,high]=await h.host.readStarBasis('id',meta,api,()=>true,false,exact);
+  assert.deepEqual(calls,['/star-basis/id?end=changes&y=0&rows=512','/star-basis/id?end=changes&y=512&rows=1']);
+  assert.deepEqual(Array.from(low[0].raw.slice(0,4)),[12,13,14,11]);
+  assert.deepEqual(Array.from(high[0].raw.slice(-4)),[11,21,22,23]);
+  assert.ok(low[1].raw.every(v=>v===65535) && high[1].raw.every(v=>v===65535));
+  assert.deepEqual(exact,[null,null]);
+});
+
+test('dense endpoints use ordinary full bands and bad sparse offsets never reach PS',async()=>{
+  const h=setup(),meta={...h.meta,width:5,height:2};
+  const read=(api,current=()=>true)=>h.host.readStarBasis('id',meta,api,current,false,[new Uint16Array(40)]);
+  const normal=await read(async path=>path.includes('end=changes')?new Uint32Array([0xffffffff]).buffer:
+    new Uint16Array(30).fill(path.includes('end=1')?191:34).buffer);
+  assert.equal(normal[0][0].raw[0],34);assert.equal(normal[1][0].raw[0],191);
+  for(const words of [[],[1],[0,1],[11],[1,10,0,0,0],[2,6,0,0,0,6,0,0,0],[2,6,0,0,0,3,0,0,0]]) {
+    assert.equal(await read(async()=>new Uint32Array(words).buffer),null);
+  }
+  let valid=true;
+  assert.equal(await read(async()=>{valid=false;return new Uint32Array([0]).buffer;},()=>valid),null);
+  assert.equal(h.writes.length,0);
+});
+
 test('partial, stale or oversized preview downloads cannot start an installation',async()=>{
   const h=setup();let reads=0,current=true;
   const read=(meta,api)=>h.host.readStarBasis('id',meta,api,()=>current);
