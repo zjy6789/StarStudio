@@ -182,7 +182,10 @@ def gaussian_halo(source, sigma, canceled=lambda: False):
         kernel = (kernel/kernel.sum()).astype(np.float32)
     result = source
     output = np.empty_like(source)
-    workers = min(4, os.cpu_count() or 1) if source.shape[0]*source.shape[1] >= 1_000_000 else 1
+    pixels, cpus = source.shape[0]*source.shape[1], os.cpu_count() or 1
+    workers = min(4, cpus) if pixels >= 1_000_000 else 1
+    # Share the same 512 lines per batch. Leave room for Photoshop on the host.
+    workers, step = (8, 64) if pixels >= 8_000_000 and cpus >= 12 else (workers, 128)
     executor = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
     try:
         # Keep the axis order and float32 intermediates. Each block owns distinct
@@ -197,18 +200,18 @@ def gaussian_halo(source, sigma, canceled=lambda: False):
             def filter_block(start):
                 check_cancel(canceled)
                 block = [slice(None)]*3
-                block[other] = slice(start, start+128)
+                block[other] = slice(start, start+step)
                 block = tuple(block)
                 if sigma < 32:
                     gaussian_filter1d(result[block], sigma, axis=axis, output=output[block], mode='reflect')
                 else:
                     output[block] = oaconvolve(np.pad(result[block], padding, mode='symmetric'),
                                               kernel.reshape(shape), mode='valid', axes=(axis,))
-            for start in range(0, result.shape[other], 128*workers):
+            for start in range(0, result.shape[other], step*workers):
                 check_cancel(canceled)
                 if executor:
                     futures = [executor.submit(filter_block, offset)
-                               for offset in range(start, min(start+128*workers, result.shape[other]), 128)]
+                               for offset in range(start, min(start+step*workers, result.shape[other]), step)]
                     for future in futures:
                         future.result()
                 else:

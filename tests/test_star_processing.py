@@ -562,6 +562,30 @@ def test_large_gaussian_uses_bounded_parallel_batches_without_changing_values(mo
 
 
 @pytest.mark.parametrize('sigma, operation', [(12, 'gaussian_filter1d'), (36, 'oaconvolve')])
+def test_wide_fields_split_the_same_batch_over_eight_workers(monkeypatch, sigma, operation):
+    from backend import star_processing
+    monkeypatch.setattr(os, 'cpu_count', lambda: 20)
+    image = np.zeros((2049, 4001, 1), np.float32)
+    image[::149, ::397, 0] = .4
+    original = image.copy()
+    calls = []
+    real_filter = getattr(star_processing, operation)
+    def trace(pixels, *args, **kwargs):
+        calls.append(pixels.shape[1])
+        return real_filter(pixels, *args, **kwargs)
+    monkeypatch.setattr(star_processing, operation, trace)
+    with pytest.raises(InterruptedError):
+        gaussian_halo(image, sigma, canceled=lambda: len(calls) >= 8)
+    assert calls == [64]*8
+    np.testing.assert_array_equal(original, image)
+    monkeypatch.setattr(star_processing, operation, real_filter)
+    result = gaussian_halo(image, sigma)
+    monkeypatch.setattr(os, 'cpu_count', lambda: 4)
+    reference = gaussian_halo(image, sigma)
+    np.testing.assert_array_equal(result.view('u4'), reference.view('u4'))
+
+
+@pytest.mark.parametrize('sigma, operation', [(12, 'gaussian_filter1d'), (36, 'oaconvolve')])
 def test_cancel_large_parallel_glow_drains_current_batch_and_preserves_source(tmp_path, monkeypatch, sigma, operation):
     from backend import star_processing
     real_filter = getattr(star_processing, operation)

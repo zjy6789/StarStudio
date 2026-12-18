@@ -96,3 +96,9 @@ OpenCL 环境初始化另约 103 ms。σ=12 的 OpenCV CPU 用进程 CPU 时间�
 参照 [SciPy COO 坐标存储](https://docs.scipy.org/doc/scipy/reference/generated/scipy.sparse.coo_matrix.html)，用 [NumPy flatnonzero](https://numpy.org/doc/stable/reference/generated/numpy.flatnonzero.html) 取条带内按顺序排列的像素偏移。这里的底值是刚收到的同一全图精算结果。缩星不改变的地方，两个端点都使用这份底值，光晕也相同。剩余位置以原始 float32 计算两个 RGB16 三元组。没有对星点亮度或色差设置额外的舍弃阈值，也不把快览用于正式输出。实拍 6064×4040、默认缩星与辉光，2151592 / 24498560 个位置需要发送，先导检查见 sparse-trial-v2.json。
 
 仅在两端协商支持、RGB16 不透明黑底、滤色、调缩星且带辉光时使用。数据为小端 uint32 计数，再依次存储 uint32 索引和两个 RGB16。超过 20% 活跃位置的条带可返回标记 0xffffffff，客户端丢弃本次临时解码并按原方法读全端点。过期、乱序、越界、缺失都不能安装快速层。每块最多 2²¹ 像素，逐块释放参考条带，精算显示给 [Photoshop Imaging](https://developer.adobe.com/photoshop/uxp/2022/ps-reference/media/imaging) 的全范围 16 位缓冲单独复制，避免宿主转换影响基准。此处只改变传输，宿主内仍是同一对完整分辨率图层。
+
+### 正式辉光计算的分块
+
+核查 [SciPy 1.18.1 轴向滤波源码](https://github.com/scipy/scipy/blob/v1.18.1/scipy/ndimage/src/ni_filters.c#L75-L110)、[分段 FFT 卷积](https://github.com/scipy/scipy/blob/v1.18.1/scipy/signal/_signaltools.py#L980-L1072) 和[线程安全说明](https://docs.scipy.org/doc/scipy/tutorial/thread_safety.html)。保留原有对称核、反射边界和 float32 中间值。只沿与计算轴垂直的方向调整批次，各线程不写同一行或列。24 MP 上重排数据到连续末轴无明显收益。4×128 与 8×64 仍每批最多 512 行或列。一次同进程试验，σ=12 从 1205 到 840 ms，σ=36 从 977 到 815 ms，摘要相同。12 线程对 σ=36 反而变慢。暂限总像素至少 800 万且逻辑处理器至少 12 的机器用 8 线程，其余保持原上限。这是本机调度取舍，未假设每种处理器都受益。
+
+gauss-core-batch-{12,36}.json 记录单步。flow-workers-{0-base,1-trial,2-trial,3-base}.json 交替在隔离联动中使用 f44e887 的 gaussian_halo 和新分块。松手到全图写入测试替身旧 4358/4598 ms、新 4158/3900 ms，Python 进程峰值 2439–2449 MiB。stages-8-worker.json 六组 24 MP 与 stages-before.json 的 float32 和 PS16 摘要一致。超宽、灰度、非连续、取消和大半径在算法测试中分别覆盖。主机显示和负载较重时的前台响应仍须单测。
