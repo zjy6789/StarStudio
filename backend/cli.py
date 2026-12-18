@@ -50,6 +50,7 @@ def parser():
                 p.add_argument('--'+name, type=float, help=f"{spec['label']} {spec['min']}..{spec['max']}，{default}")
         if cmd == 'compare':
             p.add_argument('--output', type=Path, required=True, help='全新目录，父目录必须存在')
+            p.add_argument('--baseline', type=Path, help='先前 compare 的只读结果目录，需同一输入及相同参数')
             p.add_argument('--strengths', type=float, nargs='+', default=[.15, .35, .55],
                            help='缩星强度 0..1，默认 0.15 0.35 0.55')
         if cmd == 'benchmark':

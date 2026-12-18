@@ -1,6 +1,7 @@
 """Offline, original-pixel reduction scans. No Photoshop or local service."""
 import json
 from contextlib import ExitStack
+import re
 import shutil
 from time import perf_counter
 from weakref import ref
@@ -59,6 +60,66 @@ def scan_settings(args):
 def _outputs(rows):
     return ['original-crop.tif', 'comparison.tif', 'report.json'] + [
         row['id']+suffix for row in rows for suffix in ('.tif', '-crop.tif')]
+
+
+def _baseline(folder, report, source):
+    """Trust only the expected candidate names. Never follow paths in a report."""
+    manifest = folder/'report.json'
+    if (not manifest.is_file() or manifest.is_symlink() or manifest.stat().st_size > 2**20):
+        raise InvalidInput('基准目录需要完整的 compare 报告。')
+    try:
+        prior = json.loads(manifest.read_text(encoding='utf8'))
+        if (prior['schemaVersion'] != 1 or prior['command'] != 'compare' or prior['ok'] is not True
+                or prior['encoding'] != report['encoding'] or prior['parameterVersion'] != report['parameterVersion']
+                or prior['scope'] != 'full' or prior['inputHashes'] != [file_sha256(source)]
+                or not re.fullmatch('[a-f0-9]{64}', prior['starCoreSha256'])
+                or [(r['id'], r['settings']) for r in prior['runs']] != [(r['id'], r['settings']) for r in report['runs']]):
+            raise InvalidInput('基准版本的输入文件、参数或候选顺序不一致。')
+        files = {}
+        for row in report['runs']:
+            name = row['id']+'.tif'
+            item = folder/name
+            if not item.is_file() or item.is_symlink() or file_sha256(item) != prior['hashes'][name]:
+                raise InvalidInput('基准全图缺失或校验失败。')
+            with star_input(item) as (_, _, info):
+                if any(info[k] != report['input'][k] for k in ('width', 'height', 'icc')):
+                    raise InvalidInput('基准全图尺寸或颜色配置不一致。')
+            files[name] = fingerprint(item)
+        report['baseline'] = dict(starCoreSha256=prior['starCoreSha256'], layout=['baseline', 'current'],
+                                  reportSha256=file_sha256(manifest))
+        report['inputHashes'] = prior['inputHashes']
+        return files
+    except (KeyError, TypeError, json.JSONDecodeError, UnicodeDecodeError, tifffile.TiffFileError) as exc:
+        raise InvalidInput('基准报告或全图不完整。') from exc
+
+
+def _compare_versions(prior, files, folder, report, icc):
+    left, top, right, bottom = report['box']
+    w, h = right-left, bottom-top
+    sheet = tifffile.memmap(folder/'version-comparison.tif', shape=(2*h, w*len(files), 3),
+                            dtype=np.uint16, photometric='rgb', iccprofile=icc, metadata=None)
+    try:
+        for i, (name, revision) in enumerate(files.items()):
+            with star_input(prior/name) as (old, _, _), star_input(folder/name) as (new, _, _):
+                if old.shape != new.shape:
+                    raise InvalidInput('基准全图尺寸已改变。')
+                peak = total = changed = 0
+                step = max(1, 1_000_000//old.shape[1])
+                for y in range(0, old.shape[0], step):
+                    delta = np.subtract(old[y:y+step], new[y:y+step], dtype=np.int32)
+                    np.abs(delta, out=delta)
+                    peak = max(peak, int(delta.max()))
+                    total += int(delta.sum(dtype=np.int64))
+                    changed += int(np.count_nonzero(delta))
+                report['runs'][i]['difference16'] = dict(max=peak, mean=total/old.size, changedChannels=changed,
+                                                         channels=int(old.size))
+                for j, image in enumerate((old, new)):
+                    sheet[j*h:(j+1)*h, i*w:(i+1)*w] = image[top:bottom, left:right]
+            if fingerprint(prior/name) != revision:
+                raise InvalidInput('对照期间基准图像已变化。')
+        sheet.flush()
+    finally:
+        sheet._mmap.close()
 
 
 def _render(images, runs, rows, box, full, folder, icc, progress):
@@ -165,18 +226,27 @@ def run_scan(args, report, progress):
         if compare:
             report.update(plannedOutputs=_outputs(rows), pixelBytes=6*(len(rows)*pixels.shape[0]*pixels.shape[1]
                                                                       +2*(len(rows)+1)*crop_pixels))
+            if args.baseline:
+                files = _baseline(args.baseline, report, args.input)
+                report['pixelBytes'] += 12*len(rows)*crop_pixels
+                report['plannedOutputs'].append('version-comparison.tif')
             if shutil.disk_usage(args.output.parent).free < report['pixelBytes']:
                 raise OSError('输出空间不足。')
         elif args.second is None:
             report['warnings'].append('newSource 使用同文件的新映射和独立版本键。')
         if args.dry_run:
             return
-        hashes = {p: file_sha256(p) for p in dict.fromkeys(paths)}
-        report['inputHashes'] = [hashes[p] for p in paths]
+        if 'inputHashes' not in report:
+            hashes = {p: file_sha256(p) for p in dict.fromkeys(paths)}
+            report['inputHashes'] = [hashes[p] for p in paths]
         folder = stack.enter_context(staging(args.output)) if compare else None
         start = perf_counter()
         _render(images, runs, rows, box, full, folder, icc, progress)
         report['timings']['scanMs'] = round((perf_counter()-start)*1000, 3)
+        if compare and args.baseline:
+            start = perf_counter()
+            _compare_versions(args.baseline, files, folder, report, icc)
+            report['timings']['diffMs'] = round((perf_counter()-start)*1000, 3)
         if [fingerprint(p) for p in paths] != versions:
             raise OSError('输入文件在运行时发生变化。')
         for row in rows:
@@ -186,8 +256,8 @@ def run_scan(args, report, progress):
                 row.pop('channelSum')
         report['cache'] = {r['id']: r['hits'] for r in rows}
         if folder:
-            report['hashes'] = {name: file_sha256(folder/name) for name in _outputs(rows) if name != 'report.json'}
-            record = dict(report, ok=True, outputs=_outputs(rows))
+            report['hashes'] = {name: file_sha256(folder/name) for name in report['plannedOutputs'] if name != 'report.json'}
+            record = dict(report, ok=True, outputs=report['plannedOutputs'])
             (folder/'report.json').write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf8')
     if compare:
-        report['outputs'] = _outputs(rows)
+        report['outputs'] = report['plannedOutputs']

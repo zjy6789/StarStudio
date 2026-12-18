@@ -163,6 +163,65 @@ def test_benchmark_reports_actual_stage_reuse_and_invalidation(capsys, source):
     assert result['outputs'] == []
 
 
+def test_version_compare_verifies_full_images_then_recrops_at_same_coordinates(capsys, source, tmp_path):
+    old, new = tmp_path/'旧版本', tmp_path/'新版本'
+    cli(capsys, *compare(source, old), '--crop', 0, 0, 22, 77)
+    baseline = json.loads((old/'report.json').read_text(encoding='utf8'))
+    baseline['starCoreSha256'] = 'a'*64
+    changed = tifffile.memmap(old/'v02.tif', mode='r+')
+    before = int(changed[136, 28, 1])
+    changed[136, 28, 1] = before+25 if before < 65510 else before-25
+    changed[0, 0, 2] = 65535 if changed[0, 0, 2] == 0 else 0
+    changed.flush()
+    changed._mmap.close()
+    baseline['hashes']['v02.tif'] = sha256((old/'v02.tif').read_bytes()).hexdigest()
+    (old/'report.json').write_text(json.dumps(baseline), encoding='utf8')
+    initial = {p.name: sha256(p.read_bytes()).hexdigest() for p in old.iterdir()}
+    args = [*compare(source, new), '--baseline', old, '--crop', 10, 132, 50, 120]
+    dry = cli(capsys, *args, '--dry-run')
+    assert not new.exists() and 'version-comparison.tif' in dry['plannedOutputs']
+    r = cli(capsys, *args)
+    assert set(r['outputs']) == {p.name for p in new.iterdir()}
+    assert r['baseline']['starCoreSha256'] == 'a'*64
+    assert r['baseline']['layout'] == ['baseline', 'current']
+    assert [x['difference16']['changedChannels'] for x in r['runs']] == [0, 2, 0]
+    prev = tifffile.imread(old/'v02.tif').astype(np.int32)
+    current = tifffile.imread(new/'v02.tif').astype(np.int32)
+    diff = np.abs(prev-current)
+    assert r['runs'][1]['difference16'] == dict(changedChannels=2, max=diff.max(), mean=diff.mean(), channels=diff.size)
+    with star_input(new/'version-comparison.tif') as (pixels, _, meta):
+        assert meta['icc'] == r['input']['icc']
+        np.testing.assert_array_equal(pixels[:120, 50:100], prev[132:252, 10:60])
+        np.testing.assert_array_equal(pixels[120:, 50:100], current[132:252, 10:60])
+    assert initial == {p.name: sha256(p.read_bytes()).hexdigest() for p in old.iterdir()}
+
+
+@pytest.mark.parametrize('problem', ['source', 'settings', 'hash', 'missing', 'report', 'unsafe-id'])
+def test_incompatible_reference_never_publishes(capsys, source, tmp_path, problem):
+    old, new = tmp_path/'old', tmp_path/'new'
+    cli(capsys, *compare(source, old))
+    args = [*compare(source, new), '--baseline', old]
+    if problem == 'source':
+        with source.open('ab') as f:
+            f.write(b'changed')
+    if problem == 'settings':
+        args += ['--radius', 2]
+    if problem == 'hash':
+        (old/'v02.tif').write_bytes(b'edited')
+    if problem == 'missing':
+        (old/'v01.tif').unlink()
+    if problem == 'report':
+        (old/'report.json').write_bytes(b'{')
+    if problem == 'unsafe-id':
+        data = json.loads((old/'report.json').read_text(encoding='utf8'))
+        data['runs'][0]['id'] = '../outside'
+        (old/'report.json').write_text(json.dumps(data), encoding='utf8')
+    for extra in [[], ['--dry-run']]:
+        row = cli(capsys, *args, *extra, code=3)
+        assert row['outputs'] == [] and not new.exists()
+    assert not list(tmp_path.glob('.starstudio-*'))
+
+
 @pytest.mark.parametrize('glow', [False, True])
 def test_full_cli_candidates_match_direct_calculation_across_bands(capsys, source, tmp_path, glow):
     before = source.read_bytes()
