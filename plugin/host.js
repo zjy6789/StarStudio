@@ -253,7 +253,7 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction')
 
 async function showStarBasis(state,strength,isCurrent) {
   const basis=state.basis;
-  if(!basis || !(strength>=0 && strength<=1)) return false;
+  if(!basis || state.image===null || !(strength>=0 && strength<=1)) return false;
   return core.executeAsModal(async context=>{
     const doc=app.activeDocument;
     if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===state.sourceDocID ||
@@ -267,10 +267,11 @@ async function showStarBasis(state,strength,isCurrent) {
         if(!isCurrent() || context.isCancelled) {
           await context.hostControl.resumeHistory(history,false);return false;
         }
+        if(basis.region) await basis.region.delete();
         basis.high.opacity=100*strength;basis.effect.visible=false;basis.group.visible=true;
       } catch(e) {await context.hostControl.resumeHistory(history,false);throw e;}
       await context.hostControl.resumeHistory(history);
-      basis.visible=true;
+      basis.visible=true;basis.region=null;
       basis.anchor=doc.activeHistoryState;
     } else {
       if(basis.history!==basis.anchor.id) doc.activeHistoryState=basis.anchor;
@@ -285,9 +286,11 @@ async function showStarBasis(state,strength,isCurrent) {
 }
 
 function activeBasis(state) {
-  const doc=app.activeDocument;
-  return state?.basis?.visible && doc && doc.id===state.docID && doc.id!==state.sourceDocID &&
-    state.basis.history===doc.activeHistoryState.id && state.basis.group.visible?doc:null;
+  const doc=app.activeDocument,basis=state?.basis;
+  if(!basis || !doc || doc.id!==state.docID || doc.id===state.sourceDocID ||
+     basis.history!==doc.activeHistoryState.id || !state.image) return null;
+  if(basis.visible) return basis.group.visible && !basis.effect.visible?doc:null;
+  return !basis.group.visible && basis.effect.visible && basis.effect.blendMode===constants.BlendMode.SCREEN?doc:null;
 }
 
 async function starView(state) {
@@ -322,14 +325,22 @@ async function showStarRegion(state,box,raw,isCurrent) {
   return core.executeAsModal(async context=>{
     const view=await starView(state);
     if(!view || !view.every((v,i)=>v===box[i]) || !isCurrent() || context.isCancelled) return false;
-    // Normal within the isolated Screen group replaces the approximate
-    // stars. Screening a second patch over the composite would double them.
+    // Replace the stars inside the Screen group or clip to the previous
+    // exact Screen layer. A second Screen above either would double them.
     const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'星点局部精算'});
     try {
-      doc.activeLayers=[basis.high];
+      const below=basis.visible?basis.high:basis.effect;
+      doc.activeLayers=[below];
       const layer=await doc.createLayer({name:'星点局部精算'});
-      if(basis.group.layers[0].id!==layer.id) layer.move(basis.high,constants.ElementPlacement.PLACEBEFORE);
-      if(basis.group.layers[0].id!==layer.id) throw Error('星点预览层级已变化。');
+      if(basis.visible) {
+        if(basis.group.layers[0].id!==layer.id) layer.move(below,constants.ElementPlacement.PLACEBEFORE);
+        if(basis.group.layers[0].id!==layer.id) throw Error('星点预览层级已变化。');
+      } else {
+        layer.move(below,constants.ElementPlacement.PLACEBEFORE);
+        layer.isClippingMask=true;
+        if(!layer.isClippingMask || doc.layers[doc.layers.findIndex(l=>l.id===layer.id)+1]?.id!==below.id)
+          throw Error('无法剪贴局部预览。');
+      }
       layer.blendMode=constants.BlendMode.NORMAL;layer.opacity=100;layer.visible=true;
       await putBand(doc,layer,{width,components:4,colorSpace:'RGB'},raw,top,bottom-top,left);
       if(!isCurrent() || context.isCancelled || app.activeDocument?.id!==doc.id) throw Error('已停止局部更新。');
@@ -429,6 +440,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
           next.basis=null;
         } else if(next.originalKey!==originalKey || blendMode!=='screen' ||
                   !background || next.backgroundKey!==backgroundKey) {
+          if(next.basis.region && !next.basis.visible) await next.basis.region.delete();
           await group.delete();next.basis=null;
         } else {
           if(group.visible) group.visible=false;

@@ -337,7 +337,7 @@ test('reduction changes only reuse the last exact halo and refresh both endpoint
   assert.equal(h.calls.quick.length,2);
 });
 
-async function regionHarness() {
+async function regionHarness(change=h=>h.drag(.62)) {
   const h=await reductionHarness({glow:true});
   h.view=[112,40,128,48];h.shown=[];h.removed=[];
   h.host.starView=async()=>h.view;
@@ -346,12 +346,24 @@ async function regionHarness() {
     h.shown.push(box);state.basis.region={};return true;
   };
   h.host.hideStarRegion=async state=>{h.removed.push(state.docID);state.basis.region=null;return true;};
-  h.drag(.62);await h.flush();await h.tick(180);
+  change(h);await h.flush();await h.tick(180);
   const entry=h.jobs.get('job2');
   assert.deepEqual(entry.request.previewRegion,h.view);
   entry.region=h.view;
   return h;
 }
+
+test('non-affine radius and threshold changes can refine a previous exact frame before the full one',async()=>{
+  for(const [id,value] of [['glow_radius',19],['glow_lower',.6],['reduction_threshold',.17]]) {
+    const h=await regionHarness(h=>h.emit('process_'+id+'_range','input',value));
+    assert.equal(h.calls.quick.length,0);
+    await h.tick(150);
+    assert.deepEqual(h.shown,[h.view]);assert.match(h.hint(),/局部已精算/);
+    await h.complete('job2');
+    assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+    assert.doesNotMatch(h.hint(),/局部已精算/);
+  }
+});
 
 test('a new visible area removes local refinement without canceling or restarting the full job',async()=>{
   const h=await regionHarness();

@@ -179,8 +179,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if(!desired.enabled) message='未启用加工，当前显示'+originalName+'。';
     else if(displayed.key===desired.key) message='全分辨率预览已更新，与当前参数一致。'+(usableBasis(desired,basisKey(desired))?
         (previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
-    else if(displayed.quick===desired.key) message=(displayed.region?'局部已精算':'快速预览'+(displayed.mode==='reduction' && desired.options.glow.enabled?' · 辉光待更新':''))+
-      (failedKey===desired.key?' · 全图计算失败':' · 正在精算全图');
+    else if(displayed.region===desired.key) message='局部已精算 · 正在精算全图';
+    else if(displayed.quick===desired.key) message='快速预览'+(displayed.mode==='reduction' && desired.options.glow.enabled?' · 辉光待更新':'')+(failedKey===desired.key?' · 全图计算失败':' · 正在精算全图');
     else if(displayed.quick) message='当前显示上次快速预览，正在更新。';
     else message=(failedKey===desired.key?'当前参数计算失败；':'正在计算新参数；')+(displayed.key?'当前显示上次完成结果。':'当前显示'+originalName+'。');
     $('processPreviewHint').textContent=message;
@@ -231,6 +231,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     });
   }
   function cancel() {
+    clearRegion();
     if(!jobID || jobID===canceling) return;
     const id=canceling=jobID;
     api('/jobs/'+id,undefined,false,'DELETE').catch(()=>{if(canceling===id) canceling=null;});
@@ -380,7 +381,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       !paused && !selectionError && !isBusy() && currentPage()==='process' && !$('processOriginal').checked &&
       desired?.key===key && target.doc.activeHistoryState.id===target.history;
     if(host.starView && request.packed16 && (request.reductionBasis || request.glowBasis) &&
-       frame?.quick===key && current()) {
+       preview?.basis && frame?.sourceKey===target.info.sourceKey && frame.composition===compositionKey &&
+       (frame.quick || frame.key) && current()) {
       const box=await host.starView(preview);
       if(paused || selectionError || currentPage()!=='process' || desired?.key!==key) return null;
       if(box && current()) request.previewRegion=box;
@@ -404,7 +406,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       await native(async()=>{
         if(!canPublish()) return;
         if(await host.showStarRegion(preview,box,new Uint16Array(bytes),canPublish)) {
-          frame.region=true;
+          frame.region=key;
           if(canPublish()) previewHint();
           else clearRegion(frame,preview);
         }

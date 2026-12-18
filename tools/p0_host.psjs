@@ -135,7 +135,7 @@ try {
   report.historyAfter=preview.historyStates.length;
   const quick=await capture(preview);
   check(startReads===report.reads,'No transfers on drag');
-  let local,box;
+  let local,clipped,box;
   if(/* CHECK_REGION */false) {
     await step('native region');
     const {action}=require('photoshop');
@@ -161,6 +161,17 @@ try {
     check(diff(await capture(preview),quick).max===0,'Quick restored on drag');
     await zoom(2);
     check(!await host.showStarRegion(state,box,patch,current),'Stale region rejected');
+    await zoom(4);
+    check(diff(await show(35),formal).max===0,'Back to full stars before clipping');
+    const fixedBox=await host.starView(state);
+    check(!!fixedBox && fixedBox.every((v,i)=>v===box[i]),'Same viewport after zoom');
+    check(await host.showStarRegion(state,box,patch,current),'Clipped region inserted');
+    clipped=await capture(preview);
+    check(await host.hideStarRegion(state),'Clipped region removed');
+    check(diff(await capture(preview),formal).max===0,'Full result restored');
+    check(await host.showStarRegion(state,box,patch,current),'Clipped region reinserted');
+    check(await host.showStarBasis(state,.7,current),'Drag after clipping');
+    check(diff(await capture(preview),quick).max===0,'Clipped region cleared on drag');
   }
   await step('comparison');
   check(diff(await show(0),original).max===0,'Original A/B');
@@ -172,6 +183,10 @@ try {
     for(let y=t;y<b;y++) expected.set(exact.subarray((y*doc.width+l)*3,(y*doc.width+r)*3),(y*doc.width+l)*3);
     report.region=diff(local,expected);
     check(report.region.max===0,'Native inside and outside agree');
+    expected.set(formal);
+    for(let y=t;y<b;y++) expected.set(exact.subarray((y*doc.width+l)*3,(y*doc.width+r)*3),(y*doc.width+l)*3);
+    report.clip=diff(clipped,expected);
+    check(report.clip.max===0,'Clipped inside and outside agree');
   }
   report.refinement=diff(quick,exact);
   // Invalidate only the cached effect ID to force the legacy float writer.

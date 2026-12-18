@@ -418,7 +418,10 @@ test('an active unrotated Photoshop view covers the full native rectangle includ
   const h=setup(),{doc,state}=await warmBasis(h);
   doc.width=6064;doc.height=4040;
   const {viewTransform,zoom}=fakeView(h,doc);
+  assert.deepEqual(Array.from(await h.host.starView(state)),[1984,1352,4103,2711]);
+  state.basis.effect.visible=false;
   assert.equal(await h.host.starView(state),null);
+  state.basis.effect.visible=true;
   await h.host.showStarBasis(state,.55,()=>true);
   assert.deepEqual(Array.from(await h.host.starView(state)),[1984,1352,4103,2711]);
   viewTransform.splice(0,6,.625,0,0,.625,-100,3800.4);
@@ -468,12 +471,30 @@ test('an exact region replaces stars inside the quick group and never survives A
   assert.equal(await h.host.hideStarRegion(state),true);
   assert.equal(group.layers.length,2);
   assert.equal(await h.host.showStarRegion(state,box,raw,current),true);
-  const next=await h.host.canvasStarPreview(state,null,h.meta,h.background,'screen',h.api,()=>{});
+  const original=await h.host.canvasStarPreview(state,null,h.meta,h.background,'screen',h.api,()=>{});
   assert.equal(group.visible,false);assert.equal(group.layers.length,2);
+  assert.equal(await h.host.showStarBasis(original,.25,current),false);
+  const next=await h.host.canvasStarPreview(original,h.result,h.meta,h.background,'screen',h.api,()=>{});
   assert.equal(await h.host.showStarBasis(next,.25,current),true);
   assert.equal(await h.host.showStarRegion(next,box,raw,current),true);
   doc.activeHistoryState.id++;
   assert.equal(await h.host.hideStarRegion(next),false);
+});
+
+test('non-affine edits clip only a preview patch onto the prior full star result and release it on a drag',async()=>{
+  const h=setup(),{doc,state}=await warmBasis(h),current=()=>true;
+  const {viewTransform,viewInfo}=fakeView(h,doc);
+  viewTransform[4]=124;viewTransform[5]=0;
+  viewInfo.activeView.globalBounds.right=252;
+  const box=await h.host.starView(state),raw=new Uint16Array(296*8*4);
+  assert.equal(await h.host.showStarRegion(state,box,raw,current),true);
+  const patch=state.basis.region;
+  assert.equal(patch.isClippingMask,true);
+  assert.equal(doc.layers[doc.layers.indexOf(patch)+1].id,state.effectID);
+  assert.equal(state.basis.group.visible,false);
+  assert.equal(await h.host.showStarBasis(state,.2,current),true);
+  assert.equal(doc.layers.includes(patch),false);assert.equal(state.basis.region,null);
+  assert.equal(state.basis.high.opacity,20);assert.equal(state.basis.effect.visible,false);
 });
 
 test('a neutral low endpoint copies the same source pixels directly without a second download',async()=>{
