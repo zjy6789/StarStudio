@@ -88,7 +88,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(!key || basis?.key!==key) return false;
     if(basis.mode==='glow') {
       const amount=target.options.glow.strength;
-      return amount>=basis.low && amount<=basis.highValue;
+      return amount>=basis.lowValue && amount<=basis.highValue;
     }
     return !target.options.glow.enabled || basis.image===last?.result.image && !haloOutOfRange(target,key);
   }
@@ -122,7 +122,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         if(!valid()) return;
         const basis=await host.installStarBasis(state,key,bands,data,valid,mode);
         if(basis && state===previewState) {
-          state.basis={...basis,image:result.image,mode,low:interval[0],highValue:interval[1],reference,haloLimit};
+          state.basis={...basis,image:result.image,mode,lowValue:interval[0],highValue:interval[1],reference,haloLimit};
           if(current()) {
             previewHint();
             if(desired.key!==target.key) quickPreview(desired);
@@ -156,8 +156,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         // Invalidate the exact composition before a gesture can return to it.
         compositionKey=null;
         displayed={...displayed,composition:null};
-        const {mode,low,highValue}=previewState.basis;
-        const amount=(target.options[mode].strength-low)/(highValue-low);
+        const {mode,lowValue,highValue}=previewState.basis;
+        const amount=(target.options[mode].strength-lowValue)/(highValue-lowValue);
         if(await host.showStarBasis(previewState,amount,current) && current()) {
           displayed={sourceKey:target.info.sourceKey,quick:target.key,composition:null,mode};
           previewHint();

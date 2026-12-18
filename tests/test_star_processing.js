@@ -287,9 +287,12 @@ async function reductionHarness({glow=false,overrides={},held,configure=()=>{},l
     return [image];
   };
   h.host.installStarBasis=async(state,key,bands,meta,current)=>{
-    assert.ok(current());h.calls.installed.push(bands[0]);return {key};
+    assert.ok(current());h.calls.installed.push(bands[0]);
+    h.lowLayer={visible:true};
+    return {key,low:h.lowLayer};
   };
   h.host.showStarBasis=async(state,strength,current)=>{
+    h.lastLow=state.basis.low;
     h.calls.quick.push({strength,current,image:state.basis.image});return current();
   };
   h.values.processBackground=12;
@@ -329,6 +332,7 @@ test('a burst has one native opacity operation and one replaceable latest value,
   assert.equal(h.calls.quick.length,1);assert.equal(h.calls.quick[0].current(),false);
   gate.resolve();await h.flush();
   assert.deepEqual(h.calls.quick.map(q=>q.strength),[.15,.95]);
+  assert.equal(h.lastLow,h.lowLayer);
   assert.equal(h.calls.api.length,before);assert.equal(h.calls.native.length,normal);
   assert.match(h.hint(),/快速预览.*精算/);
   await h.tick(180);
@@ -573,6 +577,7 @@ test('glow interpolates only inside its validated interval and switches back to 
   assert.match(h.hint(),/辉光快速预览已就绪/);
   drag(1.5);await h.flush();
   assert.equal(h.calls.quick.at(-1).strength,.25);
+  assert.equal(h.lastLow,h.lowLayer);
   assert.match(h.hint(),/快速预览.*精算/);assert.doesNotMatch(h.hint(),/辉光待更新/);
   await h.tick(180);await h.complete('job3');
   assert.equal(h.calls.installed.length,2);
