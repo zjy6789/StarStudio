@@ -474,6 +474,22 @@ test('a star-only Screen preview can warm before choosing a backdrop and reuse i
   assert.equal(h.reads(),reads);assert.equal(h.writes.length,writes);
 });
 
+test('only an explicit return from original can display a compatible resident preview in one modal',async()=>{
+  const h=setup(),{state,doc}=await warmBasis(h);
+  const original=await h.host.canvasStarPreview(state,null,h.meta,h.background,'screen',h.api,()=>{});
+  const before=h.history.length,reads=h.reads();
+  assert.equal(await h.host.showStarBasis(original,.45,()=>true),false);
+  assert.ok(await h.host.showStarBasis(original,.45,()=>true,undefined,true));
+  assert.equal(h.history.length,before+1);
+  assert.equal(original.original.visible,false);
+  assert.equal(original.effect.visible,false);
+  assert.equal(original.basis.group.visible,true);
+  assert.ok(h.host.ownsStarPreview(original,doc));
+  const exact=await h.host.canvasStarPreview(original,h.result,h.meta,h.background,'screen',h.api,()=>{});
+  assert.equal(exact.effect.visible,true);
+  assert.equal(h.reads(),reads);
+});
+
 test('PS inserting a hidden endpoint must not swap back to original stars during warm-up',async()=>{
   const h=setup();
   const show=(s,r)=>h.host.canvasStarPreview(s,r,h.meta,null,'screen',h.api,()=>{});

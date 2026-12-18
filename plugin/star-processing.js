@@ -158,7 +158,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(!usableBasis(target,key) || $('processOriginal').checked || displayed?.sourceKey!==target.info.sourceKey ||
        displayed.composition!==compositionKey) return;
     quickPending={target,key,version:compositionVersion};
-    if(quickRunning) return;
+    if(quickRunning) return true;
     function drain() {
       quickRunning=true;
       native(async()=>{
@@ -182,7 +182,16 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         const joint=mode==='joint',reduction=target.options.reduction.strength;
         const amount=joint?reduction:(target.options[mode].strength-lowValue)/(highValue-lowValue);
         const light=joint?(target.options.glow.enabled?target.options.glow.strength/highValue:0):undefined;
-        if(await host.showStarBasis(previewState,amount,current,light) && current()) {
+        const fromOriginal=!previewState.image;
+        let shown=false;
+        try {
+          shown=await host.showStarBasis(previewState,amount,current,light,fromOriginal);
+        } finally {
+          // If the tab is no longer eligible for fast preview, still
+          // honor the request to leave the original comparison.
+          if(fromOriginal && !shown && current()) compose();
+        }
+        if(shown && current()) {
           const changed=joint?(reduction!==reference?'reduction':'glow'):mode;
           displayed={sourceKey:target.info.sourceKey,quick:target.key,composition:null,mode:changed};
           previewHint();
@@ -193,6 +202,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       });
     }
     drain();
+    return true;
   }
   function background() {
     if(value('processBackground')==null) return null;
@@ -572,7 +582,11 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     $(button).addEventListener('click',()=>{
       try {useActive(picker);schedule();} catch(e) {status(e.message,true);}
     });
-  $('processOriginal').addEventListener('change',()=>desired?compose():schedule());
+  $('processOriginal').addEventListener('change',()=>{
+    if(!desired) {schedule();return;}
+    if(!$('processOriginal').checked && last?.key!==desired.key && quickPreview(desired)) return;
+    compose();
+  });
   $('processReset').addEventListener('click',reset);
   $('processNatural').addEventListener('click',()=>preset('reduction'));
   $('processSoft').addEventListener('click',()=>preset('glow'));

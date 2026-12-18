@@ -354,6 +354,49 @@ test('a burst has one native opacity operation and one replaceable latest value,
   assert.match(h.hint(),/已更新/);
 });
 
+test('A/B during refinement returns to the requested fast value without flashing the previous result',async()=>{
+  const h=await reductionHarness({glow:true,joint:true,alternate:true});
+  const compare=async checked=>{
+    h.elements.get('processOriginal').checked=checked;
+    h.emit('processOriginal','change');await h.flush();
+  };
+  h.drag(.54);await h.flush();await h.tick(180);
+  const before=h.calls.api.length;
+  await compare(true);
+  assert.equal(h.calls.native.at(-1).result,null);
+  const frames=h.calls.native.length;
+  await compare(false);
+  assert.equal(h.calls.api.length,before);
+  assert.equal(h.calls.native.length,frames);
+  assert.deepEqual(h.calls.quick.map(q=>q.strength),[.54,.54]);
+  assert.match(h.hint(),/快速预览.*辉光待更新/);
+  await h.complete('job2');
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  assert.match(h.hint(),/已更新/);
+  await compare(true);await compare(false);
+  assert.equal(h.calls.quick.length,2);
+});
+
+test('changing strength while viewing the original restores the latest value or safely falls back',async()=>{
+  for(const blocked of [false,true]) {
+    const h=await reductionHarness();
+    h.elements.get('processOriginal').checked=true;h.emit('processOriginal','change');await h.flush();
+    h.drag(.58);h.drag(.7);await h.flush();
+    assert.equal(h.calls.quick.length,0);
+    if(blocked) h.host.showStarBasis=async()=>false;
+    h.elements.get('processOriginal').checked=false;h.emit('processOriginal','change');await h.flush();
+    if(blocked) {
+      assert.equal(h.calls.native.at(-1).result.image,'resultjob1');
+      assert.match(h.hint(),/上次/);
+    } else {
+      assert.equal(h.calls.quick.at(-1).strength,.7);
+      assert.match(h.hint(),/快速预览/);
+    }
+    await h.tick(180);await h.complete('job2');
+    assert.match(h.hint(),/已更新/);
+  }
+});
+
 test('reusing the halo is limited by distance from the exact value, never the previous drag event',async()=>{
   const h=await reductionHarness({glow:true,limit:.065});
   h.drag(.39);await h.flush();h.drag(.44);await h.flush();

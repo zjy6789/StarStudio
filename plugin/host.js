@@ -358,9 +358,10 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction',
   return basis;
 }
 
-async function showStarBasis(state,strength,isCurrent,glow) {
+async function showStarBasis(state,strength,isCurrent,glow,fromOriginal=false) {
   const basis=state.basis;
-  if(!basis || state.image===null || !(strength>=0 && strength<=1)) return false;
+  if(!basis || !(strength>=0 && strength<=1)) return false;
+  if(state.image===null && (!fromOriginal || !state.effectImage || !state.original)) return false;
   if(basis.light && !(glow>=0 && glow<=1)) return false;
   const opacity=x=>100*(x+(basis.curve || 0)*x*(1-x));
   function adjust() {
@@ -381,9 +382,11 @@ async function showStarBasis(state,strength,isCurrent,glow) {
           await context.hostControl.resumeHistory(history,false);return false;
         }
         if(basis.region) await basis.region.delete();
+        if(state.image===null) state.original.visible=false;
         adjust();basis.effect.visible=false;basis.group.visible=true;
       } catch(e) {await context.hostControl.resumeHistory(history,false);throw e;}
       await context.hostControl.resumeHistory(history);
+      if(state.image===null) {state.image=state.effectImage;state.starLayerID=state.effectID;}
       basis.visible=true;basis.region=null;
       basis.anchor=doc.activeHistoryState;
     } else {

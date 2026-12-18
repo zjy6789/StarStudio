@@ -332,6 +332,10 @@ async function exercise() {
   }
   await step('comparison');
   check(diff(await show(0),original).max===0,'Original A/B');
+  check(await host.showStarBasis(state,.7,current,joint?1/joint[0].width:undefined,true),'Leave A/B at fast 70');
+  report.comparison=diff(await capture(preview),quick);
+  check(report.comparison.max===0 && host.ownsStarPreview(state,preview),'Restore fast value without exact flash');
+  check(diff(await show(0),original).max===0,'Back to original after fast comparison');
   check(diff(await show(35),formal).max===0 && startReads===report.reads,'Exact A/B without transfers');
   const exact=await show(70);
   if(joint) {
