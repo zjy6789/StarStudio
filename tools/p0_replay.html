@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Star Studio · 画布响应回放</title>
+<style>
+:root{color-scheme:dark;--ink:#ecf2f8;--dim:#a2b3c6;--sky:#60e0ca;--gold:#ffbd66;--line:#344352}
+body{background:#10161e;color:var(--ink);font:15px/1.6 'Segoe UI','Microsoft YaHei',sans-serif;font-variant-numeric:tabular-nums;margin:0}
+main{width:min(94%,1000px);margin:4vh auto}h1{font-size:clamp(24px,4vw,34px);line-height:1.25;margin:14px 0 10px}
+header,.bar,nav{display:flex;align-items:center;flex-wrap:wrap;gap:12px}header,.bar{justify-content:space-between}
+small,p,footer,dt{color:var(--dim)}small{letter-spacing:.12em}p{margin:6px 0}header small,.input{color:var(--sky)}.screen{color:var(--gold)}
+button,select{border:1px solid var(--line);background:#1e2b39;border-radius:7px;color:var(--ink);font:inherit;padding:6px 15px;cursor:pointer}
+button:hover,select:hover{border-color:var(--sky)}button[aria-pressed=true],#play{background:var(--sky);color:#0d201b;font-weight:600}
+section{padding:clamp(12px,2.4vw,28px);background:#18212c;border-radius:14px;margin:20px 0 14px;border:1px solid #283544}
+dl{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:0 0 20px}dd{margin:0;font-size:clamp(18px,3vw,26px);font-weight:600}dt,footer{font-size:13px}
+canvas{width:100%;height:242px;display:block;margin:2px 0}input{width:100%;accent-color:var(--sky);cursor:pointer;margin:0}
+footer{margin:10px 0}output{font-family:Consolas,monospace}
+@media(max-width:670px){dl{grid-template-columns:repeat(2,1fr)}nav{gap:7px}button{padding:5px 11px}.bar{gap:6px}main{margin:16px auto}}
+</style>
+<main>
+<header>
+<div><small>STAR STUDIO　/　P0</small><h1>缩星时，画布跟得上吗？</h1></div>
+<nav aria-label="实测缩放倍率" id="tabs"></nav>
+</header>
+<p id="caption"></p>
+<section>
+<dl>
+<div><dt>可辨变化 / 秒</dt><dd id="hz"></dd></div>
+<div><dt>已匹配 / 请求变化</dt><dd id="count"></dd></div>
+<div><dt>延迟中位区间 · ms</dt><dd id="median"></dd></div>
+<div><dt>P95 区间 · ms</dt><dd id="tail"></dd></div>
+</dl>
+<div class="bar"><b class="input">━ 脚本发出的强度　<output id="requested"></output></b>
+<b class="screen">┈ 屏幕亮度折算　<output id="seen"></output></b></div>
+<canvas id="plot" role="img" aria-label="两秒时间窗内，脚本请求强度和桌面星区实测信号随时间变化"></canvas>
+<input id="time" type="range" min="0" value="0" step="1" aria-label="回放进度">
+<div class="bar"><nav>
+<button id="play">播放</button><button id="reset">回到开头</button>
+<select id="speed" aria-label="播放速度"><option value=".25">¼ 倍速</option><option value=".5">½ 倍速</option><option selected value="1">原速</option></select>
+</nav><output id="stamp"></output></div>
+</section>
+<p>两条线相隔越远，当前画面与输入的时间差通常越大。拖动进度条可检查任意两秒。两条线都保留原始事件时间，未按帧数重新排齐。</p>
+<footer id="notes"></footer>
+<footer>脚本串行发出请求。Photoshop 重绘较慢时，脚本自身也会推迟下一次输入。青线记录实际请求，虚线是桌面一小片星区的平均亮度经两端标定后的读数，仅用于判断转场。每次变化落在相邻两次采样的时间范围内。统计只使用可匹配的变化。此图不含照片、录屏、面板事件、引擎计算和显示器物理响应。</footer>
+</main>
+<script>
+const runs=/* TRACES */[];
+const el=id=>document.getElementById(id),plot=el('plot'),slider=el('time');
+const ctx=plot.getContext('2d');
+let run,t=0,last=0,playing=false,handle;
+const sec=x=>(x/1000).toFixed(2)+' s';
+const percent=x=>x===null?'—':x.toFixed(1)+'%';
+function lastValue(data,time) {
+  let lo=0,hi=data.length;
+  while(lo<hi){const mid=(lo+hi)>>1;if(data[mid][0]<=time) lo=mid+1;else hi=mid;}
+  return lo?data[lo-1][1]:null;
+}
+function draw() {
+  const w=plot.clientWidth,h=plot.clientHeight,dpr=window.devicePixelRatio||1;
+  plot.width=Math.round(w*dpr);plot.height=Math.round(h*dpr);ctx.scale(dpr,dpr);
+  const span=Math.min(2000,+slider.max),start=Math.max(0,Math.min(t-span*.68,slider.max-span)),stop=start+span;
+  const X=v=>43+(w-72)*(v-start)/span,Y=v=>h-37-(h-58)*v/100;
+  ctx.font='12px Segoe UI, sans-serif';ctx.fillStyle='#a2b3c6';ctx.textAlign='right';
+  for(const level of [0,25,50,75,100]){
+    ctx.fillText(level+'%',36,Y(level)+4);
+    ctx.fillRect(43,Y(level),w-72,.3);
+  }
+  ctx.textAlign='center';
+  for(let n=0;n<=4;n++) ctx.fillText(sec(start+span*n/4),X(start+span*n/4),h-10);
+  function line(data,color,dash) {
+    ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=2;ctx.setLineDash(dash);
+    let last=lastValue(data,start);
+    if(last!==null) ctx.moveTo(X(start),Y(last));
+    for(const [ms,v] of data){
+      if(ms<=start) continue;
+      if(ms>stop) break;
+      if(last!==null) ctx.lineTo(X(ms),Y(last));
+      ctx.lineTo(X(ms),Y(v));last=v;
+    }
+    if(last!==null) ctx.lineTo(X(stop),Y(last));
+    ctx.stroke();ctx.setLineDash([]);
+    const current=lastValue(data,t);
+    if(current!==null) {ctx.beginPath();ctx.arc(X(t),Y(current),4,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();}
+    return percent(current);
+  }
+  ctx.fillStyle='#e1e9ef';ctx.fillRect(X(t),8,1,h-35);
+  el('requested').textContent=line(run.requests,'#60e0ca',[]);
+  el('seen').textContent=line(run.display,'#ffbd66',[5,3]);
+  slider.value=Math.round(t);el('stamp').textContent=sec(t)+' / '+sec(+slider.max);
+}
+function pause(){playing=false;cancelAnimationFrame(handle);el('play').textContent='播放';}
+function tick(now){
+  t=Math.min(+slider.max,t+(now-last)*+el('speed').value);last=now;draw();
+  if(t>=slider.max) pause();else handle=requestAnimationFrame(tick);
+}
+function select(index){
+  pause();run=runs[index];const a=run.metrics;
+  Array.from(el('tabs').children).forEach((button,i)=>button.setAttribute('aria-pressed',i===index));
+  el('caption').textContent=run.width+' × '+run.height+'　RGB 16 位　·　独立 Photoshop 标签　·　'+run.zoom+'% 视图　·　已预热';
+  el('hz').textContent=a.identifiedPerSecond.toFixed(2);
+  el('count').textContent=a.transitions+' / '+(a.requests-1);
+  [el('median').textContent,el('tail').textContent]=a.lowerAndUpperMs.map(range=>range.map(v=>v.toFixed(1)).join(' – '));
+  el('notes').textContent='记录 '+run.id+'　·　采样间隔中位数 '+a.sampleMs[0].toFixed(1)+' ms　·　请求持续 '+sec(a.elapsedMs)+'　·　目标间隔 '+a.interval+' ms';
+  slider.max=Math.ceil(run.display[run.display.length-1][0]);t=0;draw();
+}
+runs.forEach((r,i)=>{const button=document.createElement('button');button.textContent=r.zoom+'%';
+  button.onclick=()=>select(i);el('tabs').appendChild(button);});
+slider.oninput=()=>{pause();t=+slider.value;draw();};
+el('reset').onclick=()=>{pause();t=0;draw();};
+el('play').onclick=()=>{if(playing) return pause();if(t>=slider.max) t=0;
+  playing=true;el('play').textContent='暂停';last=performance.now();handle=requestAnimationFrame(tick);};
+window.addEventListener('resize',draw);
+select(0);
+</script>
+</html>

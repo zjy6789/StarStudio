@@ -98,7 +98,7 @@ def sample(path, user, pid, meter):
     return samples
 
 
-def analyze(report, samples):
+def analyze(report, samples, *, traces=None):
     data = np.array(samples).reshape(-1, 3)
     refs = {}
     results = []
@@ -107,18 +107,26 @@ def analyze(report, samples):
         frames = trial['frames']
         ts = np.array([f['input'] for f in frames])
         v = np.array([f['value'] for f in frames])
-        rows = data[(data[:, 0] >= ts[0]) & (data[:, 0] < frames[-1].get('end', ts[-1])+220)]
+        until = max(ts[-1]+trial['interval'], frames[-1].get('end', ts[-1])+220)
+        rows = data[(data[:, 0] >= ts[0]) & (data[:, 0] < until)]
         result = {k: trial[k] for k in ('kind', 'method', 'force', 'interval')}
         result.update(samples=len(rows), requests=len(frames))
         results.append(result)
         if trial['interval'] > 200:
             levels = []
+            refs.pop(kind, None)
             for i, t in enumerate(ts):
-                m = rows[(rows[:, 0] >= t+130) & (rows[:, 1] < t+390), 2]
+                # At high zoom a redraw can take over 250 ms. Use only the
+                # settled end of each hold, never the following request.
+                end = t+trial['interval']
+                if i+1 < len(ts):
+                    end = min(end, ts[i+1])
+                first = max(t+.65*(end-t), frames[i].get('end', t))
+                m = rows[(rows[:, 0] >= first) & (rows[:, 1] < end-15), 2]
                 if len(m) < 4:
                     break
                 levels.append(float(np.median(m)))
-            if len(levels) == len(v):
+            if len(levels) == len(v) and 0 in v and 100 in v:
                 vals = np.asarray(levels)
                 zero, full = vals[v==0], vals[v==100]
                 span = zero.mean()-full.mean()
@@ -156,6 +164,9 @@ def analyze(report, samples):
         if valid:
             result.update(lowerAndUpperMs=np.percentile(latency, [50, 95], axis=0).tolist(),
                           identifiedPerSecond=1000*len(latency)/result['elapsedMs'])
+            if traces is not None:
+                traces.append(dict(metrics=result, requests=np.column_stack((ts-ts[0], v)).tolist(),
+                                   display=np.column_stack((rows[:, 1]-ts[0], measured)).round(2).tolist()))
     return results
 
 

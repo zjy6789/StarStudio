@@ -5,6 +5,7 @@ const fs = storage.localFileSystem, control = script.executionContext.hostContro
 const root = "P0_FIXTURE_URL";
 const timingOnly = false;
 const actualPixels = false;
+const testZoom = /* ZOOM */null;
 const hostModule={exports:{}};
 ((module)=>{
 /* HOST_MODULE */
@@ -97,7 +98,12 @@ async function runHost(source) {
   group.blendMode=constants.BlendMode.SCREEN;group.visible=false;
   const state={docID:doc.id,sourceDocID:source.id,basis:{high,group,effect,history:doc.activeHistoryState.id}};
   const frame={state,current:()=>source.activeHistoryState.id===original};
-  if(actualPixels) {
+  if(testZoom) {
+    await action.batchPlay([{_obj:'set',_target:[{_property:'zoom'},{_ref:'document',_id:doc.id}],
+      to:{_obj:'zoom',zoom:{_unit:'percentUnit',_value:testZoom/100}},_options:{dialogOptions:'silent'}}],{});
+    await core.redrawDocument({documentID:doc.id});
+    check(Math.abs(doc.zoom-testZoom)<.01,'Requested zoom on test duplicate');
+  } else if(actualPixels) {
     const [zoom]=await action.batchPlay([{_obj:'select',_target:[{_ref:'menuItemClass',
       _enum:'menuItemType',_value:'actualPixels'}],_options:{dialogOptions:'silent'}}],{});
     if(zoom._obj==='error') throw Error('Zoom failed: '+zoom.result);

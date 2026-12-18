@@ -22,21 +22,23 @@ def read_rgb16(path):
         return page.asarray(), profile
 
 
-def script_source(out, *, timing_only=False, host_frames=False, actual_pixels=False):
+def script_source(out, *, timing_only=False, host_frames=False, actual_pixels=False, zoom=None):
     template = Path(__file__).with_name('p0_native.psjs')
     text = template.read_text(encoding='utf8')
     if timing_only:
         text = text.replace('const timingOnly = false;', 'const timingOnly = true;')
-    if host_frames or actual_pixels:
+    if host_frames or actual_pixels or zoom:
         host = (template.parents[1]/'plugin/host.js').read_text(encoding='utf8')
         text = text.replace('/* HOST_MODULE */', host)
         if actual_pixels:
             text = text.replace('const actualPixels = false;', 'const actualPixels = true;')
+        if zoom:
+            text = text.replace('/* ZOOM */null', json.dumps(zoom))
     url = 'file:/'+out.resolve().as_posix()
     return text.replace('"P0_FIXTURE_URL"', json.dumps(url, ensure_ascii=False))
 
 
-def prepare(original, background, out, *, timing_only=False, host_frames=False, actual_pixels=False):
+def prepare(original, background, out, *, timing_only=False, host_frames=False, actual_pixels=False, zoom=None):
     photo, profile = read_rgb16(original)
     sky, other = read_rgb16(background)
     if not profile or profile != other or photo.shape != sky.shape:
@@ -71,7 +73,7 @@ def prepare(original, background, out, *, timing_only=False, host_frames=False, 
         write(f'reduced-{amount}', target)
     script = out/'measure.psjs'
     script.write_text(script_source(out, timing_only=timing_only, host_frames=host_frames,
-                                    actual_pixels=actual_pixels), encoding='utf8')
+                                    actual_pixels=actual_pixels, zoom=zoom), encoding='utf8')
     print(f'{w}x{h} RGB16, profile {hashlib.sha256(profile).hexdigest()[:12]}, {script}')
 
 
@@ -82,7 +84,10 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--timing-only', action='store_true', help='Skip the duplicate and intermediate references')
     parser.add_argument('--host-frames', action='store_true', help='Exercise the actual warm opacity path on a duplicate')
-    parser.add_argument('--actual-pixels', action='store_true', help='Run the host exercise at 100%% on the test copy')
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument('--actual-pixels', action='store_true', help='Run the host exercise at 100%% on the test copy')
+    view.add_argument('--zoom', type=int, choices=[25, 50, 100, 200], help='Set the test copy zoom in percent')
     args = parser.parse_args()
-    prepare(args.original, args.background, args.output, timing_only=args.timing_only or args.host_frames or args.actual_pixels,
-            host_frames=args.host_frames, actual_pixels=args.actual_pixels)
+    prepare(args.original, args.background, args.output,
+            timing_only=args.timing_only or args.host_frames or args.actual_pixels or bool(args.zoom),
+            host_frames=args.host_frames, actual_pixels=args.actual_pixels, zoom=args.zoom)

@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 import tifffile
@@ -9,6 +11,7 @@ from tools.p0_fixture import prepare, read_rgb16, script_source
 from tools.p0_host import prepare_host
 from tools import p0_host_compare
 from tools.p0_regions import measure as measure_regions
+from tools.p0_replay import generate as generate_replay
 from tools.p0_visible import analyze
 
 
@@ -43,6 +46,8 @@ def test_probe_uses_formal_algorithm_across_tile_seams_and_preserves_icc(tmp_pat
     warm = script_source(out, timing_only=True, host_frames=True)
     assert 'async function showStarBasis' in warm and 'const timingOnly = true;' in warm
     assert '/* HOST_MODULE */' not in warm and 'P0_FIXTURE_URL' not in warm
+    zoomed = script_source(out, timing_only=True, zoom=200)
+    assert 'async function showStarBasis' in zoomed and 'const testZoom = 200;' in zoomed
 
 
 def test_probe_rejects_untagged_sources(tmp_path):
@@ -125,7 +130,7 @@ def test_bounded_region_measurement_retains_only_aggregate_statistics(tmp_path):
     np.testing.assert_array_equal(tifffile.imread(path), pixels)
 
 
-def test_visual_metric_requires_observed_changes_and_calibration():
+def test_visual_metric_requires_observed_changes_and_calibration(tmp_path):
     trials, samples = [], []
     for start, spacing, values in [(0, 480, [0, 100, 0, 100, 0]), (3000, 50, [0, 50, 100, 50, 0])]:
         frames = []
@@ -149,3 +154,29 @@ def test_visual_metric_requires_observed_changes_and_calibration():
     measured = analyze(report, samples[:480]+slow)[1]
     assert measured['transitions'] == 4 and measured['identifiedPerSecond'] == 6.25
     assert measured['lowerAndUpperMs'] == [[135, 141], [135, 141]]
+    # Calibration itself can take 300 ms at 200% zoom. Recompute from
+    # samples, not a possibly stale summary supplied alongside them.
+    for idx, f in enumerate(trials[0]['frames']):
+        f['end'] = f['input']+300
+        if idx:
+            for row in samples[idx*96:idx*96+60]:
+                row[2] = 100-trials[0]['frames'][idx-1]['value']/100
+    for trial in trials:
+        trial['method'] = 'host'
+    path, out = tmp_path/'run.json', tmp_path/'实测回放.html'
+    report.update(width=6064, height=4040, zoom=200, started=7, remaining=0, ok=True, private='PRIVATE')
+    path.write_text(json.dumps(report), encoding='utf8')
+    source = path.with_suffix('.visible.json')
+    source.write_text(json.dumps(dict(samples=samples[:480]+slow, analysis=['PRIVATE'])), encoding='utf8')
+    generate_replay([path], out)
+    text = out.read_text(encoding='utf8')
+    assert 'PRIVATE' not in text and '/* TRACES */' not in text
+    [trace] = json.loads(text.split('const runs=')[1].split(';')[0])
+    assert trace['requests'][1] == [160, 50] and trace['display'][0] == [1, 0]
+    assert trace['metrics']['identifiedPerSecond'] == 6.25
+    with pytest.raises(FileExistsError):
+        generate_replay([path], out)
+    source.write_text('{"samples":[]}', encoding='utf8')
+    with pytest.raises(ValueError, match='calibrated'):
+        generate_replay([path], tmp_path/'wrong.html')
+    assert not (tmp_path/'wrong.html').exists()
