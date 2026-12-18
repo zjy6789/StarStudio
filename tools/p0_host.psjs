@@ -8,7 +8,7 @@ const hostModule={exports:{}};
 const host=hostModule.exports,{app,core,constants,imaging}=host;
 const interval=/* GLOW_INTERVAL */null;
 const signed=/* SIGNED */false,size=signed?32:16,blend=signed?'linearDodge':'screen';
-const report={started:Date.now(),glow,interval,size,checks:[],reads:0,frames:[]};
+const report={started:Date.now(),glow,interval,curve:/* GLOW_CURVE */0,size,checks:[],reads:0,frames:[]};
 const output=await fs.createEntryWithUrl(root+'/host-'+report.started+'.json',{overwrite:false});
 const owned=new Set();
 function check(ok,label) {
@@ -237,6 +237,7 @@ async function exercise() {
   state.basis=await host.installStarBasis(state,'P0',bands,meta,current,interval?'glow':'reduction');
   report.warmMs=Date.now()-t0;
   check(!!state.basis,'Prepared endpoints');
+  state.basis.curve=report.curve;
   check(diff(await capture(preview),formal).max===0,'No visible change while warming');
   await step('gesture');
   const startReads=report.reads;

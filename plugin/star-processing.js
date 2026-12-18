@@ -103,6 +103,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
        usableBasis(target,key) || $('processOriginal').checked) return;
     const interval=mode==='glow'?result.glowBasis:[0,1];
     if(!Array.isArray(interval) || !(interval[0]>=0 && interval[0]<interval[1] && interval[1]<=5)) return;
+    const curve=mode==='glow'?(result.glowCurve ?? 0):0;
+    if(!Number.isFinite(curve) || curve<0 || curve>.059) return;
     const reference=target.options.reduction.strength,haloLimit=result.haloReuseLimit;
     if(mode==='reduction' && target.options.glow.enabled &&
        !(Number.isFinite(haloLimit) && haloLimit>0 && haloLimit<=1)) return;
@@ -122,7 +124,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         if(!valid()) return;
         const basis=await host.installStarBasis(state,key,bands,data,valid,mode);
         if(basis && state===previewState) {
-          state.basis={...basis,image:result.image,mode,lowValue:interval[0],highValue:interval[1],reference,haloLimit};
+          state.basis={...basis,image:result.image,mode,lowValue:interval[0],highValue:interval[1],curve,reference,haloLimit};
           if(current()) {
             previewHint();
             if(desired.key!==target.key) quickPreview(desired);
@@ -499,6 +501,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       const request=starRequest(target);
       const key=basisKey(target);
       if(key) request[basisMode(target)+'Basis']=true;
+      if(request.glowBasis) request.glowCurve=true;
       if(request.packed16 && request.reductionBasis && (target.options.glow.enabled || !usableBasis(target,key)))
         request.basisChanges=true;
       const result=await process(request,target);

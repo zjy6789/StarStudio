@@ -323,6 +323,7 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction')
 async function showStarBasis(state,strength,isCurrent) {
   const basis=state.basis;
   if(!basis || state.image===null || !(strength>=0 && strength<=1)) return false;
+  const opacity=100*(strength+(basis.curve || 0)*strength*(1-strength));
   return core.executeAsModal(async context=>{
     const doc=app.activeDocument;
     if(!isCurrent() || !doc || !ownsStarPreview(state,doc) || context.isCancelled) return false;
@@ -337,7 +338,7 @@ async function showStarBasis(state,strength,isCurrent) {
           await context.hostControl.resumeHistory(history,false);return false;
         }
         if(basis.region) await basis.region.delete();
-        basis.high.opacity=100*strength;basis.effect.visible=false;basis.group.visible=true;
+        basis.high.opacity=opacity;basis.effect.visible=false;basis.group.visible=true;
       } catch(e) {await context.hostControl.resumeHistory(history,false);throw e;}
       await context.hostControl.resumeHistory(history);
       basis.visible=true;basis.region=null;
@@ -345,7 +346,7 @@ async function showStarBasis(state,strength,isCurrent) {
     } else {
       if(basis.history!==basis.anchor.id) doc.activeHistoryState=basis.anchor;
       basis.region=null;
-      basis.high.opacity=100*strength;
+      basis.high.opacity=opacity;
     }
     basis.history=doc.activeHistoryState.id;
     // A modal can finish without Photoshop presenting the new composite.

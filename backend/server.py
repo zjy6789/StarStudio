@@ -440,7 +440,8 @@ class Store:
                             job["result"]["packed16"] = True
                         if want_basis:
                             try:
-                                basis = star_basis(pixels, request["settings"], self.processing_cache, mode, options['canceled'])
+                                basis = star_basis(pixels, request["settings"], self.processing_cache, mode, options['canceled'],
+                                                   curved=request.get('glowCurve') is True)
                             except MemoryError:
                                 basis = None  # Keep the exact result if the optional preview won't fit.
                             if job.get("cancel"):
@@ -448,6 +449,8 @@ class Store:
                             if basis is not None:
                                 self.basis = dict(image=job["result"]["image"], source=request["image"], params=basis)
                                 job["result"][mode+"Basis"] = basis.get('interval', True)
+                                if 'curve' in basis:
+                                    job['result']['glowCurve'] = basis['curve']
                                 if mode == 'reduction' and request.get('basisChanges') is True and job['result'].get('packed16'):
                                     self.basis['changes'] = job['result']['basisChanges'] = True
                                 if mode == 'reduction' and basis['glow'] is not None:

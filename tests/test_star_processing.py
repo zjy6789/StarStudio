@@ -44,22 +44,43 @@ def test_inactive_controls_and_implicit_defaults_do_not_invalidate_the_halo(tmp_
 
 
 @pytest.mark.parametrize('reduce', [True, False])
+@pytest.mark.parametrize('curved', [True, False])
 @pytest.mark.parametrize('strength,radius', [(0, 3), (1, 5), (1.5, 12), (5, 2), (3, 35)])
-def test_glow_basis_is_bounded_against_full_precision_with_quantized_opacity(tmp_path, reduce, strength, radius):
+def test_glow_basis_is_bounded_against_full_precision_with_quantized_opacity(tmp_path, reduce, strength, radius, curved):
     from backend.star_processing import star_basis, star_basis_band
     pixels = star_image(180)
     settings = {'reduction': dict(enabled=reduce), 'glow': dict(enabled=True, strength=strength, radius=radius)}
     cache = {}
     process_stars(pixels, settings, tmp_path, cache=cache)
-    basis = star_basis(pixels, settings, cache, 'glow')
+    basis = star_basis(pixels, settings, cache, 'glow', curved=curved)
     low, high = basis['interval']
     assert 0 <= low <= strength <= high <= 5 and high > low
+    assert ('curve' in basis) == curved
     endpoints = [star_basis_band(pixels, cache, basis, k, slice(None)).astype(np.float64)/65535 for k in [0, 1]]
     for f in [0., .16, .4, .5, .68, .99, 1.]:
         settings['glow']['strength'] = low+f*(high-low)
         exact, _ = process_stars(pixels, settings, tmp_path, cache=cache)
-        approx = endpoints[0]+(endpoints[1]-endpoints[0])*(round(f*255)/255)
+        opacity = f+basis.get('curve', 0)*f*(1-f)
+        approx = endpoints[0]+(endpoints[1]-endpoints[0])*(round(opacity*255)/255)
         assert np.max(np.abs(approx-exact[..., :3])) <= .001
+
+
+def test_glow_curve_keeps_all_opacity_steps_bounded():
+    from backend.star_processing import star_basis
+    # Exercise the largest supported span and intermediate, dim and bright halos.
+    pixels = np.ones((1, 257, 4), np.float32)
+    field = np.linspace(0, .2, 257, dtype=np.float32)
+    cache = {'glow': {'halo': field}}
+    settings = {'glow': {'enabled': True, 'strength': 0}}
+    basis = star_basis(pixels, settings, cache, 'glow', curved=True)
+    old = star_basis(pixels, settings, cache, 'glow')
+    width = basis['interval'][1]
+    assert width == pytest.approx(1.75*old['interval'][1])
+    f = np.linspace(0, 1, 4097)[:, None]
+    opacity = f+basis['curve']*f*(1-f)
+    assert opacity[0] == 0 and opacity[-1] == 1 and np.all(np.diff(opacity[:, 0]) > 0)
+    predicted = np.round(opacity*255)/255*(-np.expm1(-width*field))
+    assert np.abs(predicted+np.expm1(-f*width*field)).max() < .0008
 
 
 def test_glow_interval_is_not_offered_for_a_too_narrow_peak_or_missing_halo(tmp_path):

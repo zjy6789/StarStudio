@@ -376,6 +376,15 @@ async function warmBasis(h) {
   return {state,doc,bands};
 }
 
+test('glow curvature maps only preview opacity while preserving exact endpoints',async()=>{
+  const h=setup(),{state}=await warmBasis(h);
+  state.basis.curve=.05;
+  for(const value of [0,.5,.25,1]){
+    assert.equal(await h.host.showStarBasis(state,value,()=>true),true);
+    assert.equal(state.basis.high.opacity,100*(value+.05*value*(1-value)));
+  }
+});
+
 test('gamma-corrected or unknown Normal blending keeps the exact result and skips endpoint downloads',async()=>{
   for(const value of [true,undefined,1,'false','error']) {
     const h=setup();

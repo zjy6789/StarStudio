@@ -378,7 +378,7 @@ def _verified_opaque(image, cache):
     return cache is not None and cache.get('opaque16') is image and not image.flags.writeable
 
 
-def star_basis(image, settings, cache, mode='reduction', canceled=lambda: False):
+def star_basis(image, settings, cache, mode='reduction', canceled=lambda: False, *, curved=False):
     """Describe one pair of preview endpoints without retaining extra images."""
     settings = normalize_settings(settings)
     active = settings.keys()
@@ -387,17 +387,20 @@ def star_basis(image, settings, cache, mode='reduction', canceled=lambda: False)
             or (not _verified_opaque(image, cache) and not np.all(image[..., 3] == 1))):
         return None
     if mode == 'glow':
-        # For f(t)=1-exp(-t*H), the chord error is at most H² * width² / 8.
-        # Limit it to 0.0008, leaving room for the 8-bit PS opacity steps.
+        # Old clients use a chord. New ones compensate its curvature with
+        # u + .42*D*u*(1-u), where D = peak * width. See P0_ALGORITHM_SOURCES.
         halo = cache['glow']['halo']
         peak = float(np.max(halo))
-        if not np.isfinite(peak) or np.min(halo) < -1e-5:
+        if not np.isfinite(peak) or peak < 0 or np.min(halo) < -1e-5:
             return None
-        width = min(5., .08/max(peak, 1e-8))
+        width = min(5., (.14 if curved else .08)/max(peak, 1e-8))
         if width < .1:
             return None
         low = min(5.-width, max(0., settings['glow']['strength']-width/2))
-        return dict(mode=mode, reduction=settings.get('reduction'), interval=[low, low+width])
+        basis = dict(mode=mode, reduction=settings.get('reduction'), interval=[low, low+width])
+        if curved:
+            basis['curve'] = .42*peak*width
+        return basis
     glow = settings.get('glow', {})
     limit = _halo_reuse_limit(image, settings['reduction'], glow, cache['reduction'], canceled)
     return dict(mode=mode, reduction=settings['reduction'], glow=glow.get('strength'), maxDelta=limit)

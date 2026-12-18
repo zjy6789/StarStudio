@@ -297,7 +297,8 @@ def test_abandoned_star_postprocessing_releases_resident_result(tmp_path, monkey
     store = Store(tmp_path)
     image = store.save(np.ones((16, 20, 4), np.float32))
     started, finish = threading.Event(), threading.Event()
-    def stop_after_save(*args):
+    def stop_after_save(*args, curved):
+        assert not curved
         started.set()
         assert finish.wait(4)
         if not cancel:
@@ -762,7 +763,8 @@ def test_late_cancel_or_unavailable_basis_never_corrupts_the_exact_result(tmp_pa
     store = Store(tmp_path)
     source = np.ones((31, 35, 4), dtype=np.float32)
     key = store.save(source)
-    def unavailable(*args):
+    def unavailable(*args, curved):
+        assert not curved
         if cancel:
             next(iter(store.jobs.values()))['cancel'] = True
         raise MemoryError()
@@ -788,14 +790,18 @@ def test_glow_basis_interval_and_endpoint_job_change_with_the_latest_result(tmp_
     result = wait_for_job(store, store.job(request))['result']
     a, b = result['glowBasis']
     assert 0 <= a <= 1 <= b <= 5 and b-a < 5
+    assert 'glowCurve' not in result
     for end, amount in enumerate([a, b]):
         from backend.star_processing import process_stars
         computed, _ = process_stars(content, {'glow':dict(enabled=True, radius=2, strength=amount)}, tmp_path)
         expected = np.floor(computed[0:23, :, :3].astype(np.float64)*65535+.5)
         np.testing.assert_array_equal(store.basis_band(result['image'], end, 0, 23), expected)
     request['settings']['glow']['strength'] = 4
+    request['glowCurve'] = True
     newer = wait_for_job(store, store.job(request))['result']
     assert newer['glowBasis'] != result['glowBasis']
+    assert 0 < newer['glowCurve'] <= .059
+    assert newer['glowBasis'][1]-newer['glowBasis'][0] == pytest.approx((b-a)*1.75)
     with pytest.raises(ValueError, match='已失效'):
         store.basis_band(result['image'], 0, 0, 23)
 

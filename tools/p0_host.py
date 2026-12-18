@@ -34,16 +34,17 @@ def prepare_host(folder, out, size=768, glow=False, vary_glow=False, region=Fals
         pixels[::4, ::4, :3] = [-.125, -1e-6, -.03125]
     cache = {}
     pixels.tofile(out/'input.f32')
-    interval = [0, 1]
+    interval, curve = [0, 1], 0.
     for amount in (35, 70):
         if vary_glow:
             settings = dict(glow=dict(enabled=True, strength=1))
             if amount == 35:
                 process_stars(pixels, settings, out, cache=cache)
-                basis = star_basis(pixels, settings, cache, 'glow')
+                basis = star_basis(pixels, settings, cache, 'glow', curved=True)
                 if not basis:
                     raise ValueError('Fixture has no usable glow interval')
                 interval = basis['interval']
+                curve = basis['curve']
             settings['glow']['strength'] = interval[0]+amount/100*(interval[1]-interval[0])
         else:
             settings = dict(reduction=dict(enabled=True, strength=amount/100), glow=dict(enabled=glow))
@@ -68,6 +69,7 @@ def prepare_host(folder, out, size=768, glow=False, vary_glow=False, region=Fals
     script = script.replace('"P0_FIXTURE_URL"', json.dumps('file:/'+out.resolve().as_posix(), ensure_ascii=False))
     script = script.replace('/* WITH_GLOW */false', json.dumps(glow))
     script = script.replace('/* GLOW_INTERVAL */null', json.dumps(interval if vary_glow else None))
+    script = script.replace('/* GLOW_CURVE */0', json.dumps(curve))
     script = script.replace('/* CHECK_REGION */false', json.dumps(region))
     script = script.replace('/* CHECK_SAVE */false', json.dumps(save))
     script = script.replace('/* SIGNED */false', json.dumps(signed))

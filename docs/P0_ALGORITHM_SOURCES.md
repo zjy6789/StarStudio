@@ -102,3 +102,15 @@ OpenCL 环境初始化另约 103 ms。σ=12 的 OpenCV CPU 用进程 CPU 时间�
 核查 [SciPy 1.18.1 轴向滤波源码](https://github.com/scipy/scipy/blob/v1.18.1/scipy/ndimage/src/ni_filters.c#L75-L110)、[分段 FFT 卷积](https://github.com/scipy/scipy/blob/v1.18.1/scipy/signal/_signaltools.py#L980-L1072) 和[线程安全说明](https://docs.scipy.org/doc/scipy/tutorial/thread_safety.html)。保留原有对称核、反射边界和 float32 中间值。只沿与计算轴垂直的方向调整批次，各线程不写同一行或列。24 MP 上重排数据到连续末轴无明显收益。4×128 与 8×64 仍每批最多 512 行或列。一次同进程试验，σ=12 从 1205 到 840 ms，σ=36 从 977 到 815 ms，摘要相同。12 线程对 σ=36 反而变慢。暂限总像素至少 800 万且逻辑处理器至少 12 的机器用 8 线程，其余保持原上限。这是本机调度取舍，未假设每种处理器都受益。
 
 gauss-core-batch-{12,36}.json 记录单步。flow-workers-{0-base,1-trial,2-trial,3-base}.json 交替在隔离联动中使用 f44e887 的 gaussian_halo 和新分块。松手到全图写入测试替身旧 4358/4598 ms、新 4158/3900 ms，Python 进程峰值 2439–2449 MiB。stages-8-worker.json 六组 24 MP 与 stages-before.json 的 float32 和 PS16 摘要一致。超宽、灰度、非连续、取消和大半径在算法测试中分别覆盖。主机显示和负载较重时的前台响应仍须单测。
+
+### 加宽辉光强度的有效区间
+
+[W3C 滤色合成定义](https://www.w3.org/TR/compositing-1/#blendingscreen) 与 [Adobe 混合模式说明](https://helpx.adobe.com/uk/photoshop/desktop/repair-retouch/adjust-light-tone/blending-mode-descriptions.html) 给出了按通道计算的依据。当前正式辉光恰好可以写成原星点与 1−exp(−tH) 滤色。这里 H 是同一份光场、t 为强度。先保持两张完整精算端点，不额外驻留纹理。下述系数是本项目的预览选择，不来自 Adobe。
+
+在长度为 w 的强度区间内，记 u 为归一化强度，d=wH，D=w max(H)。每通道归一化增量为 f(u)=1−exp(−du)，前面还有不超过 1 的衰减因子。旧路径在 D≤0.08 时用 u 插值。新路径在双方都支持时限制 D≤0.14，用 p=u+0.42D u(1−u) 驱动透明度。p 单调、端点不变，最多增加 1.47 个百分点。区间最多可延长 75%，仍受强度 0–5 限制。只改显示，不改变参数、基础光场、CLI 计算及应用结果。
+
+按[线性插值余项](https://pages.cs.wisc.edu/~amos/412/lecture-notes/lecture09.pdf)，对 0<u<1，有 (f(u)−p f(1))/(u(1−u)) = d² exp(−dξ)/2 − 0.42D f(1)，0<ξ<1。对 0≤d≤D≤0.14，利用 1−d≤exp(−d)≤1、d−d²/2≤f(1)≤d，右端下界为 0.43d²−0.42Dd ≥ −0.103D²，上界为 0.5d²−0.42D(d−d²/2) ≤ 0.11D²。乘回最多 1/4 后，连同不透明度取最近的 1/255 步长，总差不超过 0.11D²/4+(1−exp(−D))/510 < 0.00080。此界限只针对归一化光场近似，不含 Photoshop 色彩管理、图层读写及取整。负舍入噪声低于 −0.00001 不启用。很暗的光晕相对差可能高于全幅绝对差，停手以正式结果为准。
+
+模拟记录 halo-shape.json。按 10001 个位置 × 401 个光场级别比较，旧上限的线性路径最大约 60 个 16 位码值。D=0.15 直接加宽约 189，曲线约 45。实际用更保守的 D=0.14，测试另以 4097×257 网格和正式光场的多半径、亮暗边界验证。实拍全图 35% 缩星、辉光 1 时，半径 12 的旧区间约 0.474–1.526，新区间约 0.079–1.921。半径 4 分别约 0.898–1.102 和 0.822–1.178。依据 halo-interaction.json 的全图峰值计算，不能按某张裁片的峰值替代全图。
+
+Photoshop 脚本 tools.p0_host --size 1024 --vary-glow，host39/host-1797603136658.json。原生 Display P3 裁片、只开辉光、范围 0–4.9568，相同裁片原区间 0–2.8324。按新区间的 35% 与 70% 两个位置核对，最大合成差均为 30，平均约 3.86 和 3.67 码值。两轮位置对应的实际辉光强度不同，不能拿旧版平均值直接计算改善比例。正式应用及撤销差 0。

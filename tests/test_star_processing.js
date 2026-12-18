@@ -585,6 +585,7 @@ test('glow interpolates only inside its validated interval and switches back to 
   const drag=strength=>h.emit('process_glow_strength_range','input',strength);
   drag(2);await h.tick(180);assert.equal(h.calls.quick.length,0);
   assert.equal(h.jobs.get('job2').request.glowBasis,true);
+  assert.equal(h.jobs.get('job2').request.glowCurve,true);
   assert.equal(h.jobs.get('job2').request.reductionBasis,undefined);
   await h.complete('job2');
   assert.match(h.hint(),/辉光快速预览已就绪/);
@@ -613,6 +614,23 @@ test('glow alone opts in without any reduction tool or original upload duplicati
   assert.equal(h.calls.warm[1].neutral,true);
   h.emit('process_glow_strength_range','input',1.5);await h.flush();
   assert.equal(h.calls.quick.at(-1).strength,.75);assert.equal(h.calls.uploads.length,1);
+});
+
+test('the negotiated preview curve travels with its own image and never changes formal strength',async()=>{
+  for(const curve of [.0588, -1, .1, '0', Infinity]){
+    const h=await reductionHarness({glow:true});
+    let last;
+    const show=h.host.showStarBasis;
+    h.host.showStarBasis=(state,...args)=>{last=state.basis;return show(state,...args);};
+    h.emit('process_glow_strength_range','input',2);await h.tick(180);
+    h.finish('job2');
+    Object.assign(h.jobs.get('job2').result,{glowBasis:[1,3],glowCurve:curve});
+    await h.tick(150);
+    h.emit('process_glow_strength_range','input',1.5);await h.flush();
+    if(curve===.0588) {assert.equal(last.curve,curve);assert.equal(h.calls.quick[0].strength,.25);}
+    else assert.equal(h.calls.quick.length,0);
+    await h.tick(180);assert.equal(h.jobs.get('job3').request.settings.glow.strength,1.5);
+  }
 });
 
 for(const change of ['page','source','background','blend','original','reset','history','exact']) {
