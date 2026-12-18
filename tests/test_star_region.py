@@ -108,7 +108,7 @@ def test_display_blur_uses_the_same_support_and_never_enters_exact_cache(tmp_pat
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize('sigma', [12, 31.375, 36])
+@pytest.mark.parametrize('sigma', [12, 31.375, 36, 72])
 def test_display_passes_preserve_edges_and_odd_strips(monkeypatch, sigma):
     import cv2
     from backend import star_processing as stars
@@ -124,6 +124,77 @@ def test_display_passes_preserve_edges_and_odd_strips(monkeypatch, sigma):
     result = stars._display_halo(source, sigma, lambda: False)
     np.testing.assert_array_equal(source, original)
     np.testing.assert_allclose(result, expected, rtol=0, atol=1e-6)
+
+
+def test_cold_display_uses_the_shortest_path_for_common_radii(monkeypatch):
+    from backend import star_processing as stars
+
+    size = (911, 901, 3)
+    monkeypatch.delitem(stars.sys.modules, 'scipy.ndimage', raising=False)
+    monkeypatch.delitem(stars.sys.modules, 'scipy.fft', raising=False)
+    assert not stars._use_cosine(size, 12, .35)
+    assert not stars._use_cosine(size, 24, .35)
+    assert stars._use_cosine(size, 25, .35)
+    monkeypatch.setitem(stars.sys.modules, 'scipy.ndimage', object())
+    assert stars._use_cosine(size, 12, .35)
+    assert not stars._use_cosine(size, 12, 0)
+    assert not stars._use_cosine((100, 100, 3), 12, .35)
+
+
+@pytest.mark.parametrize('radius,spread', [(12, .35), (12.5, .35), (24, 1), (45, 0), (120, .9)])
+def test_large_display_glow_reflects_the_finite_kernel_even_on_short_axes(radius, spread):
+    from backend import star_processing as stars
+
+    source = np.zeros((137, 291, 3), np.float32)
+    source[:17, :19] = [.3, .9, .4]
+    source[59:98, :150] = [.96, .17, .1]
+    source[-1, -1] = [1, 0, 1]
+    original = source.copy()
+    expected = stars.gaussian_halo(source, radius)*(1-spread)
+    if spread:
+        expected += stars.gaussian_halo(source, 3*radius)*spread
+    actual = stars._display_glow(source, radius, spread, lambda: False)
+    np.testing.assert_array_equal(source, original)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-6)
+
+
+def test_large_display_glow_cache_is_private_and_cancel_does_not_publish(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    from scipy import fft
+    import threading
+
+    image = np.zeros((823, 1073, 4), np.float32)
+    image[..., 3] = 1
+    image[::7, 1::5, :3] = [.95, .5, .3]
+    image[-80:-26, -45:, :3] = [.1, .3, .9]
+    box = [876, 666, 1073, 823]
+    settings = dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=24, strength=5))
+    expected = encode16(process_stars(image, settings, tmp_path)[0][666:, 876:])
+    # SciPy overlap-add uses a different FFT length on the smaller array.
+    exact_tile = process_region(image, box, settings, tmp_path)
+    np.testing.assert_allclose(encode16(exact_tile), expected, rtol=0, atol=1)
+    cache = processing_source({}, 'display')
+    canceled = threading.Event()
+    transform = fft.dct
+
+    def stop(*args, **kwargs):
+        assert kwargs['axis'] == 1
+        canceled.set()
+        return transform(*args, **kwargs)
+
+    monkeypatch.setattr(fft, 'dct', stop)
+    with pytest.raises(InterruptedError):
+        preview_region(image, box, settings, tmp_path, cache, canceled.is_set)
+    assert 'glow' not in cache['region']
+    monkeypatch.setattr(fft, 'dct', transform)
+    patch = preview_region(image, box, settings, tmp_path, cache, lambda: False)
+    np.testing.assert_allclose(patch[32:, 32:], expected[32:, 32:], rtol=0, atol=1)
+    assert 'glow' in cache['region'] and 'glow' not in cache
+    monkeypatch.setattr(stars, '_display_glow', lambda *args: pytest.fail('unexpected display pass'))
+    np.testing.assert_array_equal(preview_region(image, box, settings, tmp_path, cache, lambda: False), patch)
+    np.testing.assert_array_equal(process_region(image, box, settings, tmp_path, cache=cache), exact_tile)
+    np.testing.assert_array_equal(encode16(process_stars(image, settings, tmp_path, cache=cache)[0][666:, 876:]),
+                                  expected)
 
 
 def test_cancel_between_display_passes_never_starts_a_vertical_strip(monkeypatch):

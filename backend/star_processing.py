@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 import os
 import subprocess
+import sys
 import tempfile
 import re
 import json
@@ -507,8 +508,6 @@ def region_bounds(shape, box, settings):
 def _display_halo(source, sigma, canceled):
     # Only bounded RGB16 display patches. Same support and half-sample
     # reflection as SciPy, but OpenCV's float accumulation rounds differently.
-    if sigma > 36:
-        return gaussian_halo(source, sigma, canceled=canceled)
     check_cancel(canceled)
     size = 2*int(4*sigma+.5)+1
     height, width = source.shape[:2]
@@ -538,6 +537,62 @@ def _display_halo(source, sigma, canceled):
         list(executor.map(columns, range(0, width, 128)))
     check_cancel(canceled)
     return dest
+
+
+def _use_cosine(shape, radius, spread):
+    # Keep common radii on OpenCV until full-frame work has imported SciPy.
+    sigma = 3*radius if spread else radius
+    if 'scipy.ndimage' not in sys.modules and 'scipy.fft' not in sys.modules:
+        return sigma > 72
+    return sigma > 36 or (spread > 0 and radius >= 12 and shape[0]*shape[1] >= 256_000)
+
+
+def _display_glow(source, radius, spread, canceled):
+    """Apply both finite kernels in one reflected cosine transform of an RGB16 preview tile."""
+    check_cancel(canceled)
+    from scipy import fft
+
+    height, width = source.shape[:2]
+
+    def response(n, sigma):
+        # DCT-II mirrors about half samples. Fold the exact 4-sigma taps
+        # modulo 2N even when the kernel is wider than the image itself.
+        half = int(4*sigma+.5)
+        t = np.arange(-half, half+1)
+        weights = np.exp(-.5*t*t/(sigma*sigma))
+        folded = np.bincount(t % (2*n), weights/weights.sum(), minlength=2*n)
+        return fft.rfft(folded).real[:n].astype(np.float32)
+
+    inner = response(height, radius)[:, None]*(1-spread), response(width, radius)
+    if spread:
+        outer = response(height, 3*radius)[:, None]*spread, response(width, 3*radius)
+    result = np.empty_like(source)
+
+    def rows(y):
+        check_cancel(canceled)
+        result[y:y+128] = fft.dct(source[y:y+128], axis=1, workers=1)
+
+    def columns(x):
+        check_cancel(canceled)
+        band = result[:, x:x+128]
+        spectrum = fft.dct(band, axis=0, overwrite_x=True, workers=1)
+        kernel = inner[0]*inner[1][x:x+128]
+        if spread:
+            kernel += outer[0]*outer[1][x:x+128]
+        spectrum *= kernel[..., None]
+        band[:] = fft.idct(spectrum, axis=0, overwrite_x=True, workers=1)
+
+    def inverse(y):
+        check_cancel(canceled)
+        band = result[y:y+128]
+        band[:] = fft.idct(band, axis=1, overwrite_x=True, workers=1)
+
+    with ThreadPoolExecutor(max_workers=min(6, os.cpu_count() or 1)) as executor:
+        for transform, length in ((rows, height), (columns, width), (inverse, height)):
+            check_cancel(canceled)
+            list(executor.map(transform, range(0, length, 128)))
+    check_cancel(canceled)
+    return result
 
 
 def process_region(image, box, settings, workdir, *, encoding='black', cache=None, canceled=lambda: False,
@@ -730,14 +785,17 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
                 cache.pop('glow', None)
             cached = None
             source = glow_source(rgb, lower, upper, softness, None if opaque else alpha, canceled)
-            blur = _display_halo if _display else gaussian_halo
-            halo = blur(source, radius, canceled=canceled)
-            halo *= 1-spread
-            if spread:
-                outer = blur(source, 3*radius, canceled=canceled)
-                outer *= spread
-                halo += outer
-                del outer
+            if _display and _use_cosine(source.shape, radius, spread):
+                halo = _display_glow(source, radius, spread, canceled)
+            else:
+                blur = _display_halo if _display else gaussian_halo
+                halo = blur(source, radius, canceled=canceled)
+                halo *= 1-spread
+                if spread:
+                    outer = blur(source, 3*radius, canceled=canceled)
+                    outer *= spread
+                    halo += outer
+                    del outer
             del source
             check_cancel(canceled)
             if cache is not None:
