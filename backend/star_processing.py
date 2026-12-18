@@ -530,9 +530,23 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
         if 'source' not in cache:
             raise ValueError('请先绑定缓存的输入版本。')
         stages = processing_source(cache.setdefault('region', {}), (cache['source'], bounds), encoding=encoding)
-    pixels, _ = process_stars(image[y:end_y, x:end_x], settings, workdir, encoding=encoding,
+    area = np.s_[y:end_y, x:end_x]
+    tile = image[area]
+    # A different glow still needs original-scale erosion in its *padded*
+    # input. Borrow it for this call without pinning the full arrays in the tile.
+    stored = stages
+    if _display and cache is not None:
+        reduction = cache.get('reduction')
+        radius = normalize_settings(settings).get('reduction', {}).get('radius')
+        if reduction and reduction['key'] == (radius, None):
+            stages = dict(stages, reduction=dict(key=reduction['key'], lum=reduction['lum'][area],
+                                                 eroded=reduction['eroded'][area]))
+    pixels, _ = process_stars(tile, settings, workdir, encoding=encoding,
                               cache=stages, canceled=canceled, _display=_display)
     check_cancel(canceled)
+    if stages is not stored and 'glow' in stages:
+        stored.pop('reduction', None)
+        stored['glow'] = stages['glow']
     return pixels[top-y:bottom-y, left-x:right-x].copy()
 
 

@@ -133,6 +133,35 @@ def test_preview_uses_full_halo_and_erosion_when_only_strength_changes(tmp_path,
     assert preview_region(image, box, settings, tmp_path, cache, lambda: False) is None
 
 
+def test_new_light_uses_full_erosion_for_padded_view_but_never_the_previous_glow(tmp_path, monkeypatch):
+    from backend import star_processing
+    image = np.random.default_rng(18).random((703, 901, 4), dtype=np.float32)
+    image[..., 3] = 1
+    settings = dict(reduction=dict(enabled=True, radius=1.4), glow=dict(enabled=True, radius=3))
+    cache = processing_source({}, 'fixed')
+    process_stars(image, settings, tmp_path, cache=cache)
+    erosion, light = cache['reduction'], cache['glow']
+    settings['reduction'].update(strength=.65, protect=.76)
+    settings['glow']['radius'] = 5
+    exact, _ = process_stars(image, settings, tmp_path)
+    calls = []
+    erode = star_processing.eroded_luminance
+    def trace(mono, radius):
+        calls.append(radius)
+        return erode(mono, radius)
+    monkeypatch.setattr(star_processing, 'eroded_luminance', trace)
+    for box in [[0, 0, 223, 199], [103, 228, 326, 427], [678, 504, 901, 703]]:
+        patch = preview_region(image, box, settings, tmp_path, cache, lambda: False)
+        x, y, r, b = box
+        np.testing.assert_allclose(patch[32:-32, 32:-32], encode16(exact[y+32:b-32, x+32:r-32]), atol=1, rtol=0)
+        assert 'reduction' not in cache.get('region', {}), 'cropped stage retained a full-sized parent'
+        assert cache['glow'] is light and cache['reduction'] is erosion
+    assert calls == []
+    settings['reduction']['radius'] = 3
+    preview_region(image, box, settings, tmp_path, cache, lambda: False)
+    assert calls == [3]
+
+
 @pytest.mark.parametrize('radius,spread,lower,upper,softness,strength', [
     (.5, 0, .2, 1., .1, 5.), (4, .35, .2, 1., .1, 5.), (12, .35, .2, 1., .1, 1.),
     (36, 1., .27, 1., .1, 2.), (8, .25, .02, .7, .1, 2.), (3, .8, .03, 1., .5, 3.)
