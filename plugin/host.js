@@ -170,11 +170,12 @@ async function putBand(doc,layer,meta,raw,y,rows) {
 // Only a disposable Photoshop preview may host interpolation layers.
 // Fetch outside executeAsModal. Two packed RGB16 images fit within 300 MiB
 // for the 24 MP case. Larger images keep the regular full-precision path.
-async function readStarBasis(image,meta,api,isCurrent) {
+async function readStarBasis(image,meta,api,isCurrent,neutral=false) {
   const {width,height}=meta;
   if(meta.size!==16 || meta.components!==4 || width*height*12>300*1024*1024) return null;
   const step=Math.min(512,Math.floor(2000000/width)),bands=[[],[]];
-  for(let end=0;end<=1;end++) for(let y=0;y<height;y+=step) {
+  if(neutral) bands[0]=null;
+  for(let end=neutral?1:0;end<=1;end++) for(let y=0;y<height;y+=step) {
     if(!isCurrent()) return null;
     const rows=Math.min(height-y,step);
     const buffer=await api('/star-basis/'+image+'?end='+end+'&y='+y+'&rows='+rows,undefined,true);
@@ -182,6 +183,26 @@ async function readStarBasis(image,meta,api,isCurrent) {
     bands[end].push({y,rows,raw:new Uint16Array(buffer)});
   }
   return bands;
+}
+
+async function copyStarPixels(doc,layer,meta,check) {
+  // For strength zero the bridge confirmed opaque RGB16. Read the same
+  // pixels as upload rather than duplicating the source layer's styling.
+  const step=writeRows(meta);
+  for(let y=0;y<meta.height;y+=step) {
+    check();
+    const rows=Math.min(step,meta.height-y);
+    const p=await imaging.getPixels({documentID:meta.docID,layerID:meta.layerID,componentSize:16,applyAlpha:false,
+      sourceBounds:{left:0,top:y,right:meta.width,bottom:y+rows}});
+    const imageData=p.imageData;
+    try {
+      if(p.level!==0 || p.sourceBounds.left!==0 || p.sourceBounds.top!==y ||
+         imageData.width!==meta.width || imageData.height!==rows || imageData.componentSize!==16)
+        throw Error('星点原始像素与上传范围不符。');
+      check();
+      await imaging.putPixels({documentID:doc.id,layerID:layer.id,imageData,replace:y===0,targetBounds:{left:0,top:y}});
+    } finally {imageData.dispose();}
+  }
 }
 
 async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction') {
@@ -204,7 +225,8 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction')
     for(const parts of bands) {
       const layer=await doc.createLayer({name:label+(ends.length?' · 强':' · 弱')});
       layer.blendMode=constants.BlendMode.NORMAL;layer.opacity=100;layer.visible=false;
-      for(const {raw,y,rows} of parts) {
+      if(parts===null) await copyStarPixels(doc,layer,meta,check);
+      else for(const {raw,y,rows} of parts) {
         check();
         await putBand(doc,layer,{width:meta.width,components:3,colorSpace:'RGB'},raw,y,rows);
       }

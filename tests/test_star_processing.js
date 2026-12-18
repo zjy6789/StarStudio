@@ -253,8 +253,8 @@ async function reductionHarness({glow=false,overrides={},held,configure=()=>{}}=
   Object.assign(h.calls,{warm:[],quick:[],installed:[]});
   const preview=h.host.canvasStarPreview;
   h.host.canvasStarPreview=async(...args)=>({...await preview(...args),image:args[1]?.image});
-  h.host.readStarBasis=async(image,meta,api,current)=>{
-    h.calls.warm.push({image,meta,current});
+  h.host.readStarBasis=async(image,meta,api,current,neutral)=>{
+    h.calls.warm.push({image,meta,current,neutral});
     if(held) await held.promise;
     return [image];
   };
@@ -290,6 +290,7 @@ test('a burst has one native opacity operation and one replaceable latest value,
   assert.equal(h.jobs.get('job1').request.reductionBasis,true);
   assert.equal(h.jobs.get('job1').request.packed16,true);
   assert.equal(h.jobs.get('job1').request.resident,true);
+  assert.equal(h.calls.warm[0].neutral,true);
   assert.deepEqual(h.calls.installed,['resultjob1']);assert.match(h.hint(),/已就绪/);
   const before=h.calls.api.length,normal=h.calls.native.length;
   h.host.showStarBasis=async(...args)=>{await show(...args);await gate.promise;return true;};
@@ -315,6 +316,7 @@ test('a burst has one native opacity operation and one replaceable latest value,
 
 test('reduction changes only reuse the last exact halo and refresh both endpoints after settling',async()=>{
   const h=await reductionHarness({glow:true});
+  assert.equal(h.calls.warm[0].neutral,false);
   h.drag(.29);await h.flush();
   assert.match(h.hint(),/辉光待更新/);
   await h.tick(180);await h.complete('job2');
@@ -407,6 +409,7 @@ test('glow alone opts in without any reduction tool or original upload duplicati
   h.emit('reductionEnabled','change');await h.tick(180);
   assert.equal(h.jobs.get('job2').request.glowBasis,true);
   await h.complete('job2');
+  assert.equal(h.calls.warm[1].neutral,true);
   h.emit('process_glow_strength_range','input',1.5);await h.flush();
   assert.equal(h.calls.quick.at(-1).strength,.75);assert.equal(h.calls.uploads.length,1);
 });

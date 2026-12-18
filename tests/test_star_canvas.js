@@ -396,6 +396,35 @@ test('warm RGB16 reduction only adjusts one native opacity, keeps A/B and return
   assert.equal(changed.basis,null);assert.equal(doc.layers.some(l=>l.id===group.id),false);
 });
 
+test('a neutral low endpoint copies the same source pixels directly without a second download',async()=>{
+  const h=setup(),current=()=>true;
+  const state=await h.host.canvasStarPreview(null,h.result,h.meta,h.background,'screen',h.api,()=>{});
+  const seen=[],disposed=[];
+  h.host.imaging.getPixels=async options=>{
+    seen.push(options);
+    return {level:0,sourceBounds:options.sourceBounds,imageData:{width:h.source.width,height:8,components:4,
+      componentSize:16,hasAlpha:true,dispose(){disposed.push(options.layerID);}}};
+  };
+  const reads=[];
+  const bands=await h.host.readStarBasis('processed',h.meta,async path=>{
+    reads.push(path);return new Uint16Array(h.meta.width*8*3).buffer;
+  },current,true);
+  assert.equal(reads.length,1);assert.match(reads[0],/end=1/);
+  assert.equal(seen.length,0);
+  const basis=await h.host.installStarBasis(state,'neutral',bands,h.meta,current);
+  assert.ok(basis);assert.equal(seen.length,1);
+  assert.equal(seen[0].layerID,h.original.id);assert.equal(seen[0].documentID,h.source.id);
+  assert.equal(seen[0].componentSize,16);assert.equal(seen[0].applyAlpha,false);
+  assert.deepEqual(disposed,[h.original.id]);
+  assert.equal(h.writes[1].documentID,state.docID);assert.equal(h.writes[1].replace,true);
+  assert.equal(h.writes[1].layerID,basis.group.layers[1].id);
+  assert.equal(h.writes[2].layerID,basis.high.id);
+  h.host.imaging.getPixels=async options=>({level:0,sourceBounds:{...options.sourceBounds,left:1},
+    imageData:{width:h.source.width-1,height:8,componentSize:16,dispose(){disposed.push('invalid');}}});
+  await assert.rejects(h.host.installStarBasis(state,'changed',bands,h.meta,current),/星点/);
+  assert.equal(disposed.at(-1),'invalid');assert.equal(h.operations.at(-1),'rollback');
+});
+
 test('no late or out-of-session opacity updates and no deletion of edited layers',async()=>{
   const h=setup(),{state,doc}=await warmBasis(h);
   const show=()=>h.host.showStarBasis(state,.4,()=>true);

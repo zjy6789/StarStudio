@@ -104,7 +104,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const data=meta;
     // An older bridge or a failed warm-up only disables the shortcut.
     // No download or wait for idle input holds a Photoshop modal.
-    host.readStarBasis(result.image,data,api,current).then(bands=>{
+    const neutral=interval[0]===0 && !(mode==='glow'?target.options.reduction.enabled:target.options.glow.enabled);
+    host.readStarBasis(result.image,data,api,current,neutral).then(bands=>{
       if(!bands || !current()) return;
       return native(async()=>{
         const valid=()=>current() && target.doc.activeHistoryState.id===target.history;
