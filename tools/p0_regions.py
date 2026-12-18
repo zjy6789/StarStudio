@@ -30,7 +30,7 @@ class JobReader(Handler):
         super().handle_api()
 
 
-def measure(source, views, radius=12, poll_ms=150, early=False, wait=False):
+def measure(source, views, radius=12, poll_ms=150, early=False, wait=False, *, next_radius=None):
     with star_input(source) as (photo, _, _), tempfile.TemporaryDirectory() as work, \
             ThreadingHTTPServer(('127.0.0.1', 0), JobReader) as server:
         h, w = photo.shape[:2]
@@ -57,10 +57,10 @@ def measure(source, views, radius=12, poll_ms=150, early=False, wait=False):
                 del block
             entry.update(ready=True, rows=h)
 
-            def trial(name, box, reduction, glow):
+            def trial(name, box, reduction, glow, glow_radius=radius):
                 settings = dict(reduction=dict(enabled=True, strength=reduction))
                 if glow:
-                    settings['glow'] = dict(enabled=True, radius=radius, strength=glow)
+                    settings['glow'] = dict(enabled=True, radius=glow_radius, strength=glow)
                 request = dict(op='processStars', image=src, packed16=True, resident=True,
                                settings=settings, previewRegion=box, reductionBasis=True)
                 t = perf_counter()
@@ -116,6 +116,8 @@ def measure(source, views, radius=12, poll_ms=150, early=False, wait=False):
                 trial('changeHalo', box, .5, 1.)
                 trial('strength', box, .5, 1.1)
                 trial('reductionWithGlow', box, .65, 1.1)
+                if next_radius is not None:
+                    trial('radius', box, .65, 1.1, next_radius)
             return dict(width=w, height=h, inputSha256=file_sha256(source), rows=rows, pollMs=poll_ms, early=early,
                         wait=wait)
         finally:
@@ -130,6 +132,7 @@ if __name__ == '__main__':
     parser.add_argument('fixture', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--radius', type=float, default=12)
+    parser.add_argument('--next-radius', type=float, help='Measure a radius-only edit after the combined result')
     parser.add_argument('--poll', type=int, default=150)
     method = parser.add_mutually_exclusive_group()
     method.add_argument('--early', action='store_true', help='match legacy panel polling for the first region')
@@ -139,6 +142,6 @@ if __name__ == '__main__':
     if args.output.exists() or not 10 <= args.poll <= 1000:
         parser.error('choose a new output and 10..1000 ms poll time')
     report = measure(args.fixture, args.view or [(608, 608), (1120, 1120), (2119, 1359)], args.radius, args.poll,
-                     args.early, args.wait)
+                     args.early, args.wait, next_radius=args.next_radius)
     with args.output.open('x', encoding='utf8') as output:
         json.dump(report, output, indent=2)

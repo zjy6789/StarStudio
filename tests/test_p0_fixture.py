@@ -224,9 +224,10 @@ def test_bounded_region_measurement_retains_only_aggregate_statistics(tmp_path):
     path = tmp_path/'星点.tif'
     pixels = np.random.default_rng(50).integers(0, 65536, (200, 215, 3), dtype=np.uint16)
     tifffile.imwrite(path, pixels, photometric='rgb', iccprofile=profile)
-    report = measure_regions(path, [(85, 91)], radius=1, poll_ms=10)
+    report = measure_regions(path, [(85, 91)], radius=1, poll_ms=10, next_radius=2)
     rows = report['rows']
-    assert [r['name'] for r in rows] == ['first', 'reduction', 'changeHalo', 'strength', 'reductionWithGlow']
+    assert [r['name'] for r in rows] == ['first', 'reduction', 'changeHalo', 'strength', 'reductionWithGlow', 'radius']
+    assert rows[-1]['settings'] == {**rows[-2]['settings'], 'glow': {**rows[-2]['settings']['glow'], 'radius': 2}}
     for row in rows:
         assert row['doneMs'] > 0 and row['polls'] >= 1
         if 'deliveredMs' in row:
