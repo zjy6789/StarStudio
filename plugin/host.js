@@ -283,14 +283,15 @@ async function removeStarBasis(group) {
   await group.delete();
 }
 
-async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction') {
+async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction',unlitKey=null) {
   const doc=app.activeDocument;
   if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===meta.docID || state.sourceDocID!==meta.docID ||
      doc.width!==meta.width || doc.height!==meta.height || doc.bitsPerChannel!==constants.BitsPerChannelType.SIXTEEN ||
      state.blend!=='screen' || !state.backgroundLayerID || !state.image || !ownsStarPreview(state,doc)) return null;
   const joint=mode==='joint',label=joint?'缩星与辉光':mode==='glow'?'辉光':'缩星';
   const refresh=joint && bands[0]===null;
-  if(refresh && (state.basis?.key!==key || !state.basis.light || state.basis.visible || state.basis.region)) return null;
+  if(refresh && (!state.basis || state.basis.visible || state.basis.region ||
+     !(state.basis.key===key && state.basis.light || unlitKey && state.basis.unlitKey===unlitKey))) return null;
   const basis=await transaction(doc,'准备'+label+'快速预览',async context=>{
     function check() {
       if(context.isCancelled || !isCurrent() || app.activeDocument?.id!==doc.id)
@@ -307,7 +308,17 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction')
       }
     }
     if(refresh) {
-      const {low,high,light,group,groupID}=state.basis;
+      const {low,high,group,groupID}=state.basis;
+      let {light}=state.basis;
+      if(!light) {
+        if(!low.visible || !high.visible) return null;
+        doc.activeLayers=[effect];
+        light=await doc.createLayer({name:'辉光'});
+        light.visible=false;light.opacity=100;light.blendMode=constants.BlendMode.SCREEN;
+        light.move(high,constants.ElementPlacement.PLACEBEFORE);
+        if(group.layers[0].id!==light.id) throw new Error('预览层顺序已变化。');
+        light.visible=true;group.visible=false;
+      }
       await writeParts(light,bands[1]);check();
       return {key,groupID,group,high,low,light,effect};
     }

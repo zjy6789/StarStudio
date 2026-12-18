@@ -241,8 +241,13 @@ async function exercise() {
   check(!!state.basis,'Prepared endpoints');
   if(joint) {
     const ids=state.basis.group.layers.map(l=>l.id);
-    state.basis=await host.installStarBasis(state,'P0',bands,meta,current,mode);
+    const pair=state.basis=await host.installStarBasis(state,'bare',[null,bands[0]],meta,current);
+    pair.unlitKey='bare';
     check(!preview.layers.some(l=>ids.includes(l.id)),'No promoted endpoints after replacement');
+    const haloOnly=await host.readStarBasis('exact-35',meta,api,current,true,null,'joint');
+    state.basis=await host.installStarBasis(state,'P0',haloOnly,meta,current,mode,'bare');
+    check(['low','high','group'].every(k=>state.basis[k].id===pair[k].id),'Add light without replacing reduction');
+    check(state.basis.group.layers[0].id===state.basis.light.id,'New light above pair');
   }
   state.basis.curve=joint?joint[0].curve:report.curve;
   const drag=amount=>host.showStarBasis(state,amount,current,joint?1/joint[0].width:undefined);

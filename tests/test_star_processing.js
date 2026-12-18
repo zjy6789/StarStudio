@@ -286,10 +286,10 @@ async function reductionHarness({glow=false,overrides={},held,configure=()=>{},l
     if(held) await held.promise;
     return [image];
   };
-  h.host.installStarBasis=async(state,key,bands,meta,current)=>{
+  h.host.installStarBasis=async(state,key,bands,meta,current,mode)=>{
     assert.ok(current());h.calls.installed.push(bands[0]);
     h.lowLayer={visible:true};
-    return {key,low:h.lowLayer};
+    return {key,low:h.lowLayer,light:mode==='joint'?{}:null};
   };
   h.host.showStarBasis=async(state,strength,current,light)=>{
     h.lastLow=state.basis.low;
@@ -695,6 +695,26 @@ test('a shared preview survives a glow-only settle but not a radius change',asyn
   assert.equal(h.calls.quick.length,2);
   await h.tick(180);await h.complete('job3');
   assert.equal(h.calls.warm.length,2);
+  assert.equal(h.calls.warm.at(-1).neutral,true,'only the light depends on glow radius');
+});
+
+test('switching from reduction to joint keeps only compatible unlit targets and avoids extra traffic',async()=>{
+  for(const change of ['none','source','radius','protect','threshold']) {
+    const h=await reductionHarness({glow:false,alternate:true,joint:true});
+    if(change==='source') h.emit('processSource','change',13);
+    else if(change!=='none') h.emit('process_reduction_'+change+'_range','input',change==='radius'?2:.33);
+    h.elements.get('glowEnabled').checked=true;h.emit('glowEnabled','change');
+    await h.tick(180);await h.complete('job2');
+    assert.equal(h.calls.warm.at(-1).mode,'joint');
+    assert.equal(h.calls.warm.at(-1).neutral,change==='none',change);
+    const before=h.calls.warm.length;
+    h.elements.get('glowEnabled').checked=false;h.emit('glowEnabled','change');
+    await h.tick(180);
+    h.finish('job3');h.jobs.get('job3').result.reductionBasis=true;await h.tick(150);
+    assert.equal(h.calls.warm.length,before,'the pair already exists');
+    h.drag(.4);await h.flush();
+    assert.equal(h.calls.quick.at(-1).strength,.4);
+  }
 });
 
 test('late alternate endpoints cannot replace a selected card or a revised source',async()=>{

@@ -76,7 +76,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   function previewMode(target) {
     return last?.result.jointBasis && target.options.reduction.enabled && target.options.glow.enabled?'joint':basisMode(target);
   }
-  function basisKey(target,mode=previewMode(target)) {
+  function basisKey(target,mode=previewMode(target),unlit=false) {
     if(!target || !host.readStarBasis) return null;
     const {info,options}=target;
     if(info.size!==16 || info.components!==4 || info.starEncoding!=='black' || info.width*info.height*12>300*1024*1024 ||
@@ -88,11 +88,13 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     }
     const {strength,...fixed}=options[mode];
     const other=mode==='glow'?options.reduction:options.glow;
-    return JSON.stringify([info.sourceKey,value('processBackground'),mode,fixed,other.enabled?other:null]);
+    return JSON.stringify([info.sourceKey,value('processBackground'),mode,fixed,!unlit && other.enabled?other:null]);
   }
   function usableBasis(target,key) {
     const basis=previewState?.basis;
-    if(!key || basis?.key!==key) return false;
+    if(!key) return false;
+    if(!target.options.glow.enabled && basis?.unlitKey===key) return true;
+    if(basis?.key!==key) return false;
     if(basis.mode==='glow' || basis.mode==='joint') {
       const amount=target.options.glow.strength;
       if(amount<basis.lowValue || amount>basis.highValue) return false;
@@ -128,7 +130,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const data=meta;
     // An older bridge or a failed warm-up only disables the shortcut.
     // No download or wait for idle input holds a Photoshop modal.
-    const neutral=joint?state.basis?.key===key && !!state.basis.light:
+    const unlitKey=joint?basisKey(target,'reduction',true):mode==='reduction' && !target.options.glow.enabled?key:null;
+    const neutral=joint?state.basis?.unlitKey===unlitKey:
       interval[0]===0 && !(mode==='glow'?target.options.reduction.enabled:target.options.glow.enabled);
     const alternate=joint || result.alternateBasis===mode?mode:null;
     host.readStarBasis(result.image,data,api,current,neutral,mode==='reduction'?exact:null,alternate).then(bands=>{
@@ -136,9 +139,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       return native(async()=>{
         const valid=()=>current() && target.doc.activeHistoryState.id===target.history;
         if(!valid()) return;
-        const basis=await host.installStarBasis(state,key,bands,data,valid,mode);
+        const basis=await host.installStarBasis(state,key,bands,data,valid,mode,unlitKey);
         if(basis && state===previewState) {
-          state.basis={...basis,image:result.image,mode,lowValue:interval[0],highValue:interval[1],curve,reference,haloLimit};
+          state.basis={...basis,unlitKey,image:result.image,mode,lowValue:interval[0],highValue:interval[1],curve,reference,haloLimit};
           if(current()) {
             previewHint();
             if(desired.key!==target.key) quickPreview(desired);
@@ -175,7 +178,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         const {mode,lowValue,highValue,reference}=previewState.basis;
         const joint=mode==='joint',reduction=target.options.reduction.strength;
         const amount=joint?reduction:(target.options[mode].strength-lowValue)/(highValue-lowValue);
-        const light=joint?target.options.glow.strength/highValue:undefined;
+        const light=joint?(target.options.glow.enabled?target.options.glow.strength/highValue:0):undefined;
         if(await host.showStarBasis(previewState,amount,current,light) && current()) {
           const changed=joint?(reduction!==reference?'reduction':'glow'):mode;
           displayed={sourceKey:target.info.sourceKey,quick:target.key,composition:null,mode:changed};
@@ -206,7 +209,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if($('processOriginal').checked) message='正在查看'+originalName+'：仅绕过星点加工，背景、混合与预览文档保持不变。此勾选只比较，不改变执行参数。';
     else if(!desired.enabled) message='未启用加工，当前显示'+originalName+'。';
     else if(displayed.key===desired.key) message='全分辨率预览已更新，与当前参数一致。'+(usableBasis(desired,basisKey(desired))?
-        (previewState.basis.mode==='joint'?' 缩星与辉光':previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
+        (previewState.basis.mode==='joint' && desired.options.glow.enabled?' 缩星与辉光':previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
     else if(displayed.region===desired.key) message='原像素局部预览 · 正在精算全图';
     else if(haloOutOfRange(desired,basisKey(desired)) && failedKey!==desired.key)
       message='辉光变化较大，暂时保留上次画面，停手后自动精算。';
@@ -616,7 +619,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         // retain ownership of the Photoshop document for the next render.
         ++compositionVersion;compositionKey=null;pendingResultKey=null;
         warming=null;quickPending=null;failedKey=null;meta=null;last=null;
-        if(previewState?.basis) previewState.basis.key=null;
+        if(previewState?.basis) previewState.basis.key=previewState.basis.unlitKey=null;
         clearRegion();
       }
       session=id;

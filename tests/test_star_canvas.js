@@ -583,6 +583,25 @@ test('joint preview keeps the halo above the star pair and places a local patch 
   assert.equal(await h.host.showStarBasis(state,.5,current,.3),false);
 });
 
+test('enabling glow on a compatible pair writes only the new top Screen layer',async()=>{
+  const h=setup(),{state,doc,bands}=await warmBasis(h),current=()=>true;
+  const old=state.basis,existing=h.writes.length;
+  old.unlitKey='bare';
+  const add=key=>h.host.installStarBasis(state,'combo',[null,bands[1]],h.meta,current,'joint',key);
+  assert.equal(await add('another'),null);
+  const next=await add('bare');
+  assert.equal(next.high,old.high);assert.equal(next.low,old.low);
+  assert.equal(next.group,old.group);
+  assert.equal(next.light.blendMode,'screen');assert.equal(next.group.layers[0],next.light);
+  assert.equal(next.group.layers.length,3);assert.equal(doc.layers.length,3);
+  assert.equal(next.group.visible,false);
+  assert.equal(h.writes.length,existing+1);
+  assert.equal(h.writes.at(-1).layerID,next.light.id);
+  state.basis=next;
+  assert.equal(await h.host.showStarBasis(state,.45,current,0),true);
+  assert.equal(next.light.opacity,0);
+});
+
 test('a neutral low endpoint copies the same source pixels directly without a second download',async()=>{
   const h=setup(),current=()=>true;
   const state=await h.host.canvasStarPreview(null,h.result,h.meta,h.background,'screen',h.api,()=>{});
