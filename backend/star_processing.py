@@ -585,7 +585,7 @@ def _use_cosine(shape, radius, spread, *, can_expand=False):
     return all(next_fast_len(n, real=True) == n for n in shape[:2])
 
 
-def _display_bounds(shape, bounds):
+def _display_bounds(shape, bounds, limit=4_500_000):
     """Add real samples outside the full kernel support, never cuts or rescaling."""
     from scipy.fft import next_fast_len
 
@@ -593,13 +593,13 @@ def _display_bounds(shape, bounds):
     x, y, right, bottom = bounds
     width = next_fast_len(right-x, real=True)
     height = next_fast_len(bottom-y, real=True)
-    if width > w or height > h or width*height > min(4_500_000, w*h//2):
+    if width > w or height > h or width*height > min(limit, w*h//2):
         return bounds
     x, y = min(x, w-width), min(y, h-height)
     return x, y, x+width, y+height
 
 
-def _display_glow(source, radius, spread, canceled):
+def _display_glow(source, radius, spread, canceled, *, overwrite=False):
     """Apply both finite kernels in one reflected cosine transform of an RGB16 preview tile."""
     check_cancel(canceled)
     from scipy import fft
@@ -618,11 +618,11 @@ def _display_glow(source, radius, spread, canceled):
     inner = response(height, radius)[:, None]*(1-spread), response(width, radius)
     if spread:
         outer = response(height, 3*radius)[:, None]*spread, response(width, 3*radius)
-    result = np.empty_like(source)
+    result = source if overwrite else np.empty_like(source)
 
     def rows(y):
         check_cancel(canceled)
-        result[y:y+128] = fft.dct(source[y:y+128], axis=1, workers=1)
+        result[y:y+128] = fft.dct(source[y:y+128], axis=1, workers=1, overwrite_x=overwrite)
 
     def columns(x):
         check_cancel(canceled)
@@ -649,7 +649,8 @@ def _display_glow(source, radius, spread, canceled):
 
 def _diffuse(source, radius, spread, canceled, display):
     if display and _use_cosine(source.shape, radius, spread):
-        return _display_glow(source, radius, spread, canceled)
+        # source is private pre-blur scratch, never the image or a cached halo.
+        return _display_glow(source, radius, spread, canceled, overwrite=True)
     blur = _display_halo if display else gaussian_halo
     halo = blur(source, radius, canceled=canceled)
     halo *= 1-spread
@@ -698,35 +699,14 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
             raise ValueError('请先绑定缓存的输入版本。')
         stages = processing_source(cache.setdefault('region', {}), (cache['source'], bounds), encoding=encoding)
     area = np.s_[y:end_y, x:end_x]
-    # Borrow full-image slices only for this call. Never pin their parent
-    # arrays in the region cache, which always uses the padded coordinates.
+    # Borrow full-image slices only for this call. Never pin their parent arrays.
     stored = stages
     if _display and cache is not None and encoding == 'black':
         reduction = cache.get('reduction')
         radius = active.get('reduction', {}).get('radius')
-        light = cache.get('glow')
-        borrow = reduction and reduction['key'] == (radius, None)
-        key = _glow_key(active) if glow and light and light.get('selected') else None
-        use_selection = key is not None and light['key'][0] == key[0] and (radius is None or borrow)
-        if use_selection:
-            # Only diffusion changed. Blur the padded selection, then apply
-            # the cached stages to just the pixels that Photoshop will see.
-            key = ('display', key)
-            if stored.get('glow', {}).get('key') != key:
-                stored.pop('glow', None)
-                source = _selected_tile(light['selected'], image.shape[1], bounds, canceled)
-                halo = _diffuse(source, glow['radius'], glow['spread'], canceled, True)
-                del source
-                check_cancel(canceled)
-                stored['glow'] = dict(key=key, halo=halo)
-            halo = stored['glow']['halo'][top-y:bottom-y, left-x:right-x]
-            area = np.s_[top:bottom, left:right]
-            stages = dict(glow=dict(key=key, halo=halo))
-        if borrow:
+        if reduction and reduction['key'] == (radius, None):
             stages = dict(stages, reduction=dict(key=reduction['key'], lum=reduction['lum'][area],
                                                  eroded=reduction['eroded'][area]))
-        if use_selection:
-            return process_stars(image[area], active, workdir, cache=stages, canceled=canceled, _display=True)[0]
     pixels, _ = process_stars(image[area], settings, workdir, encoding=encoding,
                               cache=stages, canceled=canceled, _display=_display)
     check_cancel(canceled)
@@ -741,6 +721,31 @@ def _glow_key(settings, scale=1.):
     upstream = json.dumps({name: settings.get(name, {}) for name in ('coma', 'reduction', 'curve', 'color')}, sort_keys=True)
     selection = (upstream, scale, glow['lower'], glow['upper'], glow['softness'])
     return (selection, glow['radius']*scale, glow['spread'])
+
+
+def _selection_preview(image, box, bounds, key, cache, canceled):
+    """Rebuild a changed halo from the exact, sparse pre-blur selection."""
+    x, y, right, bottom = bounds
+    radius, spread = key[1:]
+    size = bottom-y, right-x
+    cosine = _use_cosine(size, radius, spread, can_expand=True)
+    # For radius >=12 a positive decision no longer depends on fast
+    # transform lengths. Only this in-place RGB path gets the extra margin.
+    limit = 6_750_000 if cosine and radius >= 12 else 4_500_000
+    if size[0]*size[1] > min(limit, image.shape[0]*image.shape[1]//2):
+        return None
+    view = processing_source(cache.setdefault('region', {}), (cache['source'], 'selected', tuple(box)))
+    if view.get('glow', {}).get('key') != ('display', key):
+        view.pop('glow', None)
+        if cosine:
+            bounds = _display_bounds(image.shape, bounds, limit)
+        source = _selected_tile(cache['glow']['selected'], image.shape[1], bounds, canceled)
+        padded = _diffuse(source, radius, spread, canceled, True)
+        check_cancel(canceled)
+        left, top, r, b = box
+        x, y = bounds[:2]
+        view['glow'] = dict(key=('display', key), halo=padded[top-y:b-y, left-x:r-x].copy())
+    return view['glow']
 
 
 def preview_region(image, box, settings, workdir, cache, canceled):
@@ -770,11 +775,19 @@ def preview_region(image, box, settings, workdir, cache, canceled):
         stage = cache['reduction']
         if stage['key'] == (active['reduction']['radius'], None):
             sliced['reduction'] = dict(key=stage['key'], lum=stage['lum'][area], eroded=stage['eroded'][area])
-    if 'glow' in active and 'glow' in cache and cache['glow']['key'] == _glow_key(active):
+    display = False
+    if 'glow' in active and 'glow' in cache and ('reduction' not in active or 'reduction' in sliced):
         stage = cache['glow']
-        sliced['glow'] = dict(key=stage['key'], halo=stage['halo'][area])
+        key = _glow_key(active)
+        if stage['key'] == key:
+            sliced['glow'] = dict(key=key, halo=stage['halo'][area])
+        elif stage.get('selected') and stage['key'][0] == key[0]:
+            sliced['glow'] = _selection_preview(image, box, bounds, key, cache, canceled)
+            if sliced['glow'] is None:
+                return None
+            display = True
     if active.keys() == sliced.keys():
-        out, _ = process_stars(image[area], active, workdir, cache=sliced, canceled=canceled)
+        out, _ = process_stars(image[area], active, workdir, cache=sliced, canceled=canceled, _display=display)
     elif (right-x)*(bottom-y) <= min(4_500_000, w*h//2):
         out = process_region(image, box, settings, workdir, cache=cache, canceled=canceled, _display=True)
     else:

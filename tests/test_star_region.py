@@ -238,6 +238,10 @@ def test_large_display_glow_reflects_the_finite_kernel_even_on_short_axes(radius
     actual = stars._display_glow(source, radius, spread, lambda: False)
     np.testing.assert_array_equal(source, original)
     np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-6)
+    scratch = source.copy()
+    reused = stars._display_glow(scratch, radius, spread, lambda: False, overwrite=True)
+    assert reused is scratch
+    np.testing.assert_array_equal(actual, reused)
 
 
 def test_large_display_glow_cache_is_private_and_cancel_does_not_publish(tmp_path, monkeypatch):
@@ -392,6 +396,38 @@ def test_diffusion_edit_reuses_full_selection_including_stars_outside_view(tmp_p
     opts['reduction'].update(enabled=True, strength=.72)
     preview_region(image, boxes[-1], opts, tmp_path, cache, lambda: False)
     assert len(calls) == 2
+
+
+def test_only_cached_sparse_light_gets_a_wider_transform_and_keeps_just_the_view(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    from scipy import fft  # warm FFT path
+    width, height = 6064, 4040
+    image = np.broadcast_to(np.array([0, 0, 0, 1], np.float32), (height, width, 4))
+    cache = processing_source({}, 'night')
+    opts = dict(glow=dict(enabled=True, radius=12))
+    key = stars._glow_key(stars.normalize_settings(opts))
+    indices = np.array([width*16+2000], np.int32)
+    cache['glow'] = dict(key=key, selected={1850: (indices, np.ones((1, 3), np.float32))})
+    box = [1800, 1290, 3919, 2649]
+    sizes = []
+    def record(src, radius, spread, canceled, *, overwrite=False):
+        assert overwrite and np.count_nonzero(src) == 3
+        sizes.append(src.shape)
+        return src
+    monkeypatch.setattr(stars, '_display_glow', record)
+    opts['glow']['radius'] = 24
+    assert preview_region(image, box, opts, tmp_path, cache, lambda: False) is not None
+    assert sizes == [(fft.next_fast_len(1935, real=True), fft.next_fast_len(2695, real=True), 3)]
+    halo = cache['region']['glow']['halo']
+    assert halo.shape == (1359, 2119, 3) and halo.base is None
+    opts['glow']['radius'] = 60
+    assert preview_region(image, box, opts, tmp_path, cache, lambda: False) is None
+    opts['glow'].update(radius=24, lower=.6)
+    assert preview_region(image, box, opts, tmp_path, cache, lambda: False) is None
+    opts['glow']['lower'] = .2
+    cache['glow']['selected'] = None
+    assert preview_region(image, box, opts, tmp_path, cache, lambda: False) is None
+    assert len(sizes) == 1
 
 
 def test_cancel_or_repeat_a_diffusion_tile_never_publishes_it_as_full_glow(tmp_path, monkeypatch):
