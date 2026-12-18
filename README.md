@@ -246,7 +246,7 @@ UXP 网络声明为 `domains: "all"`，用于兼容部分 Photoshop 对回环域
 
 在项目的独立 Python 环境中运行 `starstudio.cmd`，可检查照片、测量性能，或对已分离的黑底 RGB16 星点 TIFF 生成多档全图和同位置的 100% 对照。无需打开 Photoshop。日用版本和已发布安装包不受影响。
 
-见 [Agent 使用指南](docs/AGENT_GUIDE.md)、[命令参考](docs/CLI_REFERENCE.md)、[原生预览实测](docs/P0_NATIVE_PREVIEW.md) 与 [算法调研](docs/P0_ALGORITHM_SOURCES.md)。
+先看[实时预览进展和适用范围](docs/P0_STATUS.md)。另有 [Agent 使用指南](docs/AGENT_GUIDE.md)、[命令参考](docs/CLI_REFERENCE.md)、[原生预览实测](docs/P0_NATIVE_PREVIEW.md)与[算法调研](docs/P0_ALGORITHM_SOURCES.md)。
 
 ## 从源码运行 / 构建
 
