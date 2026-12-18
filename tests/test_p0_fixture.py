@@ -1,4 +1,6 @@
 import json
+from hashlib import sha256
+import shutil
 
 import numpy as np
 import pytest
@@ -6,7 +8,8 @@ import tifffile
 from PIL import ImageCms
 
 from backend.algorithms import separate
-from backend.star_processing import process_stars
+from backend.star_processing import encode16, process_stars
+from tools.p0_flow import measure as measure_flow
 from tools.p0_fixture import prepare, read_rgb16, script_source
 from tools.p0_depth import compare as compare_depth
 from tools.p0_host import prepare_host
@@ -14,6 +17,25 @@ from tools import p0_host_compare
 from tools.p0_regions import measure as measure_regions
 from tools.p0_replay import generate as generate_replay
 from tools.p0_visible import analyze
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Panel flow requires Node.js')
+@pytest.mark.parametrize('glow', [True, False])
+def test_panel_to_bridge_preserves_final_pixels_through_gesture_and_apply(tmp_path, glow):
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    pixels = np.zeros((521, 245, 3), np.uint16)
+    pixels[13::20, 12::20] = [59000, 61600, 43000]
+    path = tmp_path/'星点 桥接.tif'
+    tifffile.imwrite(path, pixels, iccprofile=icc, photometric='rgb')
+    report = measure_flow(path, glow)
+    raw = np.ones((*pixels.shape[:2], 4), np.float32)
+    raw[..., :3] = pixels.astype(np.float32)/65535
+    exact, _ = process_stars(raw, dict(reduction=dict(enabled=True, strength=.38),
+                                       glow=dict(enabled=glow)), tmp_path)
+    assert report['lastHash'] == sha256(encode16(exact)).hexdigest()
+    assert report['frames'] == 5 and report['counts']['full'] == 2
+    assert report['counts']['sourceBytes'] == pixels.nbytes
+    assert report['photoshop'] is False
 
 
 def test_probe_uses_formal_algorithm_across_tile_seams_and_preserves_icc(tmp_path):
