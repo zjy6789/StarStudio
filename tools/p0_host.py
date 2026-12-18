@@ -9,7 +9,7 @@ import tifffile
 from backend.star_processing import encode16, process_stars, star_basis, star_basis_band
 
 
-def prepare_host(folder, out, size=768, glow=False, vary_glow=False):
+def prepare_host(folder, out, size=768, glow=False, vary_glow=False, region=False):
     """Only read the generated P0 fixture TIFFs, never open the original project."""
     sky, stars = [tifffile.memmap(folder/name, mode='r') for name in ('StarStudio-P0-sky.tif', 'stars.tif')]
     with tifffile.TiffFile(folder/'StarStudio-P0-sky.tif') as photo, tifffile.TiffFile(folder/'stars.tif') as source:
@@ -55,6 +55,7 @@ def prepare_host(folder, out, size=768, glow=False, vary_glow=False):
     script = script.replace('"P0_FIXTURE_URL"', json.dumps('file:/'+out.resolve().as_posix(), ensure_ascii=False))
     script = script.replace('/* WITH_GLOW */false', json.dumps(glow))
     script = script.replace('/* GLOW_INTERVAL */null', json.dumps(interval if vary_glow else None))
+    script = script.replace('/* CHECK_REGION */false', json.dumps(region))
     (out/'host.psjs').write_text(script, encoding='utf8')
 
 
@@ -66,5 +67,6 @@ if __name__ == '__main__':
     options = parser.add_mutually_exclusive_group()
     options.add_argument('--glow', action='store_true', help='Vary reduction with a previously computed halo')
     options.add_argument('--vary-glow', action='store_true', help='Vary glow strength inside its adaptive interval')
+    parser.add_argument('--region', action='store_true', help='Verify local replacement at 400% in the throwaway preview')
     args = parser.parse_args()
-    prepare_host(args.fixture, args.output, args.size, args.glow, args.vary_glow)
+    prepare_host(args.fixture, args.output, args.size, args.glow, args.vary_glow, args.region)

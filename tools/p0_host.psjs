@@ -135,10 +135,44 @@ try {
   report.historyAfter=preview.historyStates.length;
   const quick=await capture(preview);
   check(startReads===report.reads,'No transfers on drag');
+  let local,box;
+  if(/* CHECK_REGION */false) {
+    await step('native region');
+    const {action}=require('photoshop');
+    const zoom=async value=>{
+      await action.batchPlay([{_obj:'set',_target:[{_property:'zoom'},{_ref:'document',_id:preview.id}],
+        to:{_obj:'zoom',zoom:{_unit:'percentUnit',_value:value}},_options:{dialogOptions:'silent'}}],{});
+      await core.redrawDocument({documentID:preview.id});
+    };
+    await zoom(4);
+    box=await host.starView(state);
+    report.box=box;
+    check(!!box,'Native zoomed viewport');
+    const [l,t,r,b]=box,src=new Uint16Array(disk['exact-70.u16']),patch=new Uint16Array((r-l)*(b-t)*4);
+    for(let y=t;y<b;y++) patch.set(src.subarray((y*doc.width+l)*4,(y*doc.width+r)*4),(y-t)*(r-l)*4);
+    const time=Date.now();
+    check(await host.showStarRegion(state,box,patch,current),'Region inserted');
+    report.patchMs=Date.now()-time;
+    local=await capture(preview);
+    check(await host.hideStarRegion(state),'Region removed');
+    check(diff(await capture(preview),quick).max===0,'Quick restored on pan');
+    check(await host.showStarRegion(state,box,patch,current),'Region reinserted');
+    await host.showStarBasis(state,.7,current);
+    check(diff(await capture(preview),quick).max===0,'Quick restored on drag');
+    await zoom(2);
+    check(!await host.showStarRegion(state,box,patch,current),'Stale region rejected');
+  }
   await step('comparison');
   check(diff(await show(0),original).max===0,'Original A/B');
   check(diff(await show(35),formal).max===0 && startReads===report.reads,'Exact A/B without transfers');
   const exact=await show(70);
+  if(local) {
+    const [l,t,r,b]=box;
+    const expected=quick.slice();
+    for(let y=t;y<b;y++) expected.set(exact.subarray((y*doc.width+l)*3,(y*doc.width+r)*3),(y*doc.width+l)*3);
+    report.region=diff(local,expected);
+    check(report.region.max===0,'Native inside and outside agree');
+  }
   report.refinement=diff(quick,exact);
   // Invalidate only the cached effect ID to force the legacy float writer.
   state=await host.canvasStarPreview({...state,effectImage:null},{...result(70),packed16:false},meta,bg,'screen',api,noop,current);

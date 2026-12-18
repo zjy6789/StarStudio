@@ -10,10 +10,14 @@ function setup(size=16) {
     LayerKind:{NORMAL:'pixel',SMARTOBJECT:'smartObject'},
     BlendMode:{NORMAL:'normal',LIGHTEN:'lighten',SCREEN:'screen',COLORDODGE:'colorDodge',LINEARDODGE:'linearDodge',LIGHTERCOLOR:'lighterColor',LINEARLIGHT:'linearLight'},
     ElementPlacement:{PLACEBEFORE:'placeBefore'}};
-  const app={documents:[],activeDocument:null};
+  const app={documents:[],activeDocument:null},action={};
   function layer(doc,name,kind='pixel') {
     const item={id:nextID++,name,kind,visible:false,opacity:75,blendMode:'normal',
-      delete:async()=>{assert.ok(doc.layers.length>1,'Photoshop refuses to delete the last layer');operations.push('delete');doc.layers.splice(doc.layers.indexOf(item),1);},
+      delete:async()=>{
+        assert.ok(doc.layers.length>1,'Photoshop refuses to delete the last layer');operations.push('delete');
+        const layers=doc.layers.find(group=>group.layers?.includes(item))?.layers || doc.layers;
+        layers.splice(layers.indexOf(item),1);
+      },
       duplicate:async target=>{
         operations.push('copyLayer');
         const copy=layer(target,item.name,item.kind);copy.opacity=item.opacity;
@@ -21,7 +25,8 @@ function setup(size=16) {
       },
       move:(relative,where)=>{
         operations.push('move');assert.equal(where,'placeBefore');doc.layers.splice(doc.layers.indexOf(item),1);
-        doc.layers.splice(doc.layers.indexOf(relative),0,item);
+        const layers=doc.layers.find(group=>group.layers?.includes(relative))?.layers || doc.layers;
+        layers.splice(layers.indexOf(relative),0,item);
       }};
     return item;
   }
@@ -59,7 +64,7 @@ function setup(size=16) {
       assert.equal(options.colorProfile,'');assert.equal(options.fullRange,true);
       return {raw,options,dispose:()=>{operations.push('dispose');}};
     },putPixels:async options=>{writes.push(options);}};
-  const context={require:()=>({app,core,imaging,constants}),module:{exports:{}},Float32Array,Uint8Array,Uint16Array};
+  const context={require:()=>({app,core,imaging,constants,action}),module:{exports:{}},Float32Array,Uint8Array,Uint16Array};
   vm.runInNewContext(fs.readFileSync('plugin/host.js','utf8'),context);
   const host=context.module.exports;
   let reads=0;
@@ -77,7 +82,7 @@ function setup(size=16) {
     for(const item of items) {const active=shown&&item.visible&&item.opacity!==0;if(item.id===id)return active;
       if(item.layers){const found=visible(id,item.layers,active);if(found!==undefined)return found;}}
   }
-  return {host,app,source,original,backdrop,document,layer,meta,background,result,api,operations,writes,history,visible,reads:()=>reads};
+  return {host,app,action,source,original,backdrop,document,layer,meta,background,result,api,operations,writes,history,visible,reads:()=>reads};
 }
 
 test('original preview opens at source resolution with native stars/background and embedded ICC',async()=>{
@@ -394,6 +399,81 @@ test('warm RGB16 reduction only adjusts one native opacity, keeps A/B and return
   assert.equal(doc.layers.filter(l=>l.kind==='group').length,1);
   const changed=await show(exact,h.result,{...h.background,key:'newRevision'});
   assert.equal(changed.basis,null);assert.equal(doc.layers.some(l=>l.id===group.id),false);
+});
+
+function fakeView(h,doc) {
+  doc.zoom=100;
+  const viewInfo={visible:true,tabGroupPartKind:'tabItem',activeView:{globalBounds:{left:52,top:116,right:2074,bottom:1379}}};
+  const viewTransform=[1.25,0,0,1.25,2032.5,1400];
+  const zoom={_value:1};
+  h.action.batchPlay=async requests=>{
+    assert.deepEqual(Array.from(requests,r=>r._target[0]._property),['viewInfo','viewTransform','zoom']);
+    assert.ok(requests.every(r=>r._target[1]._id===doc.id));
+    return [{viewInfo},{viewTransform},{zoom}];
+  };
+  return {viewInfo,viewTransform,zoom};
+}
+
+test('an active unrotated Photoshop view covers the full native rectangle including a transition margin',async()=>{
+  const h=setup(),{doc,state}=await warmBasis(h);
+  doc.width=6064;doc.height=4040;
+  const {viewTransform,zoom}=fakeView(h,doc);
+  assert.equal(await h.host.starView(state),null);
+  await h.host.showStarBasis(state,.55,()=>true);
+  assert.deepEqual(Array.from(await h.host.starView(state)),[1984,1352,4103,2711]);
+  viewTransform.splice(0,6,.625,0,0,.625,-100,3800.4);
+  zoom._value=2;doc.zoom=200;
+  assert.deepEqual(Array.from(await h.host.starView(state)),[0,3752,959,4040]);
+});
+
+test('missing, ambiguous, rotated, offscreen or oversized views automatically decline a region',async()=>{
+  const h=setup(),{doc,state}=await warmBasis(h);
+  await h.host.showStarBasis(state,.6,()=>true);
+  doc.width=6064;doc.height=4040;
+  const changes=[
+    v=>v.viewInfo.visible=false,v=>v.viewInfo.activeView=null,v=>v.viewInfo.tabGroupPartKind='floating',
+    v=>v.viewTransform[1]=.07,v=>v.viewTransform[0]=-1.25,v=>v.viewTransform[4]=NaN,
+    v=>v.viewTransform[4]=-5000,v=>v.viewInfo.activeView.globalBounds.right=4500,
+    v=>v.zoom._value=.5,v=>doc.zoom=undefined,v=>doc.zoom=125,v=>v.viewInfo.activeView.globalBounds.right=Infinity,
+    v=>h.action.batchPlay=async()=>{throw Error('unsupported');},
+    v=>doc.activeHistoryState.id++
+  ];
+  for(const change of changes) {
+    change(fakeView(h,doc));
+    assert.equal(await h.host.starView(state),null,String(change));
+  }
+});
+
+test('an exact region replaces stars inside the quick group and never survives A/B or a new view',async()=>{
+  const h=setup(),{doc,state}=await warmBasis(h),current=()=>true;
+  await h.host.showStarBasis(state,.45,current);
+  const {viewTransform,viewInfo}=fakeView(h,doc);
+  viewTransform[4]=124;viewTransform[5]=0;
+  viewInfo.activeView.globalBounds.right=252;
+  const box=await h.host.starView(state),raw=new Uint16Array(296*8*4);
+  assert.deepEqual(Array.from(box),[76,0,372,8]);
+  assert.equal(await h.host.showStarRegion(state,box,raw.slice(4),current),false);
+  viewTransform[4]+=200;
+  assert.equal(await h.host.showStarRegion(state,box,raw,current),false);
+  viewTransform[4]-=200;
+  h.host.core.redrawDocument=async()=>{throw Error('timeout');};
+  assert.equal(await h.host.showStarRegion(state,box,raw,current),true);
+  delete h.host.core.redrawDocument;
+  const {group}=state.basis,write=h.writes.at(-1);
+  assert.equal(group.layers.length,3);assert.equal(group.layers[0].id,write.layerID);
+  assert.equal(group.layers[0].opacity,100);assert.equal(group.layers[0].blendMode,'normal');
+  assert.equal(write.documentID,doc.id);assert.equal(write.targetBounds.left,76);
+  assert.equal(write.imageData.options.components,4);assert.equal(write.imageData.raw,raw);
+  assert.equal(h.source.layers.length,2);
+  assert.equal(await h.host.hideStarRegion(state),true);
+  assert.equal(group.layers.length,2);
+  assert.equal(await h.host.showStarRegion(state,box,raw,current),true);
+  const next=await h.host.canvasStarPreview(state,null,h.meta,h.background,'screen',h.api,()=>{});
+  assert.equal(group.visible,false);assert.equal(group.layers.length,2);
+  assert.equal(await h.host.showStarBasis(next,.25,current),true);
+  assert.equal(await h.host.showStarRegion(next,box,raw,current),true);
+  doc.activeHistoryState.id++;
+  assert.equal(await h.host.hideStarRegion(next),false);
 });
 
 test('a neutral low endpoint copies the same source pixels directly without a second download',async()=>{

@@ -1,4 +1,4 @@
-const { app, core, imaging, constants } = require('photoshop');
+const { app, core, imaging, constants, action } = require('photoshop');
 
 function layers(doc) {
   const result = [];
@@ -158,12 +158,12 @@ async function write(doc, key, meta, name, api, report, context, existingLayer, 
   return layer;
 }
 
-async function putBand(doc,layer,meta,raw,y,rows) {
+async function putBand(doc,layer,meta,raw,y,rows,left=0) {
   const imageData=await imaging.createImageDataFromBuffer(raw,{
     width:meta.width,height:rows,components:meta.components,colorSpace:meta.colorSpace,
     // Inherit the document's ICC, including profiles unavailable by name.
     colorProfile:'',fullRange:true});
-  try {await imaging.putPixels({documentID:doc.id,layerID:layer.id,imageData,replace:y===0,targetBounds:{left:0,top:y}});}
+  try {await imaging.putPixels({documentID:doc.id,layerID:layer.id,imageData,replace:y===0,targetBounds:{left,top:y}});}
   finally {imageData.dispose();}
 }
 
@@ -274,6 +274,7 @@ async function showStarBasis(state,strength,isCurrent) {
       basis.anchor=doc.activeHistoryState;
     } else {
       if(basis.history!==basis.anchor.id) doc.activeHistoryState=basis.anchor;
+      basis.region=null;
       basis.high.opacity=100*strength;
     }
     basis.history=doc.activeHistoryState.id;
@@ -281,6 +282,78 @@ async function showStarBasis(state,strength,isCurrent) {
     if(core.redrawDocument) await core.redrawDocument({documentID:doc.id});
     return true;
   },{commandName:'星点快速预览'});
+}
+
+function activeBasis(state) {
+  const doc=app.activeDocument;
+  return state?.basis?.visible && doc && doc.id===state.docID && doc.id!==state.sourceDocID &&
+    state.basis.history===doc.activeHistoryState.id && state.basis.group.visible?doc:null;
+}
+
+async function starView(state) {
+  // Action Manager view properties are not a stable DOM contract. Only use
+  // a known axis-aligned tab. Unknown views keep the full-frame fallback.
+  try {
+    const doc=activeBasis(state);
+    if(!doc || doc.zoom<100) return null;
+    const [{viewInfo},{viewTransform:m},{zoom}]=await action.batchPlay(['viewInfo','viewTransform','zoom'].map(
+      _property=>({_obj:'get',_target:[{_property},{_ref:'document',_id:doc.id}],_options:{dialogOptions:'silent'}})),{});
+    const bounds=viewInfo.activeView.globalBounds,z=zoom._value;
+    if(!activeBasis(state) || viewInfo.visible!==true || viewInfo.tabGroupPartKind!=='tabItem' ||
+       !Array.isArray(m) || m.length!==6 || !m.every(Number.isFinite) || m[1]!==0 || m[2]!==0 ||
+       m[0]<=0 || m[0]!==m[3] || !Number.isFinite(z) || !Number.isFinite(doc.zoom) ||
+       z<1 || Math.abs(doc.zoom-z*100)>.001 ||
+       ![bounds.left,bounds.right,bounds.top,bounds.bottom].every(Number.isFinite)) return null;
+    const w=(bounds.right-bounds.left)/z,h=(bounds.bottom-bounds.top)/z;
+    if(!(w>0 && h>0 && m[4]+w>0 && m[5]+h>0 && m[4]<doc.width && m[5]<doc.height)) return null;
+    // Coordinates are in image pixels. Keep the 32px fade outside the view.
+    const l=Math.max(0,Math.floor(m[4])-48),t=Math.max(0,Math.floor(m[5])-48);
+    const r=Math.min(doc.width,Math.ceil(m[4]+w)+48),b=Math.min(doc.height,Math.ceil(m[5]+h)+48);
+    return (r-l)*(b-t)<=3500000?[l,t,r,b]:null;
+  } catch(_) {return null;}
+}
+
+async function showStarRegion(state,box,raw,isCurrent) {
+  const doc=activeBasis(state);
+  if(!doc || state.basis.region || !isCurrent()) return false;
+  const [left,top,right,bottom]=box,width=right-left;
+  if(!(raw instanceof Uint16Array) || raw.length!==width*(bottom-top)*4) return false;
+  const basis=state.basis;
+  return core.executeAsModal(async context=>{
+    const view=await starView(state);
+    if(!view || !view.every((v,i)=>v===box[i]) || !isCurrent() || context.isCancelled) return false;
+    // Normal within the isolated Screen group replaces the approximate
+    // stars. Screening a second patch over the composite would double them.
+    const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'星点局部精算'});
+    try {
+      doc.activeLayers=[basis.high];
+      const layer=await doc.createLayer({name:'星点局部精算'});
+      if(basis.group.layers[0].id!==layer.id) layer.move(basis.high,constants.ElementPlacement.PLACEBEFORE);
+      if(basis.group.layers[0].id!==layer.id) throw Error('星点预览层级已变化。');
+      layer.blendMode=constants.BlendMode.NORMAL;layer.opacity=100;layer.visible=true;
+      await putBand(doc,layer,{width,components:4,colorSpace:'RGB'},raw,top,bottom-top,left);
+      if(!isCurrent() || context.isCancelled || app.activeDocument?.id!==doc.id) throw Error('已停止局部更新。');
+      await context.hostControl.resumeHistory(history);
+      basis.region=layer;basis.history=doc.activeHistoryState.id;
+    } catch(e) {await context.hostControl.resumeHistory(history,false);throw e;}
+    // A redraw timeout must not lose track of a committed display layer.
+    if(core.redrawDocument) await core.redrawDocument({documentID:doc.id}).catch(()=>{});
+    return true;
+  },{commandName:'星点局部精算'});
+}
+
+async function hideStarRegion(state) {
+  const doc=activeBasis(state),patch=state?.basis?.region;
+  if(!doc || !patch) return false;
+  const removed=await transaction(doc,'清除星点局部预览',async()=>{
+    if(!activeBasis(state) || patch!==state.basis.region) return false;
+    await patch.delete();return true;
+  });
+  if(removed) {
+    state.basis.region=null;
+    state.basis.history=doc.activeHistoryState.id;
+  }
+  return removed;
 }
 
 function starBlendModes(doc) {
@@ -359,7 +432,8 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
           await group.delete();next.basis=null;
         } else {
           if(group.visible) group.visible=false;
-          next.basis={...next.basis,visible:false};
+          if(next.basis.region) await next.basis.region.delete();
+          next.basis={...next.basis,visible:false,region:null};
         }
       }
       let original=doc.layers.find(l=>l.id===next.originalID);
@@ -678,4 +752,4 @@ async function applyStarResult({doc,source,background,blend,result,meta,previous
   });
 }
 
-module.exports = {app, core, imaging, constants, layers, findLayer, archiveLayer, documentInfo, upload, write, starBlendModes, starEncoding, setStarBlendMode, canvasStarPreview, readStarBasis, installStarBasis, showStarBasis, transaction, applyStarResult, uploadSelection, applySelection, uploadBackground, canvasBackgroundPreview, applyBackgroundResult, canvasFloatPreview:canvasBackgroundPreview, applyFloatResult:applyBackgroundResult, openStackLayers};
+module.exports = {app, core, imaging, constants, layers, findLayer, archiveLayer, documentInfo, upload, write, starBlendModes, starEncoding, setStarBlendMode, canvasStarPreview, readStarBasis, installStarBasis, showStarBasis, starView, showStarRegion, hideStarRegion, transaction, applyStarResult, uploadSelection, applySelection, uploadBackground, canvasBackgroundPreview, applyBackgroundResult, canvasFloatPreview:canvasBackgroundPreview, applyFloatResult:applyBackgroundResult, openStackLayers};
