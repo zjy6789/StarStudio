@@ -618,6 +618,58 @@ test('apply while a region is showing waits for the matching full job without re
   assert.deepEqual(h.calls.unsafeDeletes,[]);
 });
 
+for(const change of ['none','settings','source','history','error']) test('Apply during job creation: '+change,async()=>{
+  const h=processingHarness(),gate=deferred();h.createGate=gate;
+  await h.enableGlow();
+  if(change==='settings')h.emit('process_glow_strength_range','input',2);
+  if(change==='source')h.emit('processSource','change',13);
+  const applying=h.emit('processExecute','click');
+  await h.flush();
+  if(change==='history') h.doc.activeHistoryState.id++;
+  if(change==='error') h.jobs.get('job1').error='Rejected frame';
+  const done=['history','error'].includes(change)?
+    assert.rejects(applying,change==='history'?/已变化/:/Rejected frame/):applying;
+  gate.resolve();await h.flush();
+  const stale=['settings','source'].includes(change);
+  assert.equal(!!h.jobs.get('job1').cancel,stale);
+  if(!stale) {
+    h.finish('job1',change==='error'?'error':'done');await h.tick(150);
+  }
+  await done;
+  assert.equal(h.calls.jobs.length,stale?2:1);
+  assert.equal(h.calls.outputs.length,['history','error'].includes(change)?0:1);
+  if(stale) {
+    assert.equal(h.calls.jobs[1].request.settings.glow.strength,change==='settings'?2:1);
+    assert.equal(h.calls.uploads.at(-1).layerID,change==='source'?13:11);
+  }
+  assert.deepEqual(h.calls.unsafeDeletes,[]);
+});
+
+for(const change of ['none','settings','source','history']) test('Apply during input upload: '+change,async()=>{
+  const h=processingHarness(),gate=deferred(),upload=h.host.upload,reads=[];
+  h.host.upload=async(...args)=>{
+    reads.push(args[1].id);
+    await gate.promise;
+    if(!args[4].current() || args[4].history!==h.doc.activeHistoryState.id)
+      throw Object.assign(Error('stale'),{stale:true});
+    return upload(...args);
+  };
+  await h.enableGlow();
+  if(change==='settings')h.emit('process_glow_strength_range','input',2);
+  if(change==='source')h.emit('processSource','change',13);
+  const applying=h.emit('processExecute','click');
+  const done=change==='history'?assert.rejects(applying,/已变化/):applying;
+  if(change==='history')h.doc.activeHistoryState.id++;
+  gate.resolve();await done;
+  assert.deepEqual(reads,change==='source'?[11,13]:[11]);
+  assert.equal(h.calls.jobs.length,change==='history'?0:1);
+  assert.equal(h.calls.outputs.length,change==='history'?0:1);
+  if(change!=='history') {
+    assert.equal(h.calls.jobs[0].request.settings.glow.strength,change==='settings'?2:1);
+    assert.equal(h.calls.uploads[0].layerID,change==='source'?13:11);
+  }
+});
+
 test('hiding the panel while Apply awaits its exact frame neither cancels nor re-runs the job',async()=>{
   let page='process';
   const h=processingHarness({currentPage:()=>page});

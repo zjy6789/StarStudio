@@ -12,7 +12,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   let displayed=null,compositionError=null,selectionError=null,canceling=null,pendingResultKey=null;
   let warming=null,quickPending=null,quickRunning=false,settled=false;
   let strengthControl='reduction';
-  let applyingJob=null,session=null;
+  let adoptingJob=false,applyTarget=null,session=null;
   const applied=[];
   function related(doc,source) {
     const parent=applied.find(record=>record.docID===doc.id && record.layerID===source.id);
@@ -43,8 +43,12 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   async function uploadSource(target,applying=false) {
     const path=target.info.starEncoding==='signed'?'/star-sources':'/images';
     const uploadAPI=(url,...args)=>api(url.replace(/^\/images(?=\/|$)/,path),...args);
-    const current=()=>applying || (!paused && !selectionError && currentPage()==='process' &&
-      desired?.enabled && desired.info.sourceKey===target.info.sourceKey && desired.info.starEncoding===target.info.starEncoding);
+    const current=()=>{
+      if(applying) return true;
+      const next=paused?applyTarget:currentPage()==='process' && desired;
+      return !selectionError && next?.enabled && next.info.sourceKey===target.info.sourceKey &&
+        next.info.starEncoding===target.info.starEncoding;
+    };
     if(!current()) return null;
     try {
       const data=await host.upload(target.doc,target.layer,uploadAPI,processingReport,{history:target.history,current});
@@ -431,7 +435,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     });
   }
   function forgetClosedPreview() {
-    if(!previewState || modalBusy || applyingJob || host.app.documents.some(d=>d.id===previewState.docID)) return;
+    if(!previewState || modalBusy || adoptingJob || host.app.documents.some(d=>d.id===previewState.docID)) return;
     ++compositionVersion;compositionKey=null;pendingResultKey=null;
     previewState=null;displayed=null;desired=null;warming=null;quickPending=null;
     clearPending();cancel();previewHint();
@@ -475,7 +479,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     }
     request.waitForPreview=true;
     const created=await api('/jobs',request);jobID=created.id;
-    if(paused || selectionError || currentPage()!=='process' || desired?.key!==key) cancel();
+    if(!adoptingJob && (paused || selectionError || currentPage()!=='process' || desired?.key!==key)) cancel();
     // Optional display only. Keep polling the full job even when a late
     // region is still in transit or Photoshop is busy.
     let attempted=false,checking=false,done=false,earlyPolls=0;
@@ -505,7 +509,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         const state=await api('/jobs/'+created.id+wait);
         if(state.state==='done') {done=true;return state.result;}
         if(state.state==='canceled') {
-          if(applyingJob===created.id) throw new Error('星点加工已取消。');
+          if(adoptingJob) throw new Error('星点加工已取消。');
           return null;
         }
         if(state.state==='error') throw new Error(state.error);
@@ -514,7 +518,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
           checking=true;
           refine().catch(()=>{attempted=true;}).finally(()=>{checking=false;});
         }
-        if(applyingJob===created.id) report(state.progress);
+        if(adoptingJob) report(state.progress);
         else if(!paused && !selectionError && currentPage()==='process' && desired?.key===key) {report(state.progress);status(state.message || '正在更新全分辨率预览…');}
         // A negotiated wait already slept up to 150 ms in the bridge.
         // Older versions ignore the option and need client-side throttling.
@@ -532,7 +536,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     settled=false;
     worker=render().catch(e=>{
       failedKey=runningKey;
-      if(applyingJob) throw e;
+      if(adoptingJob) throw e;
       if(!selectionError && currentPage()==='process' && desired?.key===runningKey) {status(e.message || String(e),true);previewHint();}
     }).finally(()=>{
       worker=null;
@@ -570,7 +574,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       const result=await process(request,target);
       if(!result) return;
       forgetClosedPreview();
-      if((!applyingJob && (paused || currentPage()!=='process')) || selectionError || desired?.key!==target.key) {await remove(result.image);return;}
+      if((!adoptingJob && (paused || currentPage()!=='process')) || selectionError || desired?.key!==target.key) {await remove(result.image);return;}
       if(target.doc.activeHistoryState.id!==target.history) {await remove(result.image);schedule();return;}
       const previous=last;
       last={key:target.key,sourceKey:target.info.sourceKey,encoding:target.info.starEncoding,result,
@@ -680,13 +684,14 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     async pause(applyStars=false){
       const snapshot=applyStars?{target:selection(),blend:value('processBlend'),initialBackground:background()}:null;
       paused=true;clearPending();++compositionVersion;compositionKey=null;
-      // The preview job already computes the exact full result. Do not
-      // throw that work away when Apply needs this same source revision.
-      if(snapshot && jobID && jobID!==canceling && runningKey===snapshot.target.key && desired?.key===runningKey) {
-        applyingJob=jobID;clearRegion();status('正在完成本次全分辨率计算…');
+      // The single preview worker may still be awaiting its job ID. Match
+      // the exact request by revision and settings, uploads by source alone.
+      applyTarget=snapshot?.target;
+      if(applyTarget?.enabled && worker && !canceling && runningKey===applyTarget.key && desired?.key===runningKey) {
+        adoptingJob=true;clearRegion();status('正在完成本次全分辨率计算…');
       } else cancel();
       try {await worker;}
-      finally {applyingJob=null;await nativeQueue;}
+      finally {adoptingJob=false;applyTarget=null;await nativeQueue;}
       return snapshot;
     },
     resume(){paused=false;schedule();}};
