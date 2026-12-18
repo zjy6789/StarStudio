@@ -414,7 +414,7 @@ def test_reduction_basis_deletion_waits_only_for_inflight_stripe(tmp_path, monke
                                                  settings={'reduction': {'enabled': True}})))['result']
     key = result["image"]
     started, finish, deleting = threading.Event(), threading.Event(), threading.Event()
-    original = star_processing.reduction_band
+    original = star_processing.star_basis_band
 
     def stripe(*args):
         started.set()
@@ -425,7 +425,7 @@ def test_reduction_basis_deletion_waits_only_for_inflight_stripe(tmp_path, monke
         deleting.set()
         store.delete(src if delete_source else key)
 
-    monkeypatch.setattr(star_processing, 'reduction_band', stripe)
+    monkeypatch.setattr(star_processing, 'star_basis_band', stripe)
     with ThreadPoolExecutor(max_workers=2) as pool:
         read = pool.submit(store.basis_band, key, 1, 0, 5)
         assert started.wait(3)
@@ -440,6 +440,28 @@ def test_reduction_basis_deletion_waits_only_for_inflight_stripe(tmp_path, monke
     assert store.basis is None
     with pytest.raises(ValueError, match="已失效"):
         store.basis_band(key, 1, 0, 5)
+
+
+def test_glow_basis_interval_and_endpoint_job_change_with_the_latest_result(tmp_path):
+    store = Store(tmp_path)
+    content = np.zeros((79, 73, 4), np.float32)
+    content[..., 3] = 1
+    content[34:37, 39:41, :3] = .9
+    src = store.save(content)
+    request = dict(op='processStars', image=src, settings={'glow': dict(enabled=True, radius=2)}, glowBasis=True)
+    result = wait_for_job(store, store.job(request))['result']
+    a, b = result['glowBasis']
+    assert 0 <= a <= 1 <= b <= 5 and b-a < 5
+    for end, amount in enumerate([a, b]):
+        from backend.star_processing import process_stars
+        computed, _ = process_stars(content, {'glow':dict(enabled=True, radius=2, strength=amount)}, tmp_path)
+        expected = np.floor(computed[0:23, :, :3].astype(np.float64)*65535+.5)
+        np.testing.assert_array_equal(store.basis_band(result['image'], end, 0, 23), expected)
+    request['settings']['glow']['strength'] = 4
+    newer = wait_for_job(store, store.job(request))['result']
+    assert newer['glowBasis'] != result['glowBasis']
+    with pytest.raises(ValueError, match='已失效'):
+        store.basis_band(result['image'], 0, 0, 23)
 
 
 @pytest.mark.parametrize('case', ['alpha', 'gray', 'signed', 'mono', 'disabled', 'curve', 'scale', 'opt-out'])

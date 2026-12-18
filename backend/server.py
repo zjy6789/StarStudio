@@ -94,7 +94,7 @@ class Store:
             self.processing_cache.clear()
 
     def basis_band(self, key, end, y, rows):
-        from .star_processing import reduction_band
+        from .star_processing import star_basis_band
         # Do not queue stale stripes behind a new processing job.
         if not self.worker.acquire(blocking=False):
             raise ValueError("预览缓存正在更新")
@@ -107,7 +107,7 @@ class Store:
                 if (end not in (0, 1) or y < 0 or rows <= 0 or y+rows > image.shape[0]
                         or rows*image.shape[1] > 2_000_000):
                     raise ValueError("无效预览范围")
-                return reduction_band(image, self.processing_cache, basis['params'], end, slice(y, y+rows))
+                return star_basis_band(image, self.processing_cache, basis['params'], end, slice(y, y+rows))
         finally:
             self.worker.release()
 
@@ -334,7 +334,7 @@ class Store:
                                 raise ValueError("蒙版结果已失效，请重新生成")
                             job["result"] = save_mask(self.get(image_id), self.protection_masks[image_id], request["output"], canceled)
                     elif operation == "processStars":
-                        from .star_processing import process_stars, curve_values, processing_source, reduction_basis
+                        from .star_processing import process_stars, curve_values, processing_source, star_basis
                         if job.get("cancel"):
                             job["state"] = "canceled"
                             return
@@ -354,11 +354,12 @@ class Store:
                             return
                         job["result"] = {"image": self.save(output), **details,
                                          "curve": curve_values(np.linspace(0, 1, 256), request["settings"].get("curve", {})).tolist()}
-                        if request.get("reductionBasis") is True and encoding == 'black' and scale == 1:
-                            basis = reduction_basis(pixels, request["settings"], self.processing_cache)
+                        mode = 'glow' if request.get("glowBasis") is True else 'reduction'
+                        if request.get(mode+"Basis") is True and encoding == 'black' and scale == 1:
+                            basis = star_basis(pixels, request["settings"], self.processing_cache, mode)
                             if basis is not None:
                                 self.basis = dict(image=job["result"]["image"], source=request["image"], params=basis)
-                                job["result"]["reductionBasis"] = True
+                                job["result"][mode+"Basis"] = basis.get('interval', True)
                         if request.get("preview"):
                             import base64
                             rgb = output[..., :color_count(output)].copy()

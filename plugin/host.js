@@ -131,12 +131,13 @@ async function readStarBasis(image,meta,api,isCurrent) {
   return bands;
 }
 
-async function installStarBasis(state,key,bands,meta,isCurrent) {
+async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction') {
   const doc=app.activeDocument;
   if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===meta.docID || state.sourceDocID!==meta.docID ||
      doc.width!==meta.width || doc.height!==meta.height || doc.bitsPerChannel!==constants.BitsPerChannelType.SIXTEEN ||
      state.blend!=='screen' || !state.backgroundLayerID || !state.image) return null;
-  const basis=await transaction(doc,'准备缩星快速预览',async context=>{
+  const label=mode==='glow'?'辉光':'缩星';
+  const basis=await transaction(doc,'准备'+label+'快速预览',async context=>{
     function check() {
       if(context.isCancelled || !isCurrent() || app.activeDocument?.id!==doc.id)
         throw new Error('已停止准备快速预览。');
@@ -148,7 +149,7 @@ async function installStarBasis(state,key,bands,meta,isCurrent) {
     doc.activeLayers=[effect];
     const ends=[];
     for(const parts of bands) {
-      const layer=await doc.createLayer({name:ends.length?'缩星 100%':'缩星 0%'});
+      const layer=await doc.createLayer({name:label+(ends.length?' · 强':' · 弱')});
       layer.blendMode=constants.BlendMode.NORMAL;layer.opacity=100;layer.visible=false;
       for(const {raw,y,rows} of parts) {
         check();
@@ -158,7 +159,7 @@ async function installStarBasis(state,key,bands,meta,isCurrent) {
     }
     check();
     const [low,high]=ends;
-    const group=await doc.createLayerGroup({name:'缩星快速预览',fromLayers:[high,low]});
+    const group=await doc.createLayerGroup({name:label+'快速预览',fromLayers:[high,low]});
     // PS can insert a newly created layer below the last hidden one.
     // fromLayers preserves stack order even when the argument order differs.
     if(group.layers[0].id===low.id) high.move(low,constants.ElementPlacement.PLACEBEFORE);
@@ -186,7 +187,7 @@ async function showStarBasis(state,strength,isCurrent) {
     // most recent opacity step on the disposable document. Never rewind a
     // user edit. Hosts using non-linear history retain superseded states.
     if(!basis.visible) {
-      const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'快速缩星'});
+      const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'星点快速预览'});
       try {
         if(!isCurrent() || context.isCancelled) {
           await context.hostControl.resumeHistory(history,false);return false;
@@ -204,7 +205,7 @@ async function showStarBasis(state,strength,isCurrent) {
     // A modal can finish without Photoshop presenting the new composite.
     if(core.redrawDocument) await core.redrawDocument({documentID:doc.id});
     return true;
-  },{commandName:'快速缩星'});
+  },{commandName:'星点快速预览'});
 }
 
 function starBlendModes(doc) {

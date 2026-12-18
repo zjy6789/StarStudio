@@ -245,26 +245,39 @@ def apply_glow(rgb, halo, strength):
     rgb += (1-rgb)*(-np.expm1(-strength*halo))
 
 
-def reduction_basis(image, settings, cache):
-    """Describe the last exact reduction. No additional resident image buffers."""
+def star_basis(image, settings, cache, mode='reduction'):
+    """Describe one pair of preview endpoints without retaining extra images."""
     settings = normalize_settings(settings)
     active = settings.keys()
-    if (active not in ({'reduction'}, {'reduction', 'glow'}) or 'reduction' not in cache
-            or image.shape[2] != 4 or not np.all(image[..., 3] == 1)):
+    if (mode not in ('glow', 'reduction') or mode not in active or not active <= {'reduction', 'glow'}
+            or not active <= cache.keys() or image.shape[2] != 4 or not np.all(image[..., 3] == 1)):
         return None
-    reduction = settings['reduction']
-    return dict(threshold=reduction['threshold'], protect=reduction['protect'],
-                glow=settings.get('glow', {}).get('strength'))
+    if mode == 'glow':
+        # For f(t)=1-exp(-t*H), the chord error is at most H² * width² / 8.
+        # Limit it to 0.0008, leaving room for the 8-bit PS opacity steps.
+        halo = cache['glow']['halo']
+        peak = float(np.max(halo))
+        if not np.isfinite(peak) or np.min(halo) < -1e-5:
+            return None
+        width = min(5., .08/max(peak, 1e-8))
+        if width < .1:
+            return None
+        low = min(5.-width, max(0., settings['glow']['strength']-width/2))
+        return dict(mode=mode, reduction=settings.get('reduction'), interval=[low, low+width])
+    return dict(mode=mode, reduction=settings['reduction'], glow=settings.get('glow', {}).get('strength'))
 
 
-def reduction_band(image, cache, basis, end, rows):
-    """Preview only. Freeze H while S varies, preserving the affine dependence on strength."""
+def star_basis_band(image, cache, basis, end, rows):
+    """Freeze the exact halo while one of the two strengths varies."""
     rgb = image[rows, :, :3].copy()
-    if end:
+    reduction = basis['reduction']
+    if reduction and (end or basis['mode'] == 'glow'):
         stage = cache['reduction']
-        reduce_rgb(rgb, stage['lum'][rows], stage['eroded'][rows], 1., basis['threshold'], basis['protect'])
-    if basis['glow'] is not None:
-        apply_glow(rgb, cache['glow']['halo'][rows], basis['glow'])
+        amount = 1. if basis['mode'] == 'reduction' else reduction['strength']
+        reduce_rgb(rgb, stage['lum'][rows], stage['eroded'][rows], amount, reduction['threshold'], reduction['protect'])
+    glow = basis['interval'][end] if basis['mode'] == 'glow' else basis['glow']
+    if glow is not None:
+        apply_glow(rgb, cache['glow']['halo'][rows], glow)
     # Match the UXP writer's Math.round on the exact float32 input, including ties.
     values = np.clip(rgb, 0, 1).astype(np.float64)
     values *= 65535

@@ -6,10 +6,10 @@ from pathlib import Path
 import numpy as np
 import tifffile
 
-from backend.star_processing import process_stars, reduction_basis, reduction_band
+from backend.star_processing import process_stars, star_basis, star_basis_band
 
 
-def prepare_host(folder, out, size=768, glow=False):
+def prepare_host(folder, out, size=768, glow=False, vary_glow=False):
     """Only read the generated P0 fixture TIFFs, never open the original project."""
     sky, stars = [tifffile.memmap(folder/name, mode='r') for name in ('StarStudio-P0-sky.tif', 'stars.tif')]
     with tifffile.TiffFile(folder/'StarStudio-P0-sky.tif') as photo, tifffile.TiffFile(folder/'stars.tif') as source:
@@ -28,19 +28,32 @@ def prepare_host(folder, out, size=768, glow=False):
     pixels[..., :3] = stars[crop].astype(np.float32)/65535
     cache = {}
     pixels.tofile(out/'input.f32')
+    interval = [0, 1]
     for amount in (35, 70):
-        settings = dict(reduction=dict(enabled=True, strength=amount/100), glow=dict(enabled=glow))
+        if vary_glow:
+            settings = dict(glow=dict(enabled=True, strength=1))
+            if amount == 35:
+                process_stars(pixels, settings, out, cache=cache)
+                basis = star_basis(pixels, settings, cache, 'glow')
+                if not basis:
+                    raise ValueError('Fixture has no usable glow interval')
+                interval = basis['interval']
+            settings['glow']['strength'] = interval[0]+amount/100*(interval[1]-interval[0])
+        else:
+            settings = dict(reduction=dict(enabled=True, strength=amount/100), glow=dict(enabled=glow))
         output, _ = process_stars(pixels, settings, out, cache=cache)
         output.tofile(out/f'exact-{amount}.f32')
         if amount == 35:
-            basis = reduction_basis(pixels, settings, cache)
+            if not vary_glow:
+                basis = star_basis(pixels, settings, cache)
             for end in (0, 1):
-                reduction_band(pixels, cache, basis, end, slice(None)).tofile(out/f'end-{end}.u16')
+                star_basis_band(pixels, cache, basis, end, slice(None)).tofile(out/f'end-{end}.u16')
     template = Path(__file__).with_suffix('.psjs')
     host = (template.parents[1]/'plugin/host.js').read_text(encoding='utf8')
     script = template.read_text(encoding='utf8').replace('/* HOST_MODULE */', host)
     script = script.replace('"P0_FIXTURE_URL"', json.dumps('file:/'+out.resolve().as_posix(), ensure_ascii=False))
     script = script.replace('/* WITH_GLOW */false', json.dumps(glow))
+    script = script.replace('/* GLOW_INTERVAL */null', json.dumps(interval if vary_glow else None))
     (out/'host.psjs').write_text(script, encoding='utf8')
 
 
@@ -49,6 +62,8 @@ if __name__ == '__main__':
     parser.add_argument('fixture', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--size', type=int, default=768)
-    parser.add_argument('--glow', action='store_true')
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument('--glow', action='store_true', help='Vary reduction with a previously computed halo')
+    options.add_argument('--vary-glow', action='store_true', help='Vary glow strength inside its adaptive interval')
     args = parser.parse_args()
-    prepare_host(args.fixture, args.output, args.size, args.glow)
+    prepare_host(args.fixture, args.output, args.size, args.glow, args.vary_glow)

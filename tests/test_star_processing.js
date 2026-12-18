@@ -274,6 +274,10 @@ async function reductionHarness({glow=false,overrides={},held,configure=()=>{}}=
   h.complete=async id=>{
     h.finish(id);
     if(h.jobs.get(id).request.reductionBasis) h.jobs.get(id).result.reductionBasis=true;
+    if(h.jobs.get(id).request.glowBasis) {
+      const t=h.jobs.get(id).request.settings.glow.strength;
+      h.jobs.get(id).result.glowBasis=[Math.max(0,t-1),Math.min(5,t+1)];
+    }
     await h.tick(150);
   };
   await h.tick(180);
@@ -334,6 +338,39 @@ test('apply during a fast frame computes the exact selected settings and never w
   assert.equal(h.jobs.get('job2').request.settings.reduction.strength,.7);
   assert.equal(applied.image,'resultjob2');assert.equal(h.calls.outputs.length,1);
   assert.equal(h.calls.quick[0].current(),false);
+});
+
+test('glow interpolates only inside its validated interval and switches back to reduction after an exact job',async()=>{
+  const h=await reductionHarness({glow:true});
+  const drag=strength=>h.emit('process_glow_strength_range','input',strength);
+  drag(2);await h.tick(180);assert.equal(h.calls.quick.length,0);
+  assert.equal(h.jobs.get('job2').request.glowBasis,true);
+  assert.equal(h.jobs.get('job2').request.reductionBasis,undefined);
+  await h.complete('job2');
+  assert.match(h.hint(),/辉光快速预览已就绪/);
+  drag(1.5);await h.flush();
+  assert.equal(h.calls.quick.at(-1).strength,.25);
+  assert.match(h.hint(),/快速预览.*精算/);assert.doesNotMatch(h.hint(),/辉光待更新/);
+  await h.tick(180);await h.complete('job3');
+  assert.equal(h.calls.installed.length,2);
+  drag(4);await h.flush();assert.equal(h.calls.quick.length,1);
+  await h.tick(180);await h.complete('job4');
+  assert.equal(h.calls.installed.length,3);
+  drag(4.5);await h.flush();assert.equal(h.calls.quick.at(-1).strength,.75);
+  h.drag(.5);await h.tick(180);assert.equal(h.calls.quick.length,2);
+  assert.equal(h.jobs.get('job5').request.reductionBasis,true);
+  await h.complete('job5');h.drag(.6);await h.flush();
+  assert.equal(h.calls.quick.at(-1).strength,.6);assert.match(h.hint(),/辉光待更新/);
+});
+
+test('glow alone opts in without any reduction tool or original upload duplication',async()=>{
+  const h=await reductionHarness({glow:true});
+  h.elements.get('reductionEnabled').checked=false;
+  h.emit('reductionEnabled','change');await h.tick(180);
+  assert.equal(h.jobs.get('job2').request.glowBasis,true);
+  await h.complete('job2');
+  h.emit('process_glow_strength_range','input',1.5);await h.flush();
+  assert.equal(h.calls.quick.at(-1).strength,.75);assert.equal(h.calls.uploads.length,1);
 });
 
 for(const change of ['page','source','background','blend','original','reset','history','exact']) {

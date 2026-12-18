@@ -6,7 +6,8 @@ const hostModule={exports:{}};
 /* HOST_MODULE */
 })(hostModule);
 const host=hostModule.exports,{app,core,constants,imaging}=host;
-const report={started:Date.now(),glow,checks:[],reads:0,frames:[]};
+const interval=/* GLOW_INTERVAL */null;
+const report={started:Date.now(),glow,interval,checks:[],reads:0,frames:[]};
 const output=await fs.createEntryWithUrl(root+'/host-'+report.started+'.json',{overwrite:false});
 const owned=new Set();
 function check(ok,label) {
@@ -87,7 +88,7 @@ try {
   const formal=await show(35);
   await step('warm');
   const bands=await host.readStarBasis('exact-35',meta,api,current);
-  state.basis=await host.installStarBasis(state,'P0',bands,meta,current);
+  state.basis=await host.installStarBasis(state,'P0',bands,meta,current,interval?'glow':'reduction');
   check(!!state.basis,'Prepared endpoints');
   check(diff(await capture(preview),formal).max===0,'No visible change while warming');
   await step('gesture');
@@ -97,7 +98,7 @@ try {
     const t=Date.now();
     if(!await host.showStarBasis(state,value/100,current)) throw Error('Could not show '+value);
     report.frames.push({value,t,end:Date.now(),history:preview.activeHistoryState.id});
-    if(value===0 && !glow) check(diff(await capture(preview),original).max===0,'Zero strength');
+    if(value===0 && !glow && (!interval || interval[0]===0)) check(diff(await capture(preview),original).max===0,'Zero strength');
     if(value===35) report.interpolation=diff(await capture(preview),formal);
   }
   report.historyAfter=preview.historyStates.length;
@@ -109,7 +110,8 @@ try {
   const exact=await show(70);
   report.refinement=diff(quick,exact);
   check(current() && diff(await capture(doc),original).max===0,'Source unchanged');
-  check(report.interpolation.max<=260 && (glow || report.refinement.max<=260),'Opacity tolerance');
+  const tolerance=interval?72:260;
+  check(report.interpolation.max<=tolerance && (glow || report.refinement.max<=tolerance),'Opacity tolerance');
   await step('apply');
   app.activeDocument=doc;
   await host.applyStarResult({doc,source:stars,background:sky,history,blend:'screen',result:result(70),meta},api,noop);

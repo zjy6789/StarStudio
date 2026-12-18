@@ -43,6 +43,39 @@ def test_inactive_controls_and_implicit_defaults_do_not_invalidate_the_halo(tmp_
     assert cache['glow']['halo'] is halo
 
 
+@pytest.mark.parametrize('reduce', [True, False])
+@pytest.mark.parametrize('strength,radius', [(0, 3), (1, 5), (1.5, 12), (5, 2), (3, 35)])
+def test_glow_basis_is_bounded_against_full_precision_with_quantized_opacity(tmp_path, reduce, strength, radius):
+    from backend.star_processing import star_basis, star_basis_band
+    pixels = star_image(180)
+    settings = {'reduction': dict(enabled=reduce), 'glow': dict(enabled=True, strength=strength, radius=radius)}
+    cache = {}
+    process_stars(pixels, settings, tmp_path, cache=cache)
+    basis = star_basis(pixels, settings, cache, 'glow')
+    low, high = basis['interval']
+    assert 0 <= low <= strength <= high <= 5 and high > low
+    endpoints = [star_basis_band(pixels, cache, basis, k, slice(None)).astype(np.float64)/65535 for k in [0, 1]]
+    for f in [0., .16, .4, .5, .68, .99, 1.]:
+        settings['glow']['strength'] = low+f*(high-low)
+        exact, _ = process_stars(pixels, settings, tmp_path, cache=cache)
+        approx = endpoints[0]+(endpoints[1]-endpoints[0])*(round(f*255)/255)
+        assert np.max(np.abs(approx-exact[..., :3])) <= .001
+
+
+def test_glow_interval_is_not_offered_for_a_too_narrow_peak_or_missing_halo(tmp_path):
+    from backend.star_processing import star_basis
+    pixels = np.ones((32, 32, 4), np.float32)
+    settings = dict(glow=dict(enabled=True, lower=0, radius=.5, softness=.001))
+    cache = {}
+    assert star_basis(pixels, settings, cache, 'glow') is None
+    process_stars(pixels, settings, tmp_path, cache=cache)
+    assert star_basis(pixels, settings, cache, 'glow') is None
+    pixels[..., :3] = 0
+    cache.clear()
+    process_stars(pixels, settings, tmp_path, cache=cache)
+    assert star_basis(pixels, settings, cache, 'glow')['interval'] == [0, 5]
+
+
 def star_image(size=192):
     y, x = np.mgrid[:size, :size]
     stars = .65*np.exp(-((x-58)**2/50+(y-47)**2/6.48))
