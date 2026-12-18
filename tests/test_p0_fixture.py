@@ -7,6 +7,7 @@ from backend.algorithms import separate
 from backend.star_processing import process_stars
 from tools.p0_fixture import prepare, read_rgb16, script_source
 from tools.p0_host import prepare_host
+from tools import p0_host_compare
 from tools.p0_regions import measure as measure_regions
 from tools.p0_visible import analyze
 
@@ -49,6 +50,38 @@ def test_probe_rejects_untagged_sources(tmp_path):
     tifffile.imwrite(path, np.zeros((16, 17, 3), np.uint16), photometric='rgb')
     with pytest.raises(ValueError, match='ICC'):
         prepare(path, path, tmp_path/'bad')
+    assert not (tmp_path/'bad').exists()
+
+
+@pytest.mark.parametrize('variant', ['legacy', 'dev'])
+def test_compare_host_preloads_matched_native_bands(tmp_path, monkeypatch, variant):
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    pixels = np.random.default_rng(32).integers(0, 65536, (137, 67, 3), dtype=np.uint16)
+    for name in ('stars', 'StarStudio-P0-sky', 'reduced-50', 'reduced-100'):
+        tifffile.imwrite(tmp_path/(name+'.tif'), pixels, iccprofile=icc, photometric='rgb')
+
+    def legacy(cmd, **kwargs):
+        assert cmd == ['git', 'show', p0_host_compare.BASELINE+':plugin/host.js']
+        return b'// legacy module'
+
+    monkeypatch.setattr(p0_host_compare.subprocess, 'check_output', legacy)
+    out = tmp_path/'同图 对照'
+    p0_host_compare.generate(tmp_path, out, variant)
+    script = (out/'host.psjs').read_text(encoding='utf8')
+    assert ('// legacy module' in script) == (variant == 'legacy')
+    assert '/* HOST_MODULE */' not in script and 'P0_FIXTURE' not in script
+    assert 'app.documents.length===0' in script and '同图 对照' in script
+    rgba = np.fromfile(out/'reduced-50.bin', '<f4' if variant == 'legacy' else '<u2').reshape(137, 67, 4)
+    expected = pixels.astype('<f4')/65535 if variant == 'legacy' else pixels
+    np.testing.assert_array_equal(rgba[..., :3], expected)
+    assert np.all(rgba[..., 3] == (1 if variant == 'legacy' else 65535))
+    if variant == 'dev':
+        np.testing.assert_array_equal(np.fromfile(out/'reduced-100.bin', '<u2'), pixels.ravel())
+    else:
+        assert not (out/'reduced-100.bin').exists()
+    tifffile.imwrite(tmp_path/'reduced-50.tif', pixels[:63], photometric='rgb', iccprofile=icc)
+    with pytest.raises(ValueError, match='Incompatible reference'):
+        p0_host_compare.generate(tmp_path, tmp_path/'bad', variant)
     assert not (tmp_path/'bad').exists()
 
 

@@ -1,0 +1,125 @@
+// Run only after generating on a private copy. Never uses the daily bridge.
+const {storage}=require('uxp'), fs=storage.localFileSystem;
+const folder="P0_FIXTURE",out="P0_OUT",variant="P0_VARIANT",dev=variant==='dev';
+const hostModule={exports:{}};
+((module)=>{
+/* HOST_MODULE */
+})(hostModule);
+const host=hostModule.exports,{app,core,constants,imaging}=host;
+const report={started:Date.now(),variant,checks:[],manifest:/* RECORD */null};
+const log=await fs.createEntryWithUrl(out+'/host-'+report.started+'.json',{overwrite:false});
+const owned=new Set(),noop=()=>{};
+function check(value,label){if(!value) throw Error(label);report.checks.push(label);}
+async function mark(label){report.step=label;await log.write(JSON.stringify(report));}
+async function timed(label,work,canvas) {
+  await mark(label);
+  const t=Date.now(),result=await work(),callback=Date.now()-t;
+  if(canvas) await core.redrawDocument({documentID:canvas().id});
+  report[label]={callback,total:Date.now()-t};
+  return result;
+}
+async function copy(name) {
+  const doc=await app.open(await fs.getEntryWithUrl(folder+'/'+name+'.tif'));
+  owned.add(doc.id);return doc;
+}
+async function load(name) {
+  const file=await fs.getEntryWithUrl(out+'/'+name+'.bin');
+  return file.read({format:storage.formats.binary});
+}
+async function sample(doc) {
+  const width=Math.min(768,doc.width),height=Math.min(768,doc.height);
+  const left=Math.floor((doc.width-width)/2),top=Math.floor((doc.height-height)/2);
+  const p=await imaging.getPixels({documentID:doc.id,componentSize:16,applyAlpha:false,
+    sourceBounds:{left,top,right:left+width,bottom:top+height}});
+  try {
+    if(p.level!==0 || p.imageData.width!==width || p.imageData.height!==height ||
+       p.imageData.colorProfile!==doc.colorProfileName) throw Error('Unexpected readback');
+    const raw=await p.imageData.getData({chunky:true,fullRange:true});
+    if(!p.imageData.hasAlpha) return raw;
+    const rgb=new Uint16Array(width*height*3);
+    for(let i=0,j=0;i<raw.length;i+=4){
+      if(raw[i+3]!==65535) throw Error('Transparent composite');
+      rgb[j++]=raw[i];rgb[j++]=raw[i+1];rgb[j++]=raw[i+2];
+    }
+    return rgb;
+  } finally {p.imageData.dispose();}
+}
+async function equal(doc,ref,label) {
+  const actual=await sample(doc);
+  check(actual.length===ref.length && actual.every((v,i)=>v===ref[i]),label);
+}
+try {
+  check(app.documents.length===0,'No open documents');
+  await mark('open');
+  const doc=await copy('StarStudio-P0-sky'),sky=doc.layers[0],source=await copy('stars');
+  check(doc.colorProfileName===source.colorProfileName && doc.width===source.width && doc.height===source.height &&
+    doc.bitsPerChannel===constants.BitsPerChannelType.SIXTEEN,'Same RGB16 fixture');
+  const stars=await source.layers[0].duplicate(doc);
+  await source.closeWithoutSaving();owned.delete(source.id);
+  app.activeDocument=doc;
+  if(stars.allLocked) stars.allLocked=false;
+  stars.name='P0 stars';stars.blendMode=constants.BlendMode.SCREEN;
+  const history=doc.activeHistoryState,original=await sample(doc);
+  const current=()=>doc.activeHistoryState.id===history.id;
+  let uploadBytes=0,downloadBytes=0,writes=0,reads=0,exact=null,high=null;
+  const api=async (path,body)=>{
+    if(path==='/images') return {id:'src',upload16:dev};
+    if(body) {uploadBytes+=body.byteLength;writes++;return {ready:true};}
+    const basis=path.startsWith('/star-basis/');
+    const step=doc.width*(basis?6:dev?8:16);
+    const y=Number(/[?&]y=(\d+)/.exec(path)[1]),rows=Number(/rows=(\d+)/.exec(path)[1]);
+    const data=(basis?high:exact).slice(y*step,(y+rows)*step);
+    if(data.byteLength!==rows*step) throw Error('Unexpected band');
+    reads++;downloadBytes+=data.byteLength;
+    return data;
+  };
+  const meta=await timed('read',()=>dev?host.upload(doc,stars,api,noop,{history:history.id,current}):
+    core.executeAsModal(()=>host.upload(doc,stars,api,noop),{commandName:'P0 initial read'}));
+  report.upload={uploadBytes,writes};meta.sourceKey='fixture';
+  const backdrop={doc,layer:sky,key:history.id},result={image:'exact',width:doc.width,height:doc.height,components:4,packed16:dev};
+  let state=null,preview=null;
+  async function show(render){
+    state=await host.canvasStarPreview(state,render,meta,backdrop,'screen',api,noop,current);
+    preview=app.documents.find(d=>d.id===state.docID);
+    if(!preview || preview.id===doc.id) throw Error('Unexpected preview target');
+    owned.add(preview.id);
+  }
+  const view=()=>preview;
+  await timed('openOriginal',()=>show(null),view);
+  await equal(preview,original,'Initial original');
+  report.zoom=preview.zoom;
+  exact=await timed('loadReference',()=>load('reduced-50'));
+  await timed('firstExact',()=>show(result),view);
+  const expected=await sample(preview);
+  check(expected.some((v,i)=>v!==original[i]),'Changed pixels');
+  report.result={downloadBytes,reads};downloadBytes=0;reads=0;
+  await timed('toggleOff',()=>show(null),view);
+  await equal(preview,original,'Original restored');
+  await timed('toggleOn',()=>show(result),view);
+  await equal(preview,expected,'Exact restored');
+  report.toggle={downloadBytes,reads};downloadBytes=0;reads=0;
+  if(dev) {
+    high=await timed('loadHigh',()=>load('reduced-100'));
+    let bands=await timed('basisSlice',()=>host.readStarBasis('exact',meta,api,current,true));
+    state.basis=await timed('basisInstall',()=>host.installStarBasis(state,'fixed',bands,meta,current),view);
+    check(!!state.basis,'Neutral endpoint copied');
+    bands=null;high=null;
+    await timed('firstQuick',()=>host.showStarBasis(state,.5,current),view);
+    await timed('afterDrag',()=>show(result),view);
+    await equal(preview,expected,'Exact after dragging');
+    app.activeDocument=doc;
+    await timed('apply',()=>host.applyStarResult({doc,source:stars,background:sky,blend:'screen',
+      result,meta,history:history.id},api,noop),()=>doc);
+    await equal(doc,expected,'Application matches');
+    const pos=doc.historyStates.findIndex(item=>item.id===history.id);
+    check(pos>=0 && doc.historyStates.length-pos===2,'One undo');
+    doc.activeHistoryState=history;
+    await equal(doc,original,'Restored source');
+  }
+  check(current(),'Source history unchanged');
+  report.ok=true;
+} catch(e) {report.error=String(e);report.stack=e.stack;}
+finally {
+  for(const d of Array.from(app.documents).reverse()) if(owned.has(d.id)) await d.closeWithoutSaving();
+  report.remaining=app.documents.length;report.ended=Date.now();await log.write(JSON.stringify(report));
+}
