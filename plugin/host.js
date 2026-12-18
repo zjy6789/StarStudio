@@ -119,13 +119,25 @@ async function readStarResult(result, meta, api, isCurrent) {
   if(result?.packed16!==true || meta.size!==16 || meta.starEncoding==='signed' ||
      meta.width*meta.height*meta.components*2>200*1024*1024) return null;
   const bands=[],step=writeRows(meta);
-  for(let y=0;y<meta.height;y+=step) {
-    if(!isCurrent()) return null;
-    const rows=Math.min(step,meta.height-y);
-    const buffer=await api('/images/'+result.image+'?y='+y+'&rows='+rows+'&format=u16',undefined,true);
-    if(buffer.byteLength!==meta.width*rows*meta.components*2) throw Error('星点结果数据长度不符，请检查后台版本。');
-    bands.push(new Uint16Array(buffer));
+  // Let one stripe travel while the bridge packs the next. Drain both
+  // requests before the controller can release the shared result.
+  let next=0,failed=null;
+  async function read() {
+    try {
+      while(!failed && next<meta.height) {
+        if(!isCurrent()) throw Object.assign(new Error('预览设置已更新。'),{stale:true});
+        const y=next,rows=Math.min(step,meta.height-y);
+        next+=step;
+        const buffer=await api('/images/'+result.image+'?y='+y+'&rows='+rows+'&format=u16',undefined,true);
+        if(buffer.byteLength!==meta.width*rows*meta.components*2) throw Error('星点结果数据长度不符，请检查后台版本。');
+        bands[y/step]=new Uint16Array(buffer);
+      }
+    } catch(error) {
+      if(!failed) failed=error || new Error('星点结果读取失败。');
+    }
   }
+  await Promise.all([read(),read()]);
+  if(failed) throw failed;
   return bands;
 }
 

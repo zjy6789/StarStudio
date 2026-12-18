@@ -294,6 +294,50 @@ test('PS16 result bytes arrive before the modal, are reused for A/B, and have th
   }
 });
 
+test('only two PS16 requests can overlap and reversed responses still write top to bottom',async()=>{
+  const h=setup(),reads=[],pending=[];
+  h.meta.width=h.source.width=8;
+  h.meta.height=h.source.height=1025;
+  const result={...h.result,width:8,height:1025,packed16:true};
+  const api=path=>new Promise(resolve=>{
+    const params=new URL('http://localhost'+path).searchParams;
+    const y=Number(params.get('y')),rows=Number(params.get('rows'));
+    reads.push(y);
+    pending.push(()=>resolve(new Uint16Array(8*4*rows).fill(y+1).buffer));
+  });
+  const done=h.host.canvasStarPreview(null,result,h.meta,null,'screen',api,()=>{});
+  await new Promise(setImmediate);
+  assert.deepEqual(reads,[0,512]);
+  pending[1]();
+  await new Promise(setImmediate);
+  assert.deepEqual(reads,[0,512,1024]);
+  pending[2]();
+  await new Promise(setImmediate);
+  assert.equal(h.history.length,0);
+  pending[0]();
+  await done;
+  assert.deepEqual(h.writes.map(w=>[w.targetBounds.top,w.imageData.raw[0]]),[[0,1],[512,513],[1024,1025]]);
+});
+
+test('a failed PS16 request drains its sibling without starting another read or opening a tab',async()=>{
+  const h=setup();
+  h.meta.height=h.source.height=1025;
+  const result={...h.result,height:1025,packed16:true};
+  let reads=0,complete,settled=false;
+  const api=async()=>{
+    if(++reads===1) throw Error('stripe unavailable');
+    return new Promise(resolve=>{complete=resolve;});
+  };
+  const done=assert.rejects(h.host.canvasStarPreview(null,result,h.meta,null,'screen',api,()=>{}),
+    /stripe unavailable/).then(()=>{settled=true;});
+  await new Promise(setImmediate);
+  assert.equal(reads,2);
+  assert.equal(settled,false);
+  complete(new Uint16Array(h.meta.width*512*4).buffer);
+  await done;
+  assert.equal(reads,2);assert.equal(h.app.documents.length,1);assert.equal(h.history.length,0);
+});
+
 test('Apply can duplicate only the exact owned PS16 star layer, never a quick composite or an edit',async()=>{
   for(const change of ['none','source','icc','untagged','layer','opacity','saved','history','quick','region','blend','result','closed','late']) {
     const h=setup(),doc=h.source,meta={...h.meta,starEncoding:'black',sourceKey:'source-v1'};

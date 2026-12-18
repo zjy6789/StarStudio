@@ -476,3 +476,9 @@ PS 27.1 独立脚本 host45/host-1797606794561.json，实拍 448²、100%、Disp
 
 - 旧版 CLI 按 256 行分带，处理默认半径时外晕 σ=36，跨带的 [FFT 长度与重叠区域](https://github.com/scipy/scipy/blob/v1.18.1/scipy/signal/_signaltools.py#L941-L1073) 不同。539×273 的固定随机 RGB16，强度 .39、缩星半径 1.6、辉光 1，直接作业与分带输出 441441 个分量有 69 个相差 1。1000×1400 实拍裁片强度 .5 有 7 个相差 1。
 - 现在覆盖常用 24 MP 范围的全图 FFT 任务用完整尺寸，简化读取时的浮点暂存，其他任务沿用分带或扩边裁切，约束详见 [CLI 参考](CLI_REFERENCE.md)。分别以浮点和 PS16 上传后，测试图 HTTP、直接处理与 compare 逐分量一致。实拍 6064×4040，强度 .38、半径 1、辉光 1/12，CLI 全图 RGB16 加不透明通道后，SHA-256 与 joint-reuse-1 的真实 HTTP 结果一致，前 16 位 362fff453399eedd。cli19-frame.json 记录扫描含写入 4235 ms，累计进程峰值约 2034 MiB。没有启动 Photoshop。
+
+### 分条下载的并发上限
+
+- 参考 [p-map 的并发限制](https://github.com/sindresorhus/p-map) 和 [Promise.all 的提前失败行为](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/all)。使用两个读取循环，各自最多一个在途请求。条带按行号落位，不按到达顺序。失败时停止派新请求，等已发请求结束再释放图像。上传依然要求顺序，依赖后台独占缓存的端点下载也保持串行。
+- 实拍 6064×4040，RGBA16 下行 195988480 字节，Node 回环实测，逐轮校验完整 SHA-256。六轮正逆交错，1 / 2 / 3 路中位数 471 / 347 / 359 ms。每次完成下载时采到的最高 Node RSS 分别为 384 / 380 / 409 MiB，不能推断 UXP 峰值。保留原来的 200 MiB 整图限制。
+- 再以本节前面的 tools.p0_transfer 下载命令加 --rounds 6，实际调用 host.js 内的读取函数。原浮点回传含转换、串行 16 位、双路 16 位中位数为 1108 / 509 / 351 ms，18 次同一摘要。此项的计时不含摘要、PS 写回或屏幕更新。独立测试覆盖逆序完成、先失败后返回、取消及正式应用。原始数据为本机 http19-ordered.json、http19-host.json。
