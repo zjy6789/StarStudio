@@ -442,21 +442,33 @@ def joint_basis(image, settings, cache, interval, canceled):
 
 def star_basis_band(image, cache, basis, end, rows):
     """Freeze the exact halo while one of the two strengths varies."""
-    if basis['mode'] == 'joint':
-        if end:
-            halo = cache['glow']['halo'][rows]
-            return encode16(np.clip(-np.expm1(-basis['width']*halo), 0, 1))
-        end = 1  # Maximum reduction, before adding any halo.
-    rgb = image[rows, :, :3].copy()
-    reduction = basis['reduction']
-    if reduction and (end or basis['mode'] == 'glow'):
-        stage = cache['reduction']
-        amount = reduction['strength'] if basis['mode'] == 'glow' else 1.
-        reduce_rgb(rgb, stage['lum'][rows], stage['eroded'][rows], amount, reduction['threshold'], reduction['protect'])
-    glow = basis['interval'][end] if basis['mode'] == 'glow' else basis['glow']
-    if glow is not None:
-        apply_glow(rgb, cache['glow']['halo'][rows], glow)
-    return encode16(np.clip(rgb, 0, 1))
+    source = image[rows]
+    output = np.empty((*source.shape[:2], 3), dtype='<u2')
+    mode, reduction = basis['mode'], basis['reduction']
+    light_only = mode == 'joint' and end
+    glow = basis['interval'][end] if mode == 'glow' else basis['glow']
+
+    def block(area):
+        # Finish each small RGB block all the way through packing before
+        # moving on. Never use a view of the cached halo as scratch.
+        if light_only:
+            rgb = -basis['width']*cache['glow']['halo'][rows][area]
+            np.expm1(rgb, out=rgb)
+            np.negative(rgb, out=rgb)
+        else:
+            rgb = cv2.cvtColor(source[area], cv2.COLOR_RGBA2RGB)
+            if reduction and (end or mode != 'reduction'):
+                stage = cache['reduction']
+                amount = reduction['strength'] if mode == 'glow' else 1.
+                reduce_rgb(rgb, stage['lum'][rows][area], stage['eroded'][rows][area], amount,
+                           reduction['threshold'], reduction['protect'])
+            if glow is not None:
+                apply_glow(rgb, cache['glow']['halo'][rows][area], glow)
+        np.clip(rgb, 0, 1, out=rgb)
+        output[area] = encode16(rgb)
+
+    _pixel_blocks(source.shape, 131072, block, lambda: False)
+    return output
 
 
 def star_basis_changes(image, cache, basis, rows):

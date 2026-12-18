@@ -165,3 +165,10 @@ Photoshop 脚本 tools.p0_host --size 1024 --vary-glow，host39/host-17976031366
 初始化约 110–126 ms，r=12 分通道首轮含编译 805 ms，另一次已有缓存约 59 ms。后一次的热态上传、计算、回传分别为 3.2 / 28.9 / 5.2 ms。每个样本与正式算法比较，腐蚀逐值相同，光晕转 16 位至多差 1 码。默认半径下暂未抵消处理成本。小半径在 4 线程 OpenCV 基线下有优势，但同次 CPU DCT 约 25.4 ms，且不需要跨设备。先保留 CPU。
 
 Windows 只监控当前测试进程。通过 [PDH](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw) 每约 70–100 ms 读取 GPU Engine 和 GPU Process Memory，按 [微软的最繁忙引擎口径](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/) 取同一 PID 的最高值。c 轮默认半径分通道回传块采到 4 点，峰值 63.6%，驻留块 3 点为 81.9%。三轮测试进程采样专用显存最高约 197 MiB，初始化后已有约 97 MiB。共享内存采样最高 74 MiB，进程累计工作集峰值约 383 MiB。采样会跨越相邻阶段，可能漏掉短峰值。不是整卡占用率或单个内核耗时。原始实验与简化复现脚本 gpu19-chain.py 保留在本机忽略目录。
+
+## 快速图层生成的成本
+
+同一张 6064×4040 实拍 RGB16，缩星 0.35、辉光 1/12，复用已有的浮点光场和形态学结果。参考 [NumPy 的输出数组约定](https://numpy.org/doc/stable/reference/ufuncs.html)、[线程安全说明](https://numpy.org/doc/stable/reference/thread_safety.html) 及 [OpenCV 通道转换](https://docs.opencv.org/4.x/d8/d01/group__imgproc__color__conversions.html)。每个 HTTP 条带内继续分为不超过约 13 万像素的独立工作区。在临时块上原位计算光晕，星点用已采用的 RGBA 转 RGB 操作，直接编码到各自的行。源、发光场与腐蚀缓存全程只读。
+
+- joint-band-cpu19.json，四轮交错，生成整幅 16 位辉光层中位数 575→184 ms，最大缩星层 404→212 ms。仅采用原位运算和通道转换分别为 378 / 251 ms。各轮像素 SHA-256 一致。另有只读缓存、大条带、不整除行宽、稀疏和稠密共存等自动化用例。
+- pair-joint-full19 / stripe-joint-full19，真实控制器和 HTTP，模拟 Photoshop，均使用 tools.p0_flow --glow --switch-tools --verify。第一次写完到两层都准备好 1940→1316 ms，第二次只更新辉光 892→583 ms，后台累计峰值工作集均约 2429 MiB。7 次改强度、切换卡片、查看原图及复制精算层没有额外像素传输。三张快速层和两次测试的末次结果摘要逐一相同。单组观测，不含实际画布。

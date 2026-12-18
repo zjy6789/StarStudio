@@ -51,6 +51,38 @@ def test_changed_endpoints_rebuild_both_full_bands_from_the_packed_result(tmp_pa
     assert star_basis_changes(pixels, cache, basis, slice(None)) is None
 
 
+def test_large_stripes_of_each_warm_layer_match_the_unsplit_formulas():
+    from backend.star_processing import apply_glow, eroded_luminance, luminance, reduce_rgb, star_basis_band
+
+    rng = np.random.default_rng(89)
+    image = rng.random((518, 2049, 4), dtype=np.float32)
+    image[250:450, :, :3] = 0
+    image[::7, ::11, :3] = .65
+    image[..., 3] = 1
+    lum = luminance(image[..., :3])
+    eroded = eroded_luminance(lum, 2)
+    halo = rng.random(image[..., :3].shape, dtype=np.float32)*.025
+    for source in [image, lum, eroded, halo]:
+        source.flags.writeable = False
+    cache = dict(reduction=dict(lum=lum, eroded=eroded), glow=dict(halo=halo))
+    rows = slice(3, 515)
+    options = dict(strength=.35, threshold=.01, protect=.8)
+    for mode, end, amount, strength in [('joint', 0, 1., None), ('joint', 1, None, 1.8),
+                                        ('glow', 0, .35, .1), ('glow', 1, .35, 1.7),
+                                        ('reduction', 0, 0., .9), ('reduction', 1, 1., .9)]:
+        basis = dict(mode=mode, width=1.8, reduction=options, interval=[.1, 1.7],
+                     glow=None if mode == 'joint' else .9)
+        if amount is None:
+            rgb = -np.expm1(-strength*halo[rows])
+        else:
+            rgb = image[rows, :, :3].copy()
+            reduce_rgb(rgb, lum[rows], eroded[rows], amount, .01, .8)
+            if strength:
+                apply_glow(rgb, halo[rows], strength)
+        expected = encode16(np.clip(rgb, 0, 1))
+        np.testing.assert_array_equal(star_basis_band(image, cache, basis, end, rows), expected)
+
+
 def test_region_bounds_follow_finite_support_and_true_image_edges():
     shape, box = (4040, 6064, 4), (2000, 1500, 2512, 2012)
     settings = dict(reduction=dict(enabled=True, radius=1.5), glow=dict(enabled=True, radius=12))
