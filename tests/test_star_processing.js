@@ -381,20 +381,20 @@ test('non-affine radius and threshold changes can refine a previous exact frame 
     const h=await regionHarness(h=>h.emit('process_'+id+'_range','input',value));
     assert.equal(h.calls.quick.length,0);
     await h.tick(150);
-    assert.deepEqual(h.shown,[h.view]);assert.match(h.hint(),/局部已精算/);
+    assert.deepEqual(h.shown,[h.view]);assert.match(h.hint(),/原像素局部预览/);
     await h.complete('job2');
     assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
-    assert.doesNotMatch(h.hint(),/局部已精算/);
+    assert.doesNotMatch(h.hint(),/原像素局部预览/);
   }
 });
 
 test('a new visible area removes local refinement without canceling or restarting the full job',async()=>{
   const h=await regionHarness();
   await h.tick(150);await h.tick(150);
-  assert.deepEqual(h.shown,[h.view]);assert.match(h.hint(),/局部已精算/);
+  assert.deepEqual(h.shown,[h.view]);assert.match(h.hint(),/原像素局部预览/);
   assert.equal(h.calls.api.filter(r=>r.path.endsWith('/region')).length,1);
   h.view=[96,60,112,68];await h.tick(150);
-  assert.deepEqual(h.removed,[90]);assert.doesNotMatch(h.hint(),/局部已精算/);
+  assert.deepEqual(h.removed,[90]);assert.doesNotMatch(h.hint(),/原像素局部预览/);
   assert.match(h.hint(),/辉光待更新/);
   h.view=[80,68,96,76];await h.tick(150);await h.tick(150);
   assert.equal(h.jobs.get('job2').cancel,undefined);assert.equal(h.calls.jobs.length,2);
@@ -417,7 +417,7 @@ for(const change of ['missing','pan','expired','exact','source','drag','original
     if(change==='error') {h.finish('job2','error');await h.tick(150);}
     gate.resolve();await h.flush();
     assert.equal(h.shown.length,0);
-    assert.doesNotMatch(h.hint(),/局部已精算/);
+    assert.doesNotMatch(h.hint(),/原像素局部预览/);
     if(['expired','missing','pan'].includes(change)) {
       await h.complete('job2');assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
     }
@@ -429,7 +429,7 @@ test('a failed full render never leaves a partial frame on screen',async()=>{
   await h.tick(150);assert.equal(h.shown.length,1);
   h.finish('job2','error');await h.tick(150);
   assert.deepEqual(h.removed,[90]);
-  assert.doesNotMatch(h.hint(),/局部已精算/);assert.match(h.hint(),/全图计算失败/);
+  assert.doesNotMatch(h.hint(),/原像素局部预览/);assert.match(h.hint(),/全图计算失败/);
 });
 
 test('apply while a region is showing waits for the matching full job without recomputing',async()=>{

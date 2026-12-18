@@ -48,6 +48,37 @@ def test_region_matches_full_frame_including_transparent_edges_and_seams(tmp_pat
     np.testing.assert_array_equal(image, original)
 
 
+@pytest.mark.parametrize('radius', [.5, 3.125, 12])
+def test_display_blur_uses_the_same_support_and_never_enters_exact_cache(tmp_path, monkeypatch, radius):
+    import cv2
+
+    image = np.zeros((788, 850, 4), np.float32)
+    image[..., 3] = 1
+    image[:2, :3, :3] = [1, .3, .6]
+    image[::6, 3::8, :3] = [1, .9, .1]
+    image[120:138, 90:98, :3] = 1
+    settings = dict(glow=dict(enabled=True, radius=radius, strength=5, spread=.6))
+    box = [0, 0, 230, 190]
+    cache = processing_source({}, 'same')
+    calls = []
+    original = cv2.GaussianBlur
+
+    def track(src, ksize, sigmaX, **kwargs):
+        calls.append((ksize, sigmaX, kwargs['borderType']))
+        return original(src, ksize, sigmaX, **kwargs)
+
+    monkeypatch.setattr(cv2, 'GaussianBlur', track)
+    exact = process_region(image, box, settings, tmp_path, cache=cache)
+    patch = preview_region(image, box, settings, tmp_path, cache, lambda: False)
+    np.testing.assert_allclose(patch[:-32, :-32], encode16(exact[:-32, :-32]), rtol=0, atol=1)
+    assert calls == [((2*int(4*s+.5)+1,)*2, s, cv2.BORDER_REFLECT) for s in (radius, 3*radius)]
+    preview_region(image, box, settings, tmp_path, cache, lambda: False)
+    assert len(calls) == 2 and 'glow' not in cache
+    again = process_region(image, box, settings, tmp_path, cache=cache)
+    np.testing.assert_array_equal(again, exact)
+    assert len(calls) == 2
+
+
 def test_preview_uses_full_halo_and_erosion_when_only_strength_changes(tmp_path, monkeypatch):
     image = np.random.default_rng(12).random((437, 581, 4), dtype=np.float32)
     image[..., 3] = 1

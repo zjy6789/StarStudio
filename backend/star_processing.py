@@ -428,7 +428,18 @@ def region_bounds(shape, box, settings):
     return (max(0, left-pad), max(0, top-pad), min(w, right+pad), min(h, bottom+pad))
 
 
-def process_region(image, box, settings, workdir, *, encoding='black', cache=None, canceled=lambda: False):
+def _display_halo(source, sigma, canceled):
+    # Only bounded RGB16 display patches. Same support and half-sample
+    # reflection as SciPy, but OpenCV's float accumulation rounds differently.
+    if sigma > 36:
+        return gaussian_halo(source, sigma, canceled=canceled)
+    check_cancel(canceled)
+    size = 2*int(4*sigma+.5)+1
+    return cv2.GaussianBlur(source, (size, size), sigma, borderType=cv2.BORDER_REFLECT)
+
+
+def process_region(image, box, settings, workdir, *, encoding='black', cache=None, canceled=lambda: False,
+                   _display=False):
     """Return original-scale preview pixels only. A region never seeds a full-frame cache."""
     check_cancel(canceled)
     bounds = region_bounds(image.shape, box, settings)
@@ -444,7 +455,7 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
             raise ValueError('请先绑定缓存的输入版本。')
         stages = processing_source(cache.setdefault('region', {}), (cache['source'], bounds), encoding=encoding)
     pixels, _ = process_stars(image[y:end_y, x:end_x], settings, workdir, encoding=encoding,
-                              cache=stages, canceled=canceled)
+                              cache=stages, canceled=canceled, _display=_display)
     check_cancel(canceled)
     return pixels[top-y:bottom-y, left-x:right-x].copy()
 
@@ -488,7 +499,7 @@ def preview_region(image, box, settings, workdir, cache, canceled):
     if active.keys() == sliced.keys():
         out, _ = process_stars(image[area], active, workdir, cache=sliced, canceled=canceled)
     elif (right-x)*(bottom-y) <= min(4_500_000, w*h//2):
-        out = process_region(image, box, settings, workdir, cache=cache, canceled=canceled)
+        out = process_region(image, box, settings, workdir, cache=cache, canceled=canceled, _display=True)
     else:
         return None
     for axis, begin, end, size in [(0, top, b, h), (1, left, r, w)]:
@@ -503,7 +514,7 @@ def preview_region(image, box, settings, workdir, cache, canceled):
 
 
 def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, cache=None, encoding="black",
-                  canceled=lambda: False):
+                  canceled=lambda: False, *, _display=False):
     check_cancel(canceled)
     settings = normalize_settings(settings)
     if encoding not in ('black', 'gray', 'signed'):
@@ -585,6 +596,8 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         lower, upper = glow['lower'], glow['upper']
         softness, spread = glow['softness'], glow['spread']
         key = _glow_key(settings, scale)
+        if _display:
+            key = ('display', key)
         cached = cache.get('glow') if cache is not None else None
         if cached and cached['key'] == key:
             halo = cached['halo']
@@ -593,9 +606,10 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
                 cache.pop('glow', None)
             cached = None
             source = glow_source(rgb, lower, upper, softness, None if opaque else alpha)
-            halo = gaussian_halo(source, radius, canceled=canceled)*(1-spread)
+            blur = _display_halo if _display else gaussian_halo
+            halo = blur(source, radius, canceled=canceled)*(1-spread)
             if spread:
-                halo += gaussian_halo(source, 3*radius, canceled=canceled)*spread
+                halo += blur(source, 3*radius, canceled=canceled)*spread
             check_cancel(canceled)
             if cache is not None:
                 cache['glow'] = {'key': key, 'halo': halo}

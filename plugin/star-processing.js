@@ -188,7 +188,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if(!desired.enabled) message='未启用加工，当前显示'+originalName+'。';
     else if(displayed.key===desired.key) message='全分辨率预览已更新，与当前参数一致。'+(usableBasis(desired,basisKey(desired))?
         (previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
-    else if(displayed.region===desired.key) message='局部已精算 · 正在精算全图';
+    else if(displayed.region===desired.key) message='原像素局部预览 · 正在精算全图';
     else if(haloOutOfRange(desired,basisKey(desired)) && failedKey!==desired.key)
       message='辉光变化较大，暂时保留上次画面，停手后自动精算。';
     else if(displayed.quick===desired.key) message='快速预览'+(displayed.mode==='reduction' && desired.options.glow.enabled?' · 辉光待更新':'')+(failedKey===desired.key?' · 全图计算失败':' · 正在精算全图');
