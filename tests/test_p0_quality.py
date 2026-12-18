@@ -28,6 +28,33 @@ def test_measure_all_stars_at_fixed_coordinates_including_vanished_peaks():
     assert summarize(obj, after, before)['bright']['medianPeakRatio'] is None
 
 
+def test_joint_uses_full_frame_guard_and_light_for_every_crop(tmp_path):
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    img = np.zeros((256, 640, 3), np.uint16)
+    img[48:208, :240] = (points()*65535).astype(np.uint16)
+    img[123:132, 524:533] = 65535  # Outside both crops, sets the full-frame interval.
+    for name, pixels in [('stars', img), ('StarStudio-P0-sky', np.zeros_like(img))]:
+        tifffile.imwrite(tmp_path/(name+'.tif'), pixels, photometric='rgb', iccprofile=icc)
+    boxes = [(8, 56, 160, 128), (32, 80, 160, 128)]
+    out = tmp_path/'joint'
+    report = measure(tmp_path, out, boxes, start=.4, end=.4, glow=.4, joint=True)
+    assert 0 < report['joint']['width'] < 5
+    a, b = report['rows']
+    assert a['allowedByFullGuard'] and a['lightOpacity'] == b['lightOpacity']
+    assert 0 < a['lightOpacity'] < 1
+    assert 'allowedOnCrop' not in a
+    quick = []
+    for row in (a, b):
+        _, previous, model, exact = np.split(tifffile.imread(out/row['file']), 4, axis=1)
+        np.testing.assert_array_equal(previous, exact)
+        assert row['compositeDifference16']['max'] <= 80
+        quick.append(model)
+    np.testing.assert_allclose(quick[0][24:, 24:], quick[1][:-24, :-24], rtol=0, atol=1)
+    with pytest.raises(ValueError, match='glow'):
+        measure(tmp_path, tmp_path/'bad', boxes, glow=0, joint=True)
+    assert not (tmp_path/'bad').exists()
+
+
 @pytest.mark.parametrize('empty', [False, True])
 def test_quality_compares_one_sky_profile_and_native_pixel_crops_without_touching_source(tmp_path, empty):
     icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
