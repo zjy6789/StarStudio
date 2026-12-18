@@ -560,7 +560,7 @@ class Store:
                                 try:
                                     shared = joint_basis(pixels, request['settings'], self.processing_cache,
                                                          result['glowBasis'], options['canceled'])
-                                except MemoryError:
+                                except (MemoryError, cv2.error):
                                     shared = None
                                 if shared:
                                     self.basis['joint'] = shared

@@ -1114,14 +1114,14 @@ def test_lost_status_and_source_switch_cannot_unmap_pixels_still_being_processed
     assert not store.processing_cache and not store.images
 
 
-@pytest.mark.parametrize('stage', ['_display_halo', 'star_basis'])
+@pytest.mark.parametrize('stage', ['_display_halo', 'star_basis', 'joint_basis'])
 def test_preview_filter_error_keeps_full_processing_available(tmp_path, monkeypatch, stage):
     import cv2
     from backend import star_processing as stars
 
     store = Store(tmp_path)
     image = np.ones((80, 96, 4), np.float32)
-    settings = dict(glow=dict(enabled=True, radius=2))
+    settings = dict(glow=dict(enabled=True, radius=2), reduction=dict(enabled=True))
     expected = stars.process_stars(image, settings, tmp_path)[0]
 
     def cannot_allocate(*args, **kwargs):
@@ -1129,6 +1129,7 @@ def test_preview_filter_error_keeps_full_processing_available(tmp_path, monkeypa
 
     monkeypatch.setattr(stars, stage, cannot_allocate)
     job = store.job(dict(op='processStars', image=store.save(image), settings=settings,
+                         alternateBasis=True, jointBasis=True, glowCurve=True,
                          glowBasis=True, packed16=True, previewRegion=[0, 0, 24, 26]))
     status = wait_for_job(store, job)
     assert status['state'] == 'done', status
