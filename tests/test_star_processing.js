@@ -544,6 +544,79 @@ test('an unavailable region stops fast polling and still publishes the full imag
   assert.deepEqual(h.shown,[]);
 });
 
+test('a brief pause on radius starts one viewport refinement, release adopts it',async()=>{
+  const h=await reductionHarness({glow:true});
+  const box=[112,40,128,48],radius=v=>h.emit('process_glow_radius_range','input',v);
+  let checks=0;
+  h.host.starView=async()=>{checks++;return box;};
+  for(const r of [13,14,15]) radius(r);
+  await h.flush();
+  assert.equal(checks,0);
+  await h.tick(80);
+  const job=h.jobs.get('job2');
+  assert.ok(job);
+  assert.deepEqual(job.request.previewRegion,box);
+  assert.equal(job.request.settings.glow.radius,15);
+  assert.equal(h.calls.uploads.length,1);
+  h.emit('process_glow_radius_range','pointerup');
+  await h.tick(180);h.finish('job2');await h.tick(50);
+  assert.equal(h.calls.jobs.length,2);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+});
+
+test('an early region job cannot delay the last release or publish an abandoned setting',async()=>{
+  const h=await reductionHarness({glow:true}),box=[112,40,128,48];
+  h.host.starView=async()=>box;
+  h.emit('process_glow_lower_range','input',.32);
+  await h.tick(80);
+  assert.ok(h.jobs.has('job2'));
+  h.emit('process_glow_lower_range','input',.22);
+  h.emit('process_glow_lower_range','pointerup');
+  h.finish('job2');await h.tick(50);
+  assert.equal(h.jobs.get('job2').cancel,true);
+  assert.equal(h.calls.native.some(x=>x.result?.image==='resultjob2'),false);
+  assert.equal(h.jobs.get('job3').request.settings.glow.lower,.22);
+  await h.complete('job3');
+  assert.equal(h.calls.jobs.length,3);
+});
+
+test('uncertain views and warm opacity changes keep the ordinary quiet interval',async()=>{
+  for(const mode of ['unknown','original','quick','error','hidden','edited']) {
+    const h=await reductionHarness({glow:true});
+    h.host.starView=async()=>{
+      if(mode==='error') throw Error('view unavailable');
+      return mode==='unknown'?null:[112,40,128,48];
+    };
+    if(mode==='original') {
+      h.elements.get('processOriginal').checked=true;
+      await h.emit('processOriginal','change');
+    }
+    if(mode==='quick') h.drag(.4);
+    else h.emit('process_reduction_threshold_range','input',.025);
+    if(mode==='hidden') await h.ui.pause();
+    if(mode==='edited') h.doc.activeHistoryState.id++;
+    await h.tick(80);
+    assert.equal(h.calls.jobs.length,1,mode);
+    if(['unknown','quick','original'].includes(mode)) {
+      await h.tick(180);
+      assert.equal(h.calls.jobs.length,2,mode);
+    }
+  }
+});
+
+test('a delayed view lookup never releases the timer for a newer edit',async()=>{
+  const h=await reductionHarness({glow:true}),view=deferred();
+  let reads=0;
+  h.host.starView=async()=>{reads++;return view.promise;};
+  h.emit('process_reduction_protect_range','input',.6);
+  await h.tick(80);assert.equal(reads,1);
+  h.emit('process_reduction_protect_range','input',.7);
+  view.resolve([112,40,128,48]);await h.flush();
+  assert.equal(h.calls.jobs.length,1);
+  await h.tick(80);
+  assert.equal(h.jobs.get('job2').request.settings.reduction.protect,.7);
+});
+
 test('non-affine radius and threshold changes can refine a previous exact frame before the full one',async()=>{
   for(const [id,value] of [['glow_radius',19],['glow_lower',.6],['reduction_threshold',.17]]) {
     const h=await regionHarness(h=>h.emit('process_'+id+'_range','input',value));

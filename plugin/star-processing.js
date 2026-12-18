@@ -10,7 +10,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   let meta=null,last=null,desired=null,timer=null,previewState=null,worker=null,jobID=null;
   let paused=false,modalBusy=false,compositionVersion=0,compositionKey=null,nativeQueue=Promise.resolve(),failedKey=null,runningKey=null;
   let displayed=null,compositionError=null,selectionError=null,canceling=null,pendingResultKey=null;
-  let warming=null,quickPending=null,quickRunning=false,settled=false;
+  let warming=null,quickPending=null,quickRunning=false,settled=false,viewTimer=null;
   let strengthControl='reduction';
   let adoptingJob=false,applyTarget=null,session=null;
   const applied=[];
@@ -306,11 +306,13 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     api('/jobs/'+id,undefined,false,'DELETE').catch(()=>{if(canceling===id) canceling=null;});
   }
   function clearPending() {
+    clearTimeout(viewTimer);viewTimer=null;
     clearTimeout(timer);timer=null;settled=false;
   }
   function onSettled() {
     // The last quiet interval can finish while a canceled job is still
     // releasing its input. A newer gesture invalidates this flag immediately.
+    clearTimeout(viewTimer);viewTimer=null;
     timer=null;settled=true;
     startWorker();
   }
@@ -318,6 +320,22 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     // A missed pointerup (including keyboard changes) still has the quiet timer.
     if(timer===null) return;
     clearTimeout(timer);onSettled();
+  }
+  function checkEarlyView(target) {
+    // Nonlinear edits have no live opacity frame. During a short pause,
+    // start the same job as release, only if Photoshop has a usable view.
+    if(!host.starView || !previewState?.basis || !basisKey(target) || !meta ||
+       meta.sourceKey!==target.info.sourceKey || displayed?.composition!==compositionKey ||
+       !(displayed?.quick || displayed?.key) || $('processOriginal').checked) return;
+    const pending=timer,version=compositionVersion,preview=previewState;
+    const current=()=>timer===pending && version===compositionVersion && preview===previewState &&
+      !worker && !modalBusy && !isBusy() && currentPage()==='process' && !$('processOriginal').checked &&
+      target.doc.activeHistoryState.id===target.history;
+    viewTimer=setTimeout(async()=>{
+      try {
+        if(current() && await host.starView(preview) && current()) released();
+      } catch(_) {} // The ordinary timer and pointerup still handle this edit.
+    },80);
   }
   function parameterChanged() {
     // A slider never changes a layer selection. Revalidate the revision before
@@ -342,9 +360,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       else compose();
       return;
     }
-    quickPreview(next);
+    const quick=quickPreview(next);
     previewHint();
     timer=setTimeout(onSettled,180);
+    if(!quick) checkEarlyView(next);
   }
   function schedule() {
     settingsHint();
