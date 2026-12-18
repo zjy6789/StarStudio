@@ -84,3 +84,9 @@ OpenCL 环境初始化另约 103 ms。σ=12 的 OpenCV CPU 用进程 CPU 时间�
 [OpenCV GaussianBlur](https://docs.opencv.org/4.x/d4/d86/group__imgproc__filter.html) 和 [SciPy gaussian_filter1d](https://docs.scipy.org/doc/scipy/reference/generated/scipy.ndimage.gaussian_filter1d.html) 可以计算相同尺度的核。显式设轴向半径 floor(4σ + 0.5) 与 BORDER_REFLECT，保持半采样对称和真实图像边缘，不能换成默认的 REFLECT_101。只在 RGB16 有界显示块、全图缓存未命中、σ ≤ 36 的通道使用现有 OpenCV CPU 实现，浮点累加顺序会影响末位。大核继续用原实现。正式路径和 CLI 精确裁切的缓存键与显示用光晕隔离。
 
 本机一次对照见 filter-roi-trial.json，真实 6064×4040 星点图，左上 (2000,1210)，缩星 0.6，含读取扩边后局部计算与 16 位编码，不含 PS 和 HTTP。2119×1359 视野、辉光半径 12 且强度 1，原实现 831 ms，直接调用 OpenCV 两次 539 和 545 ms，金字塔 559 ms。原像素方案与对照相差最多 1 级，平均绝对差 0.000004 级。半径 4 强度 5 也最多相差 1 级。上述数值是样本观测。在高密度测试中另检查贴边亮星和半径 .5、3.125、12 的舍入。HTTP 测试要求局部 RGB 差异最多 1 级、透明度一致，最终 float32 仍逐值相同。暂不启用金字塔。
+
+### 跳过零权重，不跳过暗星
+
+复用 [NumPy flatnonzero](https://numpy.org/doc/stable/reference/generated/numpy.flatnonzero.html) 和缩星已有的分块执行。当一块中发光条件成立的像素不到 20% 时，只为可能非零的位置求 KinoBloom 权重，其余置零。判据按原 float32 顺序计算峰值减阈值再加柔和宽度，大于 0 才有贡献。高密度区、非连续视图仍做完整矢量运算，按块检查取消。在参考图的原始星点层，默认参数只有 268498 / 24498560 个像素符合条件。不能据此删除暗星，筛选只决定光晕能量，星点层保留。
+
+本机同进程、旧新新旧轮换，selection-1.json 中默认筛选旧 747/773 ms、新 115/119 ms，三组阈值数据散列各自一致。matched-src.json 用 21d06d6 对照 6064×4040 RGBA 全图，缩星 35% 加默认辉光，不使用缓存，旧 4063/4491 ms、新 3918/3907 ms，四份 float32 结果 SHA-256 相同。stages-source-fast.json 六组正式计算与基线的 float32 和 PS16 也均相同。单步提速不能按比例外推到完整流程。[SciPy 轴向实现](https://github.com/scipy/scipy/blob/main/scipy/ndimage/src/ni_filters.c#L34-L143) 对称核沿整条线计算。该图默认筛选后 99.88% 的列仍有信号，外晕半径 36 的两轴支撑几乎覆盖全图，不能把空白点比例当作可跳过的整行数。

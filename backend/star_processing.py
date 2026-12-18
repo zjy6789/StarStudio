@@ -275,18 +275,37 @@ def reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled=lambda: Fa
     _pixel_blocks(rgb.shape, 262144, block, canceled)
 
 
-def glow_source(rgb, lower, upper, softness, alpha=None):
+def glow_source(rgb, lower, upper, softness, alpha=None, canceled=lambda: False):
     """KinoBloom quadratic soft knee in document values, before diffusion."""
-    brightness = (np.maximum(np.maximum(rgb[..., 0], rgb[..., 1]), rgb[..., 2])
-                  if rgb.shape[2] == 3 else rgb[..., 0])
-    knee = softness
-    rq = np.clip(brightness-lower+knee, 0, 2*knee)
-    selected = np.maximum(rq*rq/(4*knee), brightness-lower)/np.maximum(brightness, 1e-5)
-    if upper < 1:
-        selected *= 1-smooth((brightness-upper)/softness)
-    source = rgb*selected[..., None]
-    if alpha is not None:
-        source *= alpha
+    def weights(peak):
+        rq = np.clip(peak-lower+softness, 0, 2*softness)
+        selected = np.maximum(rq*rq/(4*softness), peak-lower)/np.maximum(peak, 1e-5)
+        if upper < 1:
+            selected *= 1-smooth((peak-upper)/softness)
+        return selected
+
+    source = np.empty_like(rgb, order='C')
+
+    def block(area):
+        pixels = rgb[area]
+        peak = (np.maximum(np.maximum(pixels[..., 0], pixels[..., 1]), pixels[..., 2])
+                if pixels.shape[2] == 3 else pixels[..., 0])
+        # Match the order of the soft-knee operations at the float32 boundary.
+        active = peak-lower+softness > 0
+        if pixels.flags.c_contiguous and np.count_nonzero(active) < .2*peak.size:
+            ids = np.flatnonzero(active)
+            flat = pixels.reshape(-1, pixels.shape[-1])
+            selected = flat[ids]*weights(peak.ravel()[ids])[:, None]
+            if alpha is not None:
+                selected *= alpha[area].reshape(-1, 1)[ids]
+            source[area].fill(0)
+            source[area].reshape(flat.shape)[ids] = selected
+        else:
+            np.multiply(pixels, weights(peak)[..., None], out=source[area])
+            if alpha is not None:
+                source[area] *= alpha[area]
+
+    _pixel_blocks(rgb.shape, 262144, block, canceled)
     return source
 
 
@@ -605,7 +624,7 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             if cache is not None:
                 cache.pop('glow', None)
             cached = None
-            source = glow_source(rgb, lower, upper, softness, None if opaque else alpha)
+            source = glow_source(rgb, lower, upper, softness, None if opaque else alpha, canceled)
             blur = _display_halo if _display else gaussian_halo
             halo = blur(source, radius, canceled=canceled)*(1-spread)
             if spread:

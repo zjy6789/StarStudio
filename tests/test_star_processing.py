@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from backend.star_processing import SIRIL, process_stars, luminance, curve_values, gaussian_halo
+from backend.star_processing import SIRIL, process_stars, luminance, curve_values, gaussian_halo, glow_source
 from scipy.ndimage import gaussian_filter
 from backend.server import Store
 from backend.star_parameters import normalize_settings, SPEC
@@ -456,6 +456,41 @@ def test_batched_small_gaussian_is_bitwise_identical_on_strided_input(sigma, cha
     expected = gaussian_filter(image, (sigma, sigma, 0), mode='reflect')
     np.testing.assert_array_equal(actual, expected)
     np.testing.assert_array_equal(image, original)
+
+
+@pytest.mark.parametrize('channels', [1, 3])
+@pytest.mark.parametrize('lower,upper,softness', [(.2, 1, .1), (.2, .8, .015), (.1, .7, .15), (0, 1, .001)])
+@pytest.mark.parametrize('with_alpha', [False, True])
+def test_glow_selection_is_identical_for_sparse_dense_and_strided_blocks(channels, lower, upper, softness, with_alpha):
+    rng = np.random.default_rng(7)
+    pixels = rng.random((521, 513, channels), dtype=np.float32)
+    pixels[:511, :] *= .01
+    pixels[::27, ::9] = 1
+    edge = np.float32(lower-softness)
+    if edge > 0:
+        pixels[1, :3, :] = np.array([np.nextafter(edge, np.float32(0)), edge, np.nextafter(edge, np.float32(1))])[:, None]
+    alpha = rng.random((521, 513, 1), dtype=np.float32) if with_alpha else None
+    peak = pixels.max(axis=2)
+    rq = np.clip(peak-lower+softness, 0, 2*softness)
+    selected = np.maximum(rq*rq/(4*softness), peak-lower)/np.maximum(peak, 1e-5)
+    if upper < 1:
+        t = np.clip((peak-upper)/softness, 0, 1)
+        selected *= 1-t*t*(3-2*t)
+    expected = pixels*selected[..., None]
+    if with_alpha:
+        expected *= alpha
+    for sl in [np.s_[:], np.s_[::-1, ::2]]:
+        result = glow_source(pixels[sl], lower, upper, softness, alpha[sl] if with_alpha else None)
+        np.testing.assert_array_equal(result.view('u4'), expected[sl].view('u4'))
+
+
+def test_glow_source_can_be_stopped_before_diffusion():
+    calls = []
+    def canceled():
+        calls.append(1)
+        return len(calls) == 2
+    with pytest.raises(InterruptedError, match='已取消'):
+        glow_source(np.zeros((522, 513, 3), np.float32), .2, 1, .1, canceled=canceled)
 
 
 @pytest.mark.parametrize('sigma, operation', [(12, 'gaussian_filter1d'), (36, 'oaconvolve')])
