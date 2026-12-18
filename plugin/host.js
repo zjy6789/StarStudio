@@ -205,11 +205,18 @@ async function copyStarPixels(doc,layer,meta,check) {
   }
 }
 
+function ownsStarPreview(state,doc) {
+  // Save As can keep the same history ID. A file-backed document is no
+  // longer a disposable tab even if its pixels haven't changed.
+  return state.docID===doc.id && doc.id!==state.sourceDocID && !doc.path &&
+    (state.basis?.history ?? state.history)===doc.activeHistoryState.id;
+}
+
 async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction') {
   const doc=app.activeDocument;
   if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===meta.docID || state.sourceDocID!==meta.docID ||
      doc.width!==meta.width || doc.height!==meta.height || doc.bitsPerChannel!==constants.BitsPerChannelType.SIXTEEN ||
-     state.blend!=='screen' || !state.backgroundLayerID || !state.image) return null;
+     state.blend!=='screen' || !state.backgroundLayerID || !state.image || !ownsStarPreview(state,doc)) return null;
   const label=mode==='glow'?'辉光':'缩星';
   const basis=await transaction(doc,'准备'+label+'快速预览',async context=>{
     function check() {
@@ -219,7 +226,7 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction')
     check();
     const effect=doc.layers.find(l=>l.id===state.effectID);
     if(!effect?.visible || !doc.layers.some(l=>l.id===state.backgroundLayerID && l.visible)) return null;
-    if(state.basis && state.basis.history!==doc.activeHistoryState.id) return null;
+    if(!ownsStarPreview(state,doc)) return null;
     doc.activeLayers=[effect];
     const ends=[];
     for(const parts of bands) {
@@ -256,8 +263,7 @@ async function showStarBasis(state,strength,isCurrent) {
   if(!basis || state.image===null || !(strength>=0 && strength<=1)) return false;
   return core.executeAsModal(async context=>{
     const doc=app.activeDocument;
-    if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===state.sourceDocID ||
-       doc.activeHistoryState.id!==basis.history || context.isCancelled) return false;
+    if(!isCurrent() || !doc || !ownsStarPreview(state,doc) || context.isCancelled) return false;
     // Keep the first visible state as an anchor, and replace only our own
     // most recent opacity step on the disposable document. Never rewind a
     // user edit. Hosts using non-linear history retain superseded states.
@@ -287,8 +293,7 @@ async function showStarBasis(state,strength,isCurrent) {
 
 function activeBasis(state) {
   const doc=app.activeDocument,basis=state?.basis;
-  if(!basis || !doc || doc.id!==state.docID || doc.id===state.sourceDocID ||
-     basis.history!==doc.activeHistoryState.id || !state.image) return null;
+  if(!basis || !doc || !state.image || !ownsStarPreview(state,doc)) return null;
   if(basis.visible) return basis.group.visible && !basis.effect.visible?doc:null;
   return !basis.group.visible && basis.effect.visible && basis.effect.blendMode===constants.BlendMode.SCREEN?doc:null;
 }
@@ -386,8 +391,12 @@ function setStarBlendMode(layer, mode, doc) {
 }
 
 async function canvasStarPreview(state, result, meta, background, blendMode, api, report, isCurrent=()=>true) {
+  // Treat user edits in a preview as a new, independent document. Never
+  // replace, rewind or close it, even if the selected source also changes.
+  const existing=app.documents.find(d=>d.id===state?.docID);
+  if(existing && !ownsStarPreview(state,existing)) state=null;
   const bands=result && (state?.effectImage!==result.image ||
-      !app.documents.find(d=>d.id===state.docID)?.layers.some(l=>l.id===state.effectID))
+      !existing?.layers.some(l=>l.id===state.effectID))
     ?await readStarResult(result,meta,api,isCurrent):null;
   if(!isCurrent()) {const error=new Error('预览设置已更新。');error.stale=true;throw error;}
   return core.executeAsModal(async context=>{
@@ -404,6 +413,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
     }
     const previous=app.activeDocument;
     let doc=app.documents.find(d=>d.id===state?.docID);
+    if(doc && !ownsStarPreview(state,doc)) {doc=null;state=null;}
     if(doc && (state.sourceDocID!==source.id || doc.width!==source.width || doc.height!==source.height || doc.bitsPerChannel!==source.bitsPerChannel)) {
       await doc.closeWithoutSaving();doc=null;state=null;
     }
@@ -434,11 +444,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       if(next.basis) {
         const group=doc.layers.find(l=>l.id===next.basis.groupID);
         if(!group) next.basis=null;
-        else if(next.basis.history!==doc.activeHistoryState.id) {
-          // Never discard edits someone made to the temporary group.
-          if(group.visible) group.visible=false;
-          next.basis=null;
-        } else if(next.originalKey!==originalKey || blendMode!=='screen' ||
+        else if(next.originalKey!==originalKey || blendMode!=='screen' ||
                   !background || next.backgroundKey!==backgroundKey) {
           if(next.basis.region && !next.basis.visible) await next.basis.region.delete();
           await group.delete();next.basis=null;
@@ -499,7 +505,8 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       next.blend=blendMode;
       check();
       await context.hostControl.resumeHistory(history);
-      if(next.basis) next.basis.history=doc.activeHistoryState.id;
+      next.history=doc.activeHistoryState.id;
+      if(next.basis) next.basis.history=next.history;
       if(!created && previous && app.documents.some(d=>d.id===previous.id)) app.activeDocument=previous;
       return next;
     } catch(error) {
@@ -771,4 +778,4 @@ async function applyStarResult({doc,source,background,blend,result,meta,previous
   });
 }
 
-module.exports = {app, core, imaging, constants, layers, findLayer, archiveLayer, documentInfo, upload, write, starBlendModes, starEncoding, setStarBlendMode, canvasStarPreview, readStarBasis, installStarBasis, showStarBasis, starView, showStarRegion, hideStarRegion, transaction, applyStarResult, uploadSelection, applySelection, uploadBackground, canvasBackgroundPreview, applyBackgroundResult, canvasFloatPreview:canvasBackgroundPreview, applyFloatResult:applyBackgroundResult, openStackLayers};
+module.exports = {app, core, imaging, constants, layers, findLayer, archiveLayer, documentInfo, upload, write, starBlendModes, starEncoding, setStarBlendMode, canvasStarPreview, ownsStarPreview, readStarBasis, installStarBasis, showStarBasis, starView, showStarRegion, hideStarRegion, transaction, applyStarResult, uploadSelection, applySelection, uploadBackground, canvasBackgroundPreview, applyBackgroundResult, canvasFloatPreview:canvasBackgroundPreview, applyFloatResult:applyBackgroundResult, openStackLayers};

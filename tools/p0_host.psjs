@@ -205,8 +205,13 @@ try {
     box=await host.starView(state);
     report.box=box;
     check(!!box,'Native zoomed viewport');
-    const [l,t,r,b]=box,src=new Uint16Array(disk['exact-70.u16']),patch=new Uint16Array((r-l)*(b-t)*4);
-    for(let y=t;y<b;y++) patch.set(src.subarray((y*doc.width+l)*4,(y*doc.width+r)*4),(y-t)*(r-l)*4);
+    const src=new Uint16Array(disk['exact-70.u16']);
+    function pixels([l,t,r,b]) {
+      const part=new Uint16Array((r-l)*(b-t)*4);
+      for(let y=t;y<b;y++) part.set(src.subarray((y*doc.width+l)*4,(y*doc.width+r)*4),(y-t)*(r-l)*4);
+      return part;
+    }
+    const patch=pixels(box);
     const time=Date.now();
     check(await host.showStarRegion(state,box,patch,current),'Region inserted');
     report.patchMs=Date.now()-time;
@@ -220,13 +225,17 @@ try {
     check(!await host.showStarRegion(state,box,patch,current),'Stale region rejected');
     await zoom(4);
     check(diff(await show(35),formal).max===0,'Back to full stars before clipping');
-    const fixedBox=await host.starView(state);
-    check(!!fixedBox && fixedBox.every((v,i)=>v===box[i]),'Same viewport after zoom');
-    check(await host.showStarRegion(state,box,patch,current),'Clipped region inserted');
+    // Zooming out and back in can move the original pixel bounds.
+    const fixedBox=report.clipBox=await host.starView(state);
+    check(!!fixedBox,'Read viewport again after zoom');
+    if(fixedBox.some((v,i)=>v!==box[i]))
+      check(!await host.showStarRegion(state,box,patch,current),'Prior bounds rejected at same zoom');
+    const clippedPixels=pixels(fixedBox);
+    check(await host.showStarRegion(state,fixedBox,clippedPixels,current),'Clipped region inserted');
     clipped=await capture(preview);
     check(await host.hideStarRegion(state),'Clipped region removed');
     check(diff(await capture(preview),formal).max===0,'Full result restored');
-    check(await host.showStarRegion(state,box,patch,current),'Clipped region reinserted');
+    check(await host.showStarRegion(state,fixedBox,clippedPixels,current),'Clipped region reinserted');
     check(await host.showStarBasis(state,.7,current),'Drag after clipping');
     check(diff(await capture(preview),quick).max===0,'Clipped region cleared on drag');
   }
@@ -235,14 +244,14 @@ try {
   check(diff(await show(35),formal).max===0 && startReads===report.reads,'Exact A/B without transfers');
   const exact=await show(70);
   if(local) {
-    const [l,t,r,b]=box;
-    const expected=quick.slice();
-    for(let y=t;y<b;y++) expected.set(exact.subarray((y*doc.width+l)*3,(y*doc.width+r)*3),(y*doc.width+l)*3);
-    report.region=diff(local,expected);
+    function reference(frame,[l,t,r,b]) {
+      const expected=frame.slice();
+      for(let y=t;y<b;y++) expected.set(exact.subarray((y*doc.width+l)*3,(y*doc.width+r)*3),(y*doc.width+l)*3);
+      return expected;
+    }
+    report.region=diff(local,reference(quick,box));
     check(report.region.max===0,'Native inside and outside agree');
-    expected.set(formal);
-    for(let y=t;y<b;y++) expected.set(exact.subarray((y*doc.width+l)*3,(y*doc.width+r)*3),(y*doc.width+l)*3);
-    report.clip=diff(clipped,expected);
+    report.clip=diff(clipped,reference(formal,report.clipBox));
     check(report.clip.max===0,'Clipped inside and outside agree');
   }
   report.refinement=diff(quick,exact);
@@ -251,6 +260,32 @@ try {
   report.transfer=diff(await capture(preview),exact);
   check(report.transfer.max===0,'Packed and float composites agree');
   check(current() && diff(await capture(doc),original).max===0,'Source unchanged');
+  await step('edited preview');
+  const edited=preview;
+  const marker=await edited.createLayer({name:'Keep this manual edit'});
+  const afterEdit=edited.activeHistoryState.id;
+  check(!host.ownsStarPreview(state,edited),'External edit invalidated preview');
+  check(diff(await show(70),exact).max===0 && preview.id!==edited.id,'Rebuild on a separate copy');
+  check(edited.activeHistoryState.id===afterEdit && edited.layers.some(item=>item.id===marker.id),'Manual edit preserved');
+  if(/* CHECK_SAVE */false) {
+    await step('save private preview');
+    const saved=preview;
+    const snapshot=()=>({history:saved.activeHistoryState.id,saved:saved.saved,
+      path:!!saved.path,owned:host.ownsStarPreview(state,saved)});
+    report.saving={before:snapshot()};
+    const file=await fs.createEntryWithUrl(root+'/P0-saved-'+report.started+'.psd',{overwrite:false});
+    await saved.saveAs.psd(file,{layers:true,embedColorProfile:true,maximizeCompatibility:true},false);
+    report.saving.after=snapshot();
+    check(!host.ownsStarPreview(state,saved),'Saved copy is detached');
+    check(diff(await show(70),exact).max===0 && preview.id!==saved.id,'Saved tab left unchanged');
+    const id=saved.id;
+    await saved.closeWithoutSaving();owned.delete(id);
+    const reopened=await app.open(file);
+    owned.add(reopened.id);
+    report.saving.reopened={layers:reopened.layers.length,diff:diff(await capture(reopened),exact),profile:reopened.colorProfileName};
+    check(report.saving.reopened.diff.max===0 && reopened.colorProfileName===report.profile,'Saved RGB16 copy reopened');
+    check(current() && diff(await capture(doc),original).max===0,'Saving did not affect source');
+  }
   const tolerance=interval?72:260;
   check(report.interpolation.max<=tolerance && (glow || report.refinement.max<=tolerance),'Opacity tolerance');
   await step('apply');

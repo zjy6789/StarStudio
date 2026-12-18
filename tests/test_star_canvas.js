@@ -549,6 +549,7 @@ test('a neutral low endpoint copies the same source pixels directly without a se
   assert.equal(reads.length,1);assert.match(reads[0],/end=1/);
   assert.equal(seen.length,0);
   const basis=await h.host.installStarBasis(state,'neutral',bands,h.meta,current);
+  state.basis=basis;
   assert.ok(basis);assert.equal(seen.length,1);
   assert.equal(seen[0].layerID,h.original.id);assert.equal(seen[0].documentID,h.source.id);
   assert.equal(seen[0].componentSize,16);assert.equal(seen[0].applyAlpha,false);
@@ -572,8 +573,42 @@ test('no late or out-of-session opacity updates and no deletion of edited layers
   assert.equal(await show(),false);
   assert.equal(state.basis.high.opacity,100);
   const next=await h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{});
-  assert.equal(next.basis,null);assert.ok(doc.layers.includes(state.basis.group));
+  assert.notEqual(next.docID,state.docID);
+  assert.ok(h.app.documents.includes(doc));
+  assert.ok(doc.layers.includes(state.basis.group));
   assert.ok(state.basis.effect.visible);assert.equal(state.basis.group.visible,false);
+});
+
+test('a manually edited preview is never overwritten, closed or used as a cached A/B result',async()=>{
+  const h=setup(),current=()=>true;
+  const state=await h.host.canvasStarPreview(null,h.result,h.meta,h.background,'screen',h.api,()=>{});
+  const doc=h.app.activeDocument,amount=h.operations.length;
+  doc.activeHistoryState.id++;
+  const before=doc.layers.slice();
+  assert.equal(await h.host.installStarBasis(state,'changed',[[],[]],h.meta,current),null);
+  assert.equal(h.operations.length,amount);
+  const next=await h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{});
+  assert.notEqual(next.docID,doc.id);
+  assert.equal(h.reads(),2);
+  assert.deepEqual(doc.layers,before);
+  assert.equal(h.operations.includes('closeDocument'),false);
+  const other=h.document('another source');
+  const changed=await h.host.canvasStarPreview(state,h.result,{...h.meta,docID:other.id},null,'screen',h.api,()=>{});
+  assert.notEqual(changed.docID,doc.id);
+  assert.ok(h.app.documents.includes(doc));
+  assert.equal(h.operations.includes('closeDocument'),false);
+});
+
+test('a saved preview loses all ownership even if Photoshop keeps the same history id',async()=>{
+  const h=setup(),{state,doc}=await warmBasis(h);
+  assert.equal(h.host.ownsStarPreview(state,doc),true);
+  doc.path='D:/photo/test.psd';
+  assert.equal(h.host.ownsStarPreview(state,doc),false);
+  assert.equal(await h.host.showStarBasis(state,.55,()=>true),false);
+  assert.equal(await h.host.starView(state),null);
+  const next=await h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{});
+  assert.notEqual(next.docID,doc.id);
+  assert.ok(h.app.documents.includes(doc));
 });
 
 test('only a matching preview history may replace the last drag step',async()=>{

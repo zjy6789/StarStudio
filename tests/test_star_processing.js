@@ -73,6 +73,7 @@ function processingHarness(setupOverrides={}) {
   }
   const layers=new Map([11,12,13].map(id=>[id,{id,name:'Layer '+id,duplicate:async()=>outputLayer()}]));
   const host={constants:{BitsPerChannelType:{EIGHT:'eight',SIXTEEN:'sixteen'},DocumentMode:{RGB:'rgb'},ElementPlacement:{PLACEBEFORE:'before'}},
+    ownsStarPreview:(state,preview)=>state.docID===preview.id && !preview.edited,
     app:{documents:[doc]},core:{executeAsModal:async action=>action({})},
     upload:async(source,layer)=>{
       const meta={id:'input'+(++imageID),width:source.width,height:source.height,components:4,size:16,colorSpace:'RGB',profile:'Display P3',docID:source.id,layerID:layer.id,name:layer.name};
@@ -635,6 +636,15 @@ test('clearing selection waits for canceled worker before freeing input and clos
   assert.equal(h.jobs.get('job1').cancel,true);assert.equal(h.images.has('input1'),true);assert.equal(h.ui.previewDocumentID(),90);
   h.finish('job1','canceled');await h.tick(150);
   assert.equal(h.images.size,0);assert.equal(h.ui.previewDocumentID(),undefined);assert.deepEqual(h.calls.unsafeDeletes,[]);
+});
+
+test('clearing the source leaves an edited preview open and stops using it',async()=>{
+  const h=processingHarness();await h.enableGlow();
+  const doc=h.host.app.documents.find(item=>item.id===h.ui.previewDocumentID());
+  doc.edited=true;
+  h.emit('processSource','change',null);await h.tick(180);await h.tick(150);
+  assert.equal(h.ui.previewDocumentID(),undefined);
+  assert.ok(h.host.app.documents.includes(doc));
 });
 
 test('changes while creating a job cancel the returned old job rather than publishing stale work',async()=>{

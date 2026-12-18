@@ -487,7 +487,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       await native(async()=>{
         if(desired || !previewState) return;
         const doc=host.app.documents.find(d=>d.id===previewState.docID);
-        if(doc) await host.core.executeAsModal(()=>doc.closeWithoutSaving(),{commandName:'关闭星点加工预览'});
+        if(doc) await host.core.executeAsModal(async()=>{
+          if(!desired && host.ownsStarPreview(previewState,doc)) await doc.closeWithoutSaving();
+        },{commandName:'关闭星点加工预览'});
         previewState=null;compositionKey=null;displayed=null;previewHint();
       });
     }
