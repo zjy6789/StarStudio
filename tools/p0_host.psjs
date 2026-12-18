@@ -7,7 +7,8 @@ const hostModule={exports:{}};
 })(hostModule);
 const host=hostModule.exports,{app,core,constants,imaging}=host;
 const interval=/* GLOW_INTERVAL */null;
-const report={started:Date.now(),glow,interval,checks:[],reads:0,frames:[]};
+const signed=/* SIGNED */false,size=signed?32:16,blend=signed?'linearDodge':'screen';
+const report={started:Date.now(),glow,interval,size,checks:[],reads:0,frames:[]};
 const output=await fs.createEntryWithUrl(root+'/host-'+report.started+'.json',{overwrite:false});
 const owned=new Set();
 function check(ok,label) {
@@ -18,18 +19,20 @@ async function step(name) {
   report.step=name;
   await output.write(JSON.stringify(report));
 }
-async function capture(doc) {
-  const p=await imaging.getPixels({documentID:doc.id,componentSize:16,applyAlpha:false});
+async function capture(doc,layerID) {
+  const source=layerID===undefined?{}:{layerID};
+  const p=await imaging.getPixels({documentID:doc.id,...source,componentSize:size,applyAlpha:false});
   try {
     const img=p.imageData;
     if(img.width!==doc.width || img.height!==doc.height || p.level!==0 ||
        img.colorProfile!==doc.colorProfileName || img.components!==(img.hasAlpha?4:3))
-      throw Error('Invalid RGB16 readback '+[img.width,img.height,p.level,img.colorProfile,img.components]);
+      throw Error('Invalid RGB readback '+[img.width,img.height,p.level,img.colorProfile,img.components]);
     const raw=await img.getData({chunky:true,fullRange:true});
+    if(raw.BYTES_PER_ELEMENT*8!==size) throw Error('Wrong readback depth');
     if(!img.hasAlpha) return raw;
-    const rgb=new Uint16Array(img.width*img.height*3);
+    const rgb=new raw.constructor(img.width*img.height*3);
     for(let i=0,j=0;i<raw.length;i+=4) {
-      if(raw[i+3]!==65535) throw Error('Expected opaque test image');
+      if(raw[i+3]!==(signed?1:65535)) throw Error('Expected opaque test image');
       rgb[j++]=raw[i];rgb[j++]=raw[i+1];rgb[j++]=raw[i+2];
     }
     return rgb;
@@ -101,16 +104,19 @@ async function checkSurroundings(doc,stars,sky,meta,result,api,noop) {
   report.layered.undo=diff(await capture(doc),baseline);
   check(report.layered.undo.max===0 && doc.layers.length===6 && tint.isClippingMask,'Restore layered source');
 }
-try {
+async function exercise() {
   check(!app.documents.length,'No open documents');
   await step('open');
   const doc=await app.open(await fs.getEntryWithUrl(root+'/StarStudio-P0-host.tif'));
   owned.add(doc.id);
   check(doc.mode===constants.DocumentMode.RGB && doc.bitsPerChannel===constants.BitsPerChannelType.SIXTEEN,'RGB16');
+  if(signed) doc.bitsPerChannel=constants.BitsPerChannelType.THIRTYTWO;
   report.profile=doc.colorProfileName;report.width=doc.width;report.zoom=doc.zoom;
-  const meta={docID:doc.id,width:doc.width,height:doc.height,components:4,size:16,colorSpace:'RGB'};
+  const meta={docID:doc.id,width:doc.width,height:doc.height,components:4,size,colorSpace:'RGB'};
   const disk={};
-  for(const name of ['input.f32','exact-35.u16','exact-70.u16','exact-70.f32','end-0.u16','end-1.u16'])
+  const files=signed?['input.f32','exact-35.f32','exact-70.f32']:
+    ['input.f32','exact-35.u16','exact-70.u16','exact-70.f32','end-0.u16','end-1.u16'];
+  for(const name of files)
     disk[name]=await (await fs.getEntryWithUrl(root+'/'+name)).read({format:storage.formats.binary});
   if(glow) for(let y=0;y<doc.height;y+=512) {
     const name='changes-'+y+'.bin';
@@ -133,7 +139,7 @@ try {
   await step('input');
   const stars=await host.transaction(doc,'P0 input',async context=>{
     const layer=await host.write(doc,'input',meta,'stars',api,noop,context);
-    host.setStarBlendMode(layer,'screen',doc);
+    host.setStarBlendMode(layer,blend,doc);
     return layer;
   });
   const original=await capture(doc),history=doc.activeHistoryState.id;
@@ -163,13 +169,16 @@ try {
   const legacy=await core.executeAsModal(()=>readSource(null),{commandName:'P0 source'});
   const packed=await readSource({history,current});
   report.upload={before:legacy.bytes,after:packed.bytes,diff:diff(legacy.channels,packed.channels)};
-  check(report.upload.diff.max===0 && packed.bytes<=legacy.bytes/2,'Equivalent PS16 upload');
-  meta.sourceKey='P0:'+history;meta.layerID=stars.id;meta.starEncoding='black';
+  if(signed) {
+    report.input=diff(packed.channels,new Float32Array(disk['input.f32']));
+    check(report.input.max===0 && packed.bytes===legacy.bytes && report.upload.diff.max===0,'Equivalent signed upload');
+  } else check(report.upload.diff.max===0 && packed.bytes<=legacy.bytes/2,'Equivalent PS16 upload');
+  meta.sourceKey='P0:'+history;meta.layerID=stars.id;meta.starEncoding=host.starEncoding(doc,stars);
   const bg={doc,layer:sky,key:history};
-  const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:true,basisChanges:glow && amount===35});
+  const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:!signed,basisChanges:glow && amount===35});
   let state=null,preview=null,referenceBands;
   async function show(amount) {
-    state=await host.canvasStarPreview(state,amount?result(amount):null,meta,bg,'screen',api,noop,current,
+    state=await host.canvasStarPreview(state,amount?result(amount):null,meta,bg,blend,api,noop,current,
       bands=>{referenceBands=bands;});
     preview=app.documents.find(d=>d.id===state.docID);
     if(state.docID===doc.id || !preview) throw Error('Wrong preview document');
@@ -180,6 +189,34 @@ try {
   check(diff(await show(0),original).max===0,'Original composite matches');
   await step('exact');
   const formal=await show(35);
+  if(signed) {
+    const verify=async (tab,id,amount,label)=>{
+      const exact=new Float32Array(disk['exact-'+amount+'.f32']),rgb=await capture(tab,id);
+      let max=0,negatives=0;
+      for(let i=0,j=0;i<exact.length;i++) if(i%4!==3) {
+        max=Math.max(max,Math.abs(exact[i]-rgb[j++]));
+        if(exact[i]<0) negatives++;
+      }
+      report[label]={max,negatives};
+      check(negatives>0 && max===0 && tab.colorProfileName===report.profile,label);
+    };
+    check(meta.starEncoding==='signed' && !await host.readStarBasis('exact-35',meta,api,current),'No PS16 interpolation');
+    await verify(preview,state.effectID,35,'first');
+    check(diff(await show(0),original).max===0,'Original A/B');
+    const exact=await show(70);
+    await verify(preview,state.effectID,70,'second');
+    check(current() && diff(await capture(doc),original).max===0,'Unchanged source');
+    await step('float apply');
+    app.activeDocument=doc;
+    const applied=await host.applyStarResult({doc,source:stars,background:sky,history,blend,result:result(70),meta,preview:state},api,noop);
+    await verify(doc,applied.layer.id,70,'applied');
+    report.output=diff(await capture(doc),exact);
+    check(report.output.max===0,'Applied composite');
+    report.undoDistance=doc.historyStates.length-1-doc.historyStates.findIndex(item=>item.id===history);
+    doc.activeHistoryState=doc.historyStates.find(item=>item.id===history);
+    check(current() && report.undoDistance===1 && doc.layers.length===2 && diff(await capture(doc),original).max===0,'One undo');
+    return;
+  }
   await step('warm');
   const neutral=!glow && (!interval || interval[0]===0);
   const before=report.reads,t0=Date.now();
@@ -333,6 +370,9 @@ try {
   check(current() && report.undoDistance===1 && doc.layers.length===2 && report.undo.diff.max===0,'One undo');
   await step('surroundings');
   await checkSurroundings(doc,stars,sky,meta,result(70),api,noop);
+}
+try {
+  await exercise();
   report.ok=true;
 } catch(e) {report.error=String(e);report.stack=e.stack;}
 finally {

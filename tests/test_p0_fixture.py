@@ -177,6 +177,26 @@ def test_standalone_host_exercise_includes_real_host_and_exact_crops(tmp_path, g
         assert not (out/'changes-0.bin').exists()
 
 
+def test_signed_host_exercise_retains_negative_corrections(tmp_path):
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    stars = np.random.default_rng(5).integers(0, 65536, (64, 64, 3), dtype=np.uint16)
+    for name in ('StarStudio-P0-sky.tif', 'stars.tif'):
+        tifffile.imwrite(tmp_path/name, stars, photometric='rgb', iccprofile=profile)
+    out = tmp_path/'float'
+    prepare_host(tmp_path, out, 64, signed=True)
+    assert not list(out.glob('*.u16'))
+    pixels = np.fromfile(out/'input.f32', '<f4').reshape(64, 64, 4)
+    assert np.count_nonzero(pixels < 0) == 16*16*3
+    for amount in (35, 70):
+        expected, _ = process_stars(pixels, dict(reduction=dict(enabled=True, strength=amount/100)),
+                                    tmp_path, encoding='signed')
+        actual = np.fromfile(out/f'exact-{amount}.f32', '<f4').reshape(pixels.shape)
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(actual[pixels < 0], pixels[pixels < 0])
+    with pytest.raises(ValueError, match='independently'):
+        prepare_host(tmp_path, tmp_path/'unsupported', 64, signed=True, region=True)
+
+
 def test_bounded_region_measurement_retains_only_aggregate_statistics(tmp_path):
     profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
     path = tmp_path/'星点.tif'

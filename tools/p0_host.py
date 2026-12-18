@@ -9,8 +9,10 @@ import tifffile
 from backend.star_processing import encode16, process_stars, star_basis, star_basis_band, star_basis_changes
 
 
-def prepare_host(folder, out, size=768, glow=False, vary_glow=False, region=False, save=False):
+def prepare_host(folder, out, size=768, glow=False, vary_glow=False, region=False, save=False, signed=False):
     """Only read the generated P0 fixture TIFFs, never open the original project."""
+    if signed and (glow or vary_glow or region or save):
+        raise ValueError('The signed float exercise runs independently of the RGB16 session')
     sky, stars = [tifffile.memmap(folder/name, mode='r') for name in ('StarStudio-P0-sky.tif', 'stars.tif')]
     with tifffile.TiffFile(folder/'StarStudio-P0-sky.tif') as photo, tifffile.TiffFile(folder/'stars.tif') as source:
         icc = photo.pages[0].tags.valueof(34675)
@@ -26,6 +28,10 @@ def prepare_host(folder, out, size=768, glow=False, vary_glow=False, region=Fals
     tifffile.imwrite(out/'StarStudio-P0-host.tif', sky[crop], photometric='rgb', iccprofile=icc, metadata=None)
     pixels = np.ones((size, size, 4), dtype='<f4')
     pixels[..., :3] = stars[crop].astype(np.float32)/65535
+    if signed:
+        # Known negative edge corrections on real star pixels, including
+        # values below the resolution of a PS16 code.
+        pixels[::4, ::4, :3] = [-.125, -1e-6, -.03125]
     cache = {}
     pixels.tofile(out/'input.f32')
     interval = [0, 1]
@@ -41,8 +47,10 @@ def prepare_host(folder, out, size=768, glow=False, vary_glow=False, region=Fals
             settings['glow']['strength'] = interval[0]+amount/100*(interval[1]-interval[0])
         else:
             settings = dict(reduction=dict(enabled=True, strength=amount/100), glow=dict(enabled=glow))
-        output, _ = process_stars(pixels, settings, out, cache=cache)
+        output, _ = process_stars(pixels, settings, out, cache=cache, encoding='signed' if signed else 'black')
         output.tofile(out/f'exact-{amount}.f32')
+        if signed:
+            continue
         encode16(output).tofile(out/f'exact-{amount}.u16')
         if amount == 35:
             if not vary_glow:
@@ -62,6 +70,7 @@ def prepare_host(folder, out, size=768, glow=False, vary_glow=False, region=Fals
     script = script.replace('/* GLOW_INTERVAL */null', json.dumps(interval if vary_glow else None))
     script = script.replace('/* CHECK_REGION */false', json.dumps(region))
     script = script.replace('/* CHECK_SAVE */false', json.dumps(save))
+    script = script.replace('/* SIGNED */false', json.dumps(signed))
     (out/'host.psjs').write_text(script, encoding='utf8')
 
 
@@ -73,7 +82,8 @@ if __name__ == '__main__':
     options = parser.add_mutually_exclusive_group()
     options.add_argument('--glow', action='store_true', help='Vary reduction with a previously computed halo')
     options.add_argument('--vary-glow', action='store_true', help='Vary glow strength inside its adaptive interval')
+    options.add_argument('--signed', action='store_true', help='Exercise signed RGB32 with Linear Dodge')
     parser.add_argument('--region', action='store_true', help='Verify local replacement at 400% in the throwaway preview')
     parser.add_argument('--save', action='store_true', help='Save and reopen one generated preview as a new PSD')
     args = parser.parse_args()
-    prepare_host(args.fixture, args.output, args.size, args.glow, args.vary_glow, args.region, args.save)
+    prepare_host(args.fixture, args.output, args.size, args.glow, args.vary_glow, args.region, args.save, args.signed)
