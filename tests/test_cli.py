@@ -319,6 +319,10 @@ def test_http_formal_job_matches_cli_at_ps16_precision(capsys, tmp_path, source,
         rgba16 = np.frombuffer(packed, dtype='<u2').reshape(h, w, 4)
         np.testing.assert_array_equal(rgba16[..., :3], expected)
         assert np.all(rgba16[..., 3] == 65535)
+        assert data['result'].get('rgb16', False) is upload16
+        if upload16:
+            rgb = request(f"images/{data['result']['image']}?y=0&rows={h}&format=rgb16", binary=True)
+            assert rgb == expected.astype('<u2', copy=False).tobytes()
         assert result['timingScope'] == ('offline-frame' if glow else 'offline-banded')
         assert result['warnings'] == []
     finally:
