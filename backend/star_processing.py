@@ -647,6 +647,34 @@ def _display_glow(source, radius, spread, canceled):
     return result
 
 
+def _diffuse(source, radius, spread, canceled, display):
+    if display and _use_cosine(source.shape, radius, spread):
+        return _display_glow(source, radius, spread, canceled)
+    blur = _display_halo if display else gaussian_halo
+    halo = blur(source, radius, canceled=canceled)
+    halo *= 1-spread
+    if spread:
+        outer = blur(source, 3*radius, canceled=canceled)
+        outer *= spread
+        halo += outer
+    return halo
+
+
+def _selected_tile(blocks, width, bounds, canceled):
+    """Recover pre-blur RGB, including every selected neighbour in the kernel margin."""
+    left, top, right, bottom = bounds
+    source = np.zeros((bottom-top, right-left, 3), np.float32)
+    for row, (indices, values) in blocks.items():
+        check_cancel(canceled)
+        if row >= bottom or not indices.size or indices[-1] < (top-row)*width:
+            continue
+        start, stop = np.searchsorted(indices, [(top-row)*width, (bottom-row)*width])
+        y, x = np.divmod(indices[start:stop], width)
+        inside = (x >= left) & (x < right)
+        source[y[inside]+(row-top), x[inside]-left] = values[start:stop][inside]
+    return source
+
+
 def process_region(image, box, settings, workdir, *, encoding='black', cache=None, canceled=lambda: False,
                    _display=False):
     """Return original-scale preview pixels only. A region never seeds a full-frame cache."""
@@ -670,17 +698,36 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
             raise ValueError('请先绑定缓存的输入版本。')
         stages = processing_source(cache.setdefault('region', {}), (cache['source'], bounds), encoding=encoding)
     area = np.s_[y:end_y, x:end_x]
-    tile = image[area]
-    # A different glow still needs original-scale erosion in its *padded*
-    # input. Borrow it for this call without pinning the full arrays in the tile.
+    # Borrow full-image slices only for this call. Never pin their parent
+    # arrays in the region cache, which always uses the padded coordinates.
     stored = stages
-    if _display and cache is not None:
+    if _display and cache is not None and encoding == 'black':
         reduction = cache.get('reduction')
         radius = active.get('reduction', {}).get('radius')
-        if reduction and reduction['key'] == (radius, None):
+        light = cache.get('glow')
+        borrow = reduction and reduction['key'] == (radius, None)
+        key = _glow_key(active) if glow and light and light.get('selected') else None
+        use_selection = key is not None and light['key'][0] == key[0] and (radius is None or borrow)
+        if use_selection:
+            # Only diffusion changed. Blur the padded selection, then apply
+            # the cached stages to just the pixels that Photoshop will see.
+            key = ('display', key)
+            if stored.get('glow', {}).get('key') != key:
+                stored.pop('glow', None)
+                source = _selected_tile(light['selected'], image.shape[1], bounds, canceled)
+                halo = _diffuse(source, glow['radius'], glow['spread'], canceled, True)
+                del source
+                check_cancel(canceled)
+                stored['glow'] = dict(key=key, halo=halo)
+            halo = stored['glow']['halo'][top-y:bottom-y, left-x:right-x]
+            area = np.s_[top:bottom, left:right]
+            stages = dict(glow=dict(key=key, halo=halo))
+        if borrow:
             stages = dict(stages, reduction=dict(key=reduction['key'], lum=reduction['lum'][area],
                                                  eroded=reduction['eroded'][area]))
-    pixels, _ = process_stars(tile, settings, workdir, encoding=encoding,
+        if use_selection:
+            return process_stars(image[area], active, workdir, cache=stages, canceled=canceled, _display=True)[0]
+    pixels, _ = process_stars(image[area], settings, workdir, encoding=encoding,
                               cache=stages, canceled=canceled, _display=_display)
     check_cancel(canceled)
     if stages is not stored and 'glow' in stages:
@@ -855,17 +902,7 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
                                      selected_blocks=selected)
                 if selected and any(value is None for value in selected.values()):
                     selected = None
-            if _display and _use_cosine(source.shape, radius, spread):
-                halo = _display_glow(source, radius, spread, canceled)
-            else:
-                blur = _display_halo if _display else gaussian_halo
-                halo = blur(source, radius, canceled=canceled)
-                halo *= 1-spread
-                if spread:
-                    outer = blur(source, 3*radius, canceled=canceled)
-                    outer *= spread
-                    halo += outer
-                    del outer
+            halo = _diffuse(source, radius, spread, canceled, _display)
             del source
             check_cancel(canceled)
             if cache is not None:

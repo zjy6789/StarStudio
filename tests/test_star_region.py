@@ -354,6 +354,80 @@ def test_new_light_uses_full_erosion_for_padded_view_but_never_the_previous_glow
     assert calls == [3]
 
 
+@pytest.mark.parametrize('radius,spread,reduce', [(4, .35, False), (12, .7, True), (12, 0, True)])
+def test_diffusion_edit_reuses_full_selection_including_stars_outside_view(tmp_path, monkeypatch, radius, spread, reduce):
+    from backend import star_processing as stars
+    image = np.zeros((799, 1087, 4), np.float32)
+    image[..., 3] = 1
+    image[::13, 4::9, :3] = [.46, .37, .16]
+    # The interior view crosses a sparse block boundary. Its left neighbour
+    # is partly transparent and contributes to the halo but not the star core.
+    image[264, 300] = [.87, .64, .14, .5]
+    image[-1, -1, :3] = 1
+    opts = dict(reduction=dict(enabled=reduce, radius=1.4), glow=dict(enabled=True, radius=2))
+    cache = processing_source({}, 'starfield')
+    process_stars(image, opts, tmp_path, cache=cache)
+    light = cache['glow']
+    assert light['selected'] and len(light['selected']) > 1
+    opts['glow'].update(radius=radius, spread=spread, strength=1.3)
+    boxes = [[0, 0, 219, 183], [301, 211, 602, 397], [850, 583, 1087, 799]]
+    controls = [preview_region(image, box, opts, tmp_path, processing_source({}, 'ref'), lambda: False)
+                for box in boxes]
+    calls, select = [], stars.glow_source
+    def tracked(*args, **kwargs):
+        calls.append(args[0].shape)
+        return select(*args, **kwargs)
+    monkeypatch.setattr(stars, 'glow_source', tracked)
+    for box, control in zip(boxes, controls):
+        patch = preview_region(image, box, opts, tmp_path, cache, lambda: False)
+        assert control is not None and cache['glow'] is light
+        np.testing.assert_allclose(patch, control, rtol=0, atol=1)
+        assert 'reduction' not in cache['region']
+        np.testing.assert_array_equal(preview_region(image, box, opts, tmp_path, cache, lambda: False), patch)
+    assert not calls
+    opts['glow']['lower'] = .42
+    preview_region(image, boxes[-1], opts, tmp_path, cache, lambda: False)
+    assert len(calls) == 1
+    opts['glow']['lower'] = .2
+    opts['reduction'].update(enabled=True, strength=.72)
+    preview_region(image, boxes[-1], opts, tmp_path, cache, lambda: False)
+    assert len(calls) == 2
+
+
+def test_cancel_or_repeat_a_diffusion_tile_never_publishes_it_as_full_glow(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    image = np.zeros((681, 860, 4), np.float32)
+    image[..., 3] = 1
+    image[::12, 1::8, :3] = [.4, .6, .8]
+    # Leave a whole block empty and place a star at the bottom edge.
+    image[:320, :, :3] = 0
+    image[-1, -1, :3] = .94
+    opts = dict(glow=dict(enabled=True, radius=2))
+    cache = processing_source({}, 'night')
+    process_stars(image, opts, tmp_path, cache=cache)
+    light = cache['glow']
+    opts['glow'].update(radius=12, strength=2)
+    box = [660, 512, 860, 681]
+    diffuse = stars._diffuse
+    completed = []
+    def cancel_after_blur(*args):
+        halo = diffuse(*args)
+        completed.append(True)
+        return halo
+    monkeypatch.setattr(stars, '_diffuse', cancel_after_blur)
+    with pytest.raises(InterruptedError):
+        preview_region(image, box, opts, tmp_path, cache, lambda: bool(completed))
+    assert cache['glow'] is light and 'glow' not in cache['region']
+    for _ in range(2):
+        patch = preview_region(image, box, opts, tmp_path, cache, lambda: False)
+    assert len(completed) == 2 and cache['glow'] is light
+    actual = process_stars(image, opts, tmp_path, cache=cache)[0]
+    assert len(completed) == 3
+    expected = process_stars(image, opts, tmp_path)[0]
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_allclose(patch[32:, 32:], encode16(expected[544:, 692:]), rtol=0, atol=1)
+
+
 @pytest.mark.parametrize('radius,spread,lower,upper,softness,strength', [
     (.5, 0, .2, 1., .1, 5.), (4, .35, .2, 1., .1, 5.), (12, .35, .2, 1., .1, 1.),
     (36, 1., .27, 1., .1, 2.), (8, .25, .02, .7, .1, 2.), (3, .8, .03, 1., .5, 3.)
