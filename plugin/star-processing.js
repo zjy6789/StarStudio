@@ -193,7 +193,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if(displayed.quick===desired.key) message='快速预览'+(displayed.mode==='reduction' && desired.options.glow.enabled?' · 辉光待更新':'')+(failedKey===desired.key?' · 全图计算失败':' · 正在精算全图');
     else if(displayed.quick) message='当前显示上次快速预览，正在更新。';
     else message=(failedKey===desired.key?'当前参数计算失败；':'正在计算新参数；')+(displayed.key?'当前显示上次完成结果。':'当前显示'+originalName+'。');
-    $('processPreviewHint').textContent=message;
+    const scope=desired && !selectionError?(value('processBackground')==null?'仅星点 · ':'仅星点与所选背景 · '):'';
+    $('processPreviewHint').textContent=scope+message;
   }
   function invalidateSelection(error) {
     selectionError=error.message || String(error);compositionError=null;

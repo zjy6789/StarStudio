@@ -786,6 +786,7 @@ test('comparison retains the same backdrop and blend, reuses pixels and labels a
   h.finish('job1');await h.tick(150);
   assert.match(h.elements.get('processPreviewHint').textContent,/已更新/);
   assert.equal(h.elements.get('processCompareLabel').textContent,'查看原合成');
+  assert.match(h.elements.get('processPreviewHint').textContent,/仅星点与所选背景/);
   h.emit('process_glow_strength_range','input',2);await h.flush();
   assert.match(h.elements.get('processPreviewHint').textContent,/上次/);
   h.elements.get('processOriginal').checked=true;h.emit('processOriginal','change');await h.flush();

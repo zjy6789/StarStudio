@@ -757,8 +757,15 @@ async function applyStarResult({doc,source,background,blend,result,meta,previous
     // covers it. Grouping can return null and hiding it survives undo.
     if(background && !background.isBackgroundLayer) await archiveLayer(doc,background);
     for(const id of previous) {const old=findLayer(doc,id);if(old && old.id!==root.id) await archiveLayer(doc,old);}
-    const top=doc.layers[0];
-    if(root.id!==top.id) root.move(top,constants.ElementPlacement.PLACEBEFORE);
+    // Place before the first input or archive. Placing *after* its upper
+    // neighbour can insert the result inside an invisible archive in PS.
+    const inputs=new Set([source.id,background?.id,...previous]);
+    const containsInput=item=>inputs.has(item.id) || item.layers?.some(containsInput);
+    const anchor=doc.layers.find(containsInput);
+    if(!anchor) throw new Error('无法定位原图层，已停止应用。');
+    const placed=()=>doc.layers[doc.layers.findIndex(item=>item.id===anchor.id)-1]?.id===root.id;
+    if(!placed()) root.move(anchor,constants.ElementPlacement.PLACEBEFORE);
+    if(!placed()) throw new Error('无法保留图层顺序，已停止应用。');
     app.activeDocument=doc;
     return {layer,root};
   });

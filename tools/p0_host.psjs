@@ -44,6 +44,63 @@ function diff(a,b) {
   }
   return {max,mean:sum/a.length};
 }
+async function checkSurroundings(doc,stars,sky,meta,result,api,noop) {
+  const {width,height}=doc;
+  const plane=async (name,raw)=>{
+    const layer=await doc.createLayer({name});
+    const data=await imaging.createImageDataFromBuffer(raw,{width,height,components:4,colorSpace:'RGB',fullRange:true});
+    try {await imaging.putPixels({documentID:doc.id,layerID:layer.id,imageData:data,replace:true});}
+    finally {data.dispose();}
+    return layer;
+  };
+  doc.activeLayers=[stars];
+  const ground=new Uint16Array(width*height*4),streak=new Uint16Array(ground.length);
+  const mask=new Uint8Array(width*height);
+  for(let y=0;y<height;y++) for(let x=0;x<width;x++) {
+    const i=y*width+x;
+    ground.set([4900,7200,8900,65535],i*4);
+    mask[i]=Math.max(0,Math.min(255,128+16*(y-.75*height-8*Math.sin(x/20))));
+    if(x>=width/5 && x<width*.8 && Math.abs(y-x*.25-height/5)<2)
+      streak.set([64000,56000,47000,58000],i*4);
+  }
+  const terrain=await plane('Foreground',ground);
+  const data=await imaging.createImageDataFromBuffer(mask,{width,height,components:1,colorSpace:'Grayscale'});
+  try {await imaging.putLayerMask({documentID:doc.id,layerID:terrain.id,imageData:data,replace:true});}
+  finally {data.dispose();}
+  const tint=await plane('Clipped color',ground);
+  tint.blendMode=constants.BlendMode.SCREEN;tint.opacity=42;tint.isClippingMask=true;
+  const meteor=await plane('Meteor',streak);
+  const command=await require('photoshop').action.batchPlay([{
+    _obj:'make',_target:[{_ref:'adjustmentLayer'}],
+    using:{_obj:'adjustmentLayer',name:'Tone',type:{_obj:'curves',
+      presetKind:{_enum:'presetKindType',_value:'presetKindCustom'},
+      adjustment:[{_obj:'curvesAdjustment',channel:{_ref:'channel',_enum:'channel',_value:'composite'},
+        curve:[[0,0],[96,123],[255,255]].map(([horizontal,vertical])=>({_obj:'paint',horizontal,vertical}))}]}},
+    _options:{dialogOptions:'dontDisplay'}
+  }],{});
+  check(command[0]._obj!=='error' && doc.layers.length===6 && tint.isClippingMask,'Layered test setup');
+  const upper=doc.layers.slice(0,4).map(l=>l.id);
+  check(upper.slice(1).join() === [meteor.id,tint.id,terrain.id].join(),'Test layer order');
+  const baseline=await capture(doc),start=doc.activeHistoryState;
+  // Use a direct pixel substitution as the visual reference only on this disposable copy.
+  await host.write(doc,result.image,meta,'reference',api,noop,{},stars);
+  const expected=await capture(doc);
+  check(diff(expected,baseline).max>0,'Layered reference changed');
+  doc.activeHistoryState=start;
+  const application=await host.applyStarResult({doc,source:stars,background:sky,history:start.id,blend:'screen',result,meta},api,noop);
+  report.layered={output:diff(await capture(doc),expected),upper:doc.layers.slice(0,4).map(l=>l.id).join()===upper.join(),
+    parent:application.root.parent?.name,rootVisible:application.root.visible,
+    clipped:tint.isClippingMask,order:doc.layers.map(l=>l.name),depth:doc.bitsPerChannel,profile:doc.colorProfileName};
+  check(report.layered.upper && report.layered.clipped && report.layered.output.max===0,'Surrounding layers retained');
+  await host.applyStarResult({doc,source:stars,background:sky,history:doc.activeHistoryState.id,
+    previous:[application.root.id],blend:'screen',result,meta},api,noop);
+  report.layered.reapply=diff(await capture(doc),expected);
+  check(report.layered.reapply.max===0,'Reapply without double stars');
+  check(doc.historyStates.findIndex(h=>h.id===start.id)===doc.historyStates.length-3,'Two transactions');
+  doc.activeHistoryState=start;
+  report.layered.undo=diff(await capture(doc),baseline);
+  check(report.layered.undo.max===0 && doc.layers.length===6 && tint.isClippingMask,'Restore layered source');
+}
 try {
   check(!app.documents.length,'No open documents');
   await step('open');
@@ -208,6 +265,8 @@ try {
   doc.activeHistoryState=previous;
   report.undo={sameHistory:current(),layers:doc.layers.map(l=>[l.id,l.visible,l.isBackgroundLayer]),diff:diff(await capture(doc),original)};
   check(current() && report.undoDistance===1 && doc.layers.length===2 && report.undo.diff.max===0,'One undo');
+  await step('surroundings');
+  await checkSurroundings(doc,stars,sky,meta,result(70),api,noop);
   report.ok=true;
 } catch(e) {report.error=String(e);report.stack=e.stack;}
 finally {

@@ -35,8 +35,9 @@ function setup(size=16) {
       createLayer:async options=>{const fresh=layer(doc,options.name);doc.layers.unshift(fresh);app.activeDocument=doc;return fresh;},
       createLayerGroup:async options=>{
         const group=layer(doc,options.name,'group');group.layers=Array.from(options.fromLayers);
+        const where=Math.min(...group.layers.map(item=>doc.layers.indexOf(item)));
         for(const item of group.layers)doc.layers.splice(doc.layers.indexOf(item),1);
-        group.blendMode=options.blendMode;group.visible=true;group.opacity=options.opacity??100;doc.layers.unshift(group);return group;
+        group.blendMode=options.blendMode;group.visible=true;group.opacity=options.opacity??100;doc.layers.splice(where,0,group);return group;
       },
       duplicate:async(name,merged)=>{
         operations.push('copyDocument');assert.equal(merged,true);
@@ -110,7 +111,8 @@ for(const size of [8,16,32]) test(`${size}-bit background preview and output use
   assert.equal(original.docID,state.docID);assert.equal(preview.layers.find(l=>l.id===state.originalID).visible,true);
   const doc=await h.host.applyBackgroundResult(h.meta,'corrected',h.api,()=>{});
   assert.equal(doc.bitsPerChannel,32);assert.equal(doc.layers.length,2);
-  assert.equal(doc.layers[0].layers[0].name,'原输入 · 32位读取副本');assert.equal(doc.layers[0].opacity,0);
+  const archive=doc.layers.find(item=>item.layers);
+  assert.equal(archive.layers[0].name,'原输入 · 32位读取副本');assert.equal(archive.opacity,0);
   assert.deepEqual(h.source.layers,sourceLayers);assert.equal(h.source.bitsPerChannel,size);assert.equal(h.original.opacity,originalOpacity);assert.equal(h.original.visible,true);
 });
 
@@ -166,6 +168,40 @@ test('application without a selected background still emits only a star layer',a
   const output=await h.host.applyStarResult({doc:h.source,source:h.original,blend:'screen'},h.api,()=>{});
   assert.equal(output.root,output.layer);assert.equal(output.layer.kind,'smartObject');assert.equal(output.layer.visible,true);
   assert.equal(h.visible(h.original.id),false);assert.equal(h.backdrop.visible,true);assert.equal(h.writes.length,0);
+});
+
+for(const pair of [true,false]) test('processing below overlays preserves the layers above it, selected pair: '+pair,async()=>{
+  const h=setup(),doc=h.source;
+  const upper=['curve','meteor','clipped','foreground'].map(name=>h.layer(doc,name));
+  for(const layer of upper) layer.visible=true;
+  upper[2].isClippingMask=true;
+  doc.layers.unshift(...upper);
+  h.original.visible=true;h.backdrop.visible=true;
+  const apply=previous=>h.host.applyStarResult({doc,source:h.original,background:pair?h.backdrop:undefined,
+    blend:'screen',result:h.result,meta:h.meta,previous},h.api,()=>{});
+  const first=await apply([]);
+  const order=()=>doc.layers.filter(item=>h.visible(item.id)).map(item=>item.id);
+  assert.deepEqual(order().slice(0,5),[...upper,first.root].map(item=>item.id));
+  const again=await apply([first.root.id]);
+  assert.deepEqual(order().slice(0,5),[...upper,again.root].map(item=>item.id));
+  assert.equal(upper[2].isClippingMask,true);
+  assert.equal(h.visible(first.root.id),false);
+  assert.equal(h.visible(again.root.id),true);
+  assert.equal(h.visible(h.backdrop.id),!pair);
+});
+
+test('an unsupported placement rolls back the whole operation instead of hiding a foreground',async()=>{
+  const h=setup(),doc=h.source;
+  h.original.visible=h.backdrop.visible=true;
+  const foreground=h.layer(doc,'foreground');foreground.visible=true;
+  doc.layers.unshift(foreground);
+  const original=doc.layers.slice();
+  const create=doc.createLayer;
+  doc.createLayer=async options=>{const layer=await create(options);layer.move=()=>{};return layer;};
+  await assert.rejects(h.host.applyStarResult({doc,source:h.original,blend:'screen',result:h.result,meta:h.meta},
+    h.api,()=>{}),/图层顺序/);
+  assert.equal(h.operations.at(-1),'rollback');
+  assert.deepEqual(doc.layers,original);
 });
 
 test('apply validates the source revision and layer IDs after entering the modal scope',async()=>{
