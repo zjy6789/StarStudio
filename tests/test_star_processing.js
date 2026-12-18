@@ -105,11 +105,17 @@ function processingHarness(setupOverrides={}) {
       const gate=harness.createGate;harness.createGate=null;if(gate)await gate.promise;
       return {id};
     }
+    if(path.startsWith('/jobs/') && path.endsWith('/region')) {
+      assert.equal(binary,true);
+      if(harness.regionGate) await harness.regionGate.promise;
+      if(harness.regionExpired) throw Error('Region expired');
+      return new Uint16Array(16*8*4).buffer;
+    }
     if(path.startsWith('/jobs/')) {
       const entry=jobs.get(path.slice(6));assert.ok(entry,path);
       if(method==='DELETE'){entry.cancel=true;if(!harness.cancelDelayed && !['done','error'].includes(entry.state))entry.state='canceled';return entry;}
       const gate=harness.pollGate;harness.pollGate=null;if(gate)await gate.promise;
-      return {state:entry.state,progress:entry.progress,result:entry.result,error:entry.error};
+      return {state:entry.state,progress:entry.progress,result:entry.result,error:entry.error,region:entry.region};
     }
     if((path.startsWith('/images/') || path.startsWith('/star-sources/')) && method==='DELETE') {
       const key=path.split('/')[2];
@@ -329,6 +335,77 @@ test('reduction changes only reuse the last exact halo and refresh both endpoint
   assert.equal(h.calls.installed.at(-1),'resultjob3');
   h.emit('process_reduction_protect_range','input',.55);await h.flush();
   assert.equal(h.calls.quick.length,2);
+});
+
+async function regionHarness() {
+  const h=await reductionHarness({glow:true});
+  h.view=[112,40,128,48];h.shown=[];h.removed=[];
+  h.host.starView=async()=>h.view;
+  h.host.showStarRegion=async(state,box,raw,current)=>{
+    assert.equal(current(),true);assert.equal(raw.length,16*8*4);
+    h.shown.push(box);state.basis.region={};return true;
+  };
+  h.host.hideStarRegion=async state=>{h.removed.push(state.docID);state.basis.region=null;return true;};
+  h.drag(.62);await h.flush();await h.tick(180);
+  const entry=h.jobs.get('job2');
+  assert.deepEqual(entry.request.previewRegion,h.view);
+  entry.region=h.view;
+  return h;
+}
+
+test('a new visible area removes local refinement without canceling or restarting the full job',async()=>{
+  const h=await regionHarness();
+  await h.tick(150);await h.tick(150);
+  assert.deepEqual(h.shown,[h.view]);assert.match(h.hint(),/局部已精算/);
+  assert.equal(h.calls.api.filter(r=>r.path.endsWith('/region')).length,1);
+  h.view=[96,60,112,68];await h.tick(150);
+  assert.deepEqual(h.removed,[90]);assert.doesNotMatch(h.hint(),/局部已精算/);
+  assert.match(h.hint(),/辉光待更新/);
+  h.view=[80,68,96,76];await h.tick(150);await h.tick(150);
+  assert.equal(h.jobs.get('job2').cancel,undefined);assert.equal(h.calls.jobs.length,2);
+  assert.equal(h.shown.length,1);
+  await h.complete('job2');assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+});
+
+for(const change of ['missing','pan','expired','exact','source','drag','original','history','error']) {
+  test('region publication is subordinate to the view, request and full render: '+change,async()=>{
+    const h=await regionHarness(),gate=h.regionGate=deferred();
+    if(change==='missing') h.view=null;
+    await h.tick(150);
+    if(change==='pan') h.view=[127,40,143,48];
+    if(change==='expired') h.regionExpired=true;
+    if(change==='exact') await h.complete('job2');
+    if(change==='source') h.emit('processSource','change',13);
+    if(change==='drag') h.drag(.31);
+    if(change==='original') {h.elements.get('processOriginal').checked=true;h.emit('processOriginal','change');}
+    if(change==='history') h.doc.activeHistoryState.id++;
+    if(change==='error') {h.finish('job2','error');await h.tick(150);}
+    gate.resolve();await h.flush();
+    assert.equal(h.shown.length,0);
+    assert.doesNotMatch(h.hint(),/局部已精算/);
+    if(['expired','missing','pan'].includes(change)) {
+      await h.complete('job2');assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+    }
+  });
+}
+
+test('a failed full render never leaves a partial frame on screen',async()=>{
+  const h=await regionHarness();
+  await h.tick(150);assert.equal(h.shown.length,1);
+  h.finish('job2','error');await h.tick(150);
+  assert.deepEqual(h.removed,[90]);
+  assert.doesNotMatch(h.hint(),/局部已精算/);assert.match(h.hint(),/全图计算失败/);
+});
+
+test('applying while a partial frame is shown always requests the exact complete result',async()=>{
+  const h=await regionHarness();
+  await h.tick(150);assert.equal(h.shown.length,1);
+  const apply=h.emit('processExecute','click');
+  await h.flush();await h.tick(150);await apply;
+  const exact=h.jobs.get('job3').request;
+  assert.equal(exact.settings.reduction.strength,.62);
+  assert.equal(exact.previewRegion,undefined);
+  assert.equal(h.calls.applied.length,1);
 });
 
 test('resuming a gesture while refining waits for the latest quiet interval before restarting',async()=>{

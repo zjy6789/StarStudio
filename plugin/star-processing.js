@@ -179,7 +179,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if(!desired.enabled) message='未启用加工，当前显示'+originalName+'。';
     else if(displayed.key===desired.key) message='全分辨率预览已更新，与当前参数一致。'+(usableBasis(desired,basisKey(desired))?
         (previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
-    else if(displayed.quick===desired.key) message='快速预览'+(displayed.mode==='reduction' && desired.options.glow.enabled?' · 辉光待更新':'')+(failedKey===desired.key?' · 全图计算失败':' · 正在精算全图');
+    else if(displayed.quick===desired.key) message=(displayed.region?'局部已精算':'快速预览'+(displayed.mode==='reduction' && desired.options.glow.enabled?' · 辉光待更新':''))+
+      (failedKey===desired.key?' · 全图计算失败':' · 正在精算全图');
     else if(displayed.quick) message='当前显示上次快速预览，正在更新。';
     else message=(failedKey===desired.key?'当前参数计算失败；':'正在计算新参数；')+(displayed.key?'当前显示上次完成结果。':'当前显示'+originalName+'。');
     $('processPreviewHint').textContent=message;
@@ -365,19 +366,67 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       request.packed16=true;
     return request;
   }
-  async function process(request,key) {
+  function clearRegion(frame=displayed,state=previewState) {
+    if(!frame?.region || !state?.basis?.region) return;
+    frame.region=false;
+    native(async()=>{
+      if(state===previewState && state.basis?.region) await host.hideStarRegion(state);
+      if(displayed===frame) previewHint();
+    }).catch(()=>{});
+  }
+  async function process(request,target) {
+    const {key}=target,frame=displayed,preview=previewState,version=compositionVersion;
+    const current=()=>frame===displayed && preview===previewState && version===compositionVersion &&
+      !paused && !selectionError && !isBusy() && currentPage()==='process' && !$('processOriginal').checked &&
+      desired?.key===key && target.doc.activeHistoryState.id===target.history;
+    if(host.starView && request.packed16 && (request.reductionBasis || request.glowBasis) &&
+       frame?.quick===key && current()) {
+      const box=await host.starView(preview);
+      if(paused || selectionError || currentPage()!=='process' || desired?.key!==key) return null;
+      if(box && current()) request.previewRegion=box;
+    }
     const created=await api('/jobs',request);jobID=created.id;
     if(paused || selectionError || currentPage()!=='process' || desired?.key!==key) cancel();
+    // Optional display only. Keep polling the full job even when a late
+    // region is still in transit or Photoshop is busy.
+    let attempted=false,checking=false,done=false;
+    const box=request.previewRegion;
+    const same=other=>Array.isArray(other) && other.length===4 && box.every((v,i)=>v===other[i]);
+    const canPublish=()=>jobID===created.id && canceling!==created.id && current();
+    async function refine() {
+      if(!canPublish() || !same(await host.starView(preview))) {
+        clearRegion(frame,preview);attempted=true;return;
+      }
+      if(attempted || !canPublish()) return;
+      attempted=true;
+      const bytes=await api('/jobs/'+created.id+'/region',undefined,true);
+      if(!canPublish() || !same(await host.starView(preview)) || !canPublish()) return;
+      await native(async()=>{
+        if(!canPublish()) return;
+        if(await host.showStarRegion(preview,box,new Uint16Array(bytes),canPublish)) {
+          frame.region=true;
+          if(canPublish()) previewHint();
+          else clearRegion(frame,preview);
+        }
+      });
+    }
     try {
       while(true) {
         const state=await api('/jobs/'+created.id);
-        if(state.state==='done') return state.result;
+        if(state.state==='done') {done=true;return state.result;}
         if(state.state==='canceled') return null;
         if(state.state==='error') throw new Error(state.error);
+        if(box && !checking && (frame.region || (!attempted && same(state.region)))) {
+          checking=true;
+          refine().catch(()=>{attempted=true;}).finally(()=>{checking=false;});
+        }
         if(!paused && !selectionError && currentPage()==='process' && desired?.key===key) {report(state.progress);status(state.message || '正在更新全分辨率预览…');}
         await new Promise(resolve=>setTimeout(resolve,150));
       }
-    } finally {jobID=null;canceling=null;}
+    } finally {
+      jobID=null;canceling=null;
+      if(box && (!done || !current())) clearRegion(frame,preview);
+    }
   }
   function startWorker() {
     if(worker || !settled || paused || selectionError || isBusy() || currentPage()!=='process') return;
@@ -407,7 +456,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) return;
       const request=starRequest(target);
       if(basisKey(target)) request[basisMode(target)+'Basis']=true;
-      const result=await process(request,target.key);
+      const result=await process(request,target);
       if(!result) return;
       if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) {await remove(result.image);return;}
       if(target.doc.activeHistoryState.id!==target.history) {await remove(result.image);schedule();return;}
