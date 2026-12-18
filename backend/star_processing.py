@@ -511,7 +511,33 @@ def _display_halo(source, sigma, canceled):
         return gaussian_halo(source, sigma, canceled=canceled)
     check_cancel(canceled)
     size = 2*int(4*sigma+.5)+1
-    return cv2.GaussianBlur(source, (size, size), sigma, borderType=cv2.BORDER_REFLECT)
+    height, width = source.shape[:2]
+    pixels, workers = height*width, min(6, os.cpu_count() or 1)
+    if workers < 4 or pixels < 256_000 or sigma < 8 or (pixels > 1_300_000 and sigma < 24):
+        return cv2.GaussianBlur(source, (size, size), sigma, borderType=cv2.BORDER_REFLECT)
+
+    # Partition *across* the filtering direction. Every pass sees complete
+    # lines, even at strip boundaries. Only the second pass writes in place.
+    kernel = cv2.getGaussianKernel(size, sigma, cv2.CV_32F)
+    identity = np.ones(1, np.float32)
+    dest = np.empty_like(source)
+
+    def rows(y):
+        check_cancel(canceled)
+        cv2.sepFilter2D(source[y:y+128], -1, kernel, identity,
+                        dst=dest[y:y+128], borderType=cv2.BORDER_REFLECT)
+
+    def columns(x):
+        check_cancel(canceled)
+        strip = dest[:, x:x+128]
+        cv2.sepFilter2D(strip, -1, identity, kernel, dst=strip, borderType=cv2.BORDER_REFLECT)
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        list(executor.map(rows, range(0, height, 128)))
+        check_cancel(canceled)
+        list(executor.map(columns, range(0, width, 128)))
+    check_cancel(canceled)
+    return dest
 
 
 def process_region(image, box, settings, workdir, *, encoding='black', cache=None, canceled=lambda: False,

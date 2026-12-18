@@ -108,6 +108,45 @@ def test_display_blur_uses_the_same_support_and_never_enters_exact_cache(tmp_pat
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize('sigma', [12, 31.375, 36])
+def test_display_passes_preserve_edges_and_odd_strips(monkeypatch, sigma):
+    import cv2
+    from backend import star_processing as stars
+
+    monkeypatch.setattr(stars.os, 'cpu_count', lambda: 8)
+    source = np.random.default_rng(42).random((571, 609, 3), dtype=np.float32)
+    source[::128] = [0, 0, 1]
+    source[:, 127::128] = [1, 1, 0]
+    source[0, 0] = source[-1, -1] = 1
+    original = source.copy()
+    size = 2*int(4*sigma+.5)+1
+    expected = cv2.GaussianBlur(source, (size, size), sigma, borderType=cv2.BORDER_REFLECT)
+    result = stars._display_halo(source, sigma, lambda: False)
+    np.testing.assert_array_equal(source, original)
+    np.testing.assert_allclose(result, expected, rtol=0, atol=1e-6)
+
+
+def test_cancel_between_display_passes_never_starts_a_vertical_strip(monkeypatch):
+    import cv2
+    from backend import star_processing as stars
+
+    monkeypatch.setattr(stars.os, 'cpu_count', lambda: 8)
+    source = np.zeros((512, 512, 3), np.float32)
+    calls = []
+    original = cv2.sepFilter2D
+
+    def track(src, depth, horizontal, vertical, **kwargs):
+        assert vertical.size == 1
+        result = original(src, depth, horizontal, vertical, **kwargs)
+        calls.append(src.shape)
+        return result
+
+    monkeypatch.setattr(cv2, 'sepFilter2D', track)
+    with pytest.raises(InterruptedError):
+        stars._display_halo(source, 36, lambda: len(calls) == 4)
+    assert calls == [(128, 512, 3)]*4
+
+
 def test_preview_uses_full_halo_and_erosion_when_only_strength_changes(tmp_path, monkeypatch):
     image = np.random.default_rng(12).random((437, 581, 4), dtype=np.float32)
     image[..., 3] = 1
