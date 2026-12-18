@@ -21,7 +21,7 @@ test('initialization and reset restore valid, neutral star-processing defaults',
   const document={createElement:element,getElementById(id){
     if(!elements.has(id))elements.set(id,element());return elements.get(id);
   }};
-  const context={document,require:()=>({app:{documents:[]}}),module:{exports:{}},
+  const context={document,require:path=>path.endsWith('.json')?require('../plugin/star-parameters.json'):{app:{documents:[]}},module:{exports:{}},
     btoa:s=>Buffer.from(s).toString('base64'),clearTimeout(){},setTimeout(){throw Error('No source selected');}};
   vm.runInNewContext(fs.readFileSync('plugin/star-processing.js','utf8'),context);
   context.module.exports.setup({value:()=>null,currentPage:()=>'process'});
@@ -119,7 +119,7 @@ function processingHarness(setupOverrides={}) {
     throw new Error('Unexpected API '+method+' '+path);
   }
   const selectedLayer=id=>{const layer=layers.get(values[id]);if(!layer)throw new Error('No selected layer');return {doc,layer};};
-  const context={document,require:()=>host,module:{exports:{}},btoa:s=>Buffer.from(s).toString('base64'),
+  const context={document,require:path=>path.endsWith('.json')?require('../plugin/star-parameters.json'):host,module:{exports:{}},btoa:s=>Buffer.from(s).toString('base64'),
     setTimeout(action,delay){const id=++timerID;timers.set(id,{action,delay});return id;},clearTimeout:id=>timers.delete(id)};
   vm.runInNewContext(fs.readFileSync('plugin/star-processing.js','utf8'),context);
   const options={api,status:(message,error)=>calls.status.push({message,error}),report(){},selectedLayer,

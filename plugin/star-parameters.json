@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "tools": {
+    "coma": {
+      "title": "拉长星点修整",
+      "hint": "调用 Siril 拟合并重建拉长星点；建议在线性星点层上使用。重建改变星形与光度，不是光学恢复或反卷积。默认关闭。",
+      "parameters": {
+        "strength": {"label":"修复强度","min":0,"max":1,"step":0.01,"default":0.5,"unit":"ratio"},
+        "sigma": {"label":"检测阈值 σ","min":0.05,"max":10,"step":0.05,"default":2,"unit":"sigma"},
+        "radius": {"label":"搜索半径（原图像素）","min":3,"max":50,"step":1,"default":8,"unit":"px"},
+        "roundness": {"label":"圆度上限（越小越只修复长星）","min":0.1,"max":0.99,"step":0.01,"default":0.9,"unit":"ratio"}
+      }
+    },
+    "reduction": {
+      "title": "缩星",
+      "hint": "先调整缩星强度；默认保护暗星与亮星核心。半径按原图像素设置，请在 100% 视图检查小星点；照片尺寸不能代表星点大小。",
+      "parameters": {
+        "strength": {"label":"缩星强度","min":0,"max":1,"step":0.01,"default":0.35,"unit":"ratio"},
+        "radius": {"label":"收缩半径（原图像素）","min":0.1,"max":8,"step":0.1,"default":1,"unit":"px"},
+        "threshold": {"label":"暗星保护阈值","min":0,"max":1,"step":0.001,"default":0.01,"unit":"ratio"},
+        "protect": {"label":"高光保护起点","min":0.01,"max":1,"step":0.01,"default":0.8,"unit":"ratio"}
+      }
+    },
+    "curve": {
+      "title": "星点亮度",
+      "hint": "只调整所选星点，0 EV 为原亮度。高级曲线三个控制点对应输入亮度 25%、50%、75%，可单独保留暗星。",
+      "parameters": {
+        "exposure": {"label":"星点亮度（EV）","min":-3,"max":3,"step":0.05,"default":0,"unit":"EV"},
+        "shadows": {"label":"暗部输出","min":0,"max":1,"step":0.01,"default":0.25,"unit":"ratio"},
+        "midtones": {"label":"中间调输出","min":0,"max":1,"step":0.01,"default":0.5,"unit":"ratio"},
+        "highlights": {"label":"亮部输出","min":0,"max":1,"step":0.01,"default":0.75,"unit":"ratio"}
+      }
+    },
+    "color": {
+      "title": "星点颜色",
+      "hint": "1 为原饱和度，默认保护亮星核心；只作用于 RGB 星点，不会恢复已经过曝丢失的颜色。",
+      "parameters": {
+        "saturation": {"label":"星点颜色（饱和度）","min":0,"max":2,"step":0.01,"default":1,"unit":"factor"},
+        "protect": {"label":"高光保护起点","min":0.01,"max":1,"step":0.01,"default":0.85,"unit":"ratio"}
+      }
+    },
+    "glow": {
+      "title": "辉光 / 柔焦",
+      "hint": "先调整强度与大小，高级选项控制哪些亮星发光。半径为原图像素，按实际星点尺度调整；这是默认关闭的风格效果。",
+      "parameters": {
+        "strength": {"label":"发光强度","min":0,"max":5,"step":0.05,"default":1,"unit":"factor"},
+        "radius": {"label":"光晕半径（原图像素）","min":0.5,"max":120,"step":0.5,"default":12,"unit":"px"},
+        "lower": {"label":"发光亮度下限","min":0,"max":1,"step":0.01,"default":0.2,"unit":"ratio"},
+        "upper": {"label":"发光亮度上限","min":0,"max":1,"step":0.01,"default":1,"unit":"ratio"},
+        "softness": {"label":"阈值过渡宽度","min":0.001,"max":0.5,"step":0.001,"default":0.1,"unit":"ratio"},
+        "spread": {"label":"外晕比例","min":0,"max":1,"step":0.01,"default":0.35,"unit":"ratio"}
+      }
+    }
+  }
+}

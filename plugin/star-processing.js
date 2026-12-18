@@ -1,17 +1,9 @@
 const host=require('./host.js');
 const $=id=>document.getElementById(id);
-const tools=[
-  ['coma','拉长星点修整','调用 Siril 拟合并重建拉长星点；建议在线性星点层上使用。重建改变星形与光度，不是光学恢复或反卷积。默认关闭。',[
-    ['strength','修复强度',0,1,.01,.5],['sigma','检测阈值 σ',.05,10,.05,2],['radius','搜索半径（原图像素）',3,50,1,8],['roundness','圆度上限（越小越只修复长星）',.1,.99,.01,.9]]],
-  ['reduction','缩星','先调整缩星强度；默认保护暗星与亮星核心。半径按原图像素设置，请在 100% 视图检查小星点；照片尺寸不能代表星点大小。',[
-    ['strength','缩星强度',0,1,.01,.35],['radius','收缩半径（原图像素）',.1,8,.1,1],['threshold','暗星保护阈值',0,1,.001,.01],['protect','高光保护起点',.01,1,.01,.8]]],
-  ['curve','星点亮度','只调整所选星点，0 EV 为原亮度。高级曲线三个控制点对应输入亮度 25%、50%、75%，可单独保留暗星。',[
-    ['exposure','星点亮度（EV）',-3,3,.05,0],['shadows','暗部输出',0,1,.01,.25],['midtones','中间调输出',0,1,.01,.5],['highlights','亮部输出',0,1,.01,.75]]],
-  ['color','星点颜色','1 为原饱和度，默认保护亮星核心；只作用于 RGB 星点，不会恢复已经过曝丢失的颜色。',[
-    ['saturation','星点颜色（饱和度）',0,2,.01,1],['protect','高光保护起点',.01,1,.01,.85]]],
-  ['glow','辉光 / 柔焦','先调整强度与大小，高级选项控制哪些亮星发光。半径为原图像素，按实际星点尺度调整；这是默认关闭的风格效果。',[
-    ['strength','发光强度',0,5,.05,1],['radius','光晕半径（原图像素）',.5,120,.5,12],['lower','发光亮度下限',0,1,.01,.2],['upper','发光亮度上限',0,1,.01,1],['softness','阈值过渡宽度',.001,.5,.001,.1],['spread','外晕比例',0,1,.01,.35]]]
-];
+const spec=require('./star-parameters.json');
+const tools=Object.entries(spec.tools).map(([name,tool])=>[
+  name,tool.title,tool.hint,Object.entries(tool.parameters).map(([key,p])=>[key,p.label,p.min,p.max,p.step,p.default])
+]);
 
 function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,currentPage,
   refreshBlendModes=()=>{},starEncoding=(doc,layer)=>host.starEncoding(doc,layer),ensureService=async()=>{},isBusy=()=>false,isUpdatingPickers=()=>false}) {

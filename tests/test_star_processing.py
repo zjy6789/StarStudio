@@ -11,6 +11,36 @@ import pytest
 from backend.star_processing import SIRIL, process_stars, luminance, curve_values, gaussian_halo
 from scipy.ndimage import gaussian_filter
 from backend.server import Store
+from backend.star_parameters import normalize_settings, SPEC
+
+
+def test_shared_star_settings_resolve_defaults_and_reject_invalid_active_values():
+    assert SPEC['version'] == 1
+    for name, spec in SPEC['tools'].items():
+        defaults = normalize_settings({name: {'enabled': True}})[name]
+        for key, field in spec['parameters'].items():
+            assert field['min'] <= defaults[key] == field['default'] <= field['max']
+            assert field['unit'] and field['step'] > 0
+            for bad in [field['min']-1, field['max']+1, None, False, '0.3', np.nan]:
+                with pytest.raises(ValueError, match=f'{name}.{key}'):
+                    normalize_settings({name: {'enabled': True, key: bad}})
+    for invalid in [{'unknown': {}}, {'curve': {'enabled': True, 'unknown': 1}},
+                    {'reduction': {'enabled': 'false'}}, None]:
+        with pytest.raises(ValueError):
+            normalize_settings(invalid)
+
+
+def test_inactive_controls_and_implicit_defaults_do_not_invalidate_the_halo(tmp_path):
+    cache = {}
+    image = star_image(89)
+    settings = {'reduction': {'enabled': True}, 'glow': {'enabled': True, 'radius': 2}}
+    expected, _ = process_stars(image, settings, tmp_path, cache=cache)
+    halo = cache['glow']['halo']
+    explicit = normalize_settings(settings)
+    explicit['color'] = {'enabled': False, 'saturation': 1.25}
+    actual, _ = process_stars(image, explicit, tmp_path, cache=cache)
+    np.testing.assert_array_equal(actual, expected)
+    assert cache['glow']['halo'] is halo
 
 
 def star_image(size=192):

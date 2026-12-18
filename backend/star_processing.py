@@ -22,6 +22,7 @@ from scipy.signal import oaconvolve
 from .algorithms import color_count, validate_image
 
 from .paths import siril_path
+from .star_parameters import normalize_settings, normalize_tool
 
 SIRIL = siril_path()
 
@@ -81,10 +82,9 @@ def adjust_color(rgb, saturation, protect):
 def curve_values(values, curve):
     if not curve.get('enabled'):
         return values
-    anchors = [0]+[number(curve, k, d, 0, 1) for k, d in [('shadows', .25), ('midtones', .5), ('highlights', .75)]]+[1]
-    if np.any(np.diff(anchors) < 0):
-        raise ValueError('亮度曲线需满足：暗部 ≤ 中间调 ≤ 亮部。')
-    exposure = number(curve, 'exposure', 0, -3, 3)
+    curve = normalize_tool('curve', curve)
+    anchors = [0, curve['shadows'], curve['midtones'], curve['highlights'], 1]
+    exposure = curve['exposure']
     return PchipInterpolator([0, .25, .5, .75, 1], anchors)(np.clip(values*2**exposure, 0, 1)).astype(np.float32)
 
 
@@ -93,10 +93,9 @@ def round_stars(rgb, options, workdir, scale, cache=None, canceled=lambda: False
     check_cancel(canceled)
     if not SIRIL.is_file():
         raise ValueError('彗差减少需要 Siril 1.4 或以上；本机未找到 siril-cli.exe。')
-    radius = max(3, round(number(options, 'radius', 8, 3, 50)*scale))
-    sigma = number(options, 'sigma', 2, .05, 10)
-    roundness = number(options, 'roundness', .9, .1, .99)
-    strength = number(options, 'strength', .5, 0, 1)
+    options = normalize_tool('coma', dict(options, enabled=True))
+    radius = max(3, round(options['radius']*scale))
+    sigma, roundness, strength = options['sigma'], options['roundness'], options['strength']
     key = (radius, sigma, roundness)
     cached = cache.get('coma') if cache is not None else None
     if cached and cached['key'] == key:
@@ -248,14 +247,14 @@ def apply_glow(rgb, halo, strength):
 
 def reduction_basis(image, settings, cache):
     """Describe the last exact reduction. No additional resident image buffers."""
-    active = {k for k, v in settings.items() if v.get('enabled')}
+    settings = normalize_settings(settings)
+    active = settings.keys()
     if (active not in ({'reduction'}, {'reduction', 'glow'}) or 'reduction' not in cache
             or image.shape[2] != 4 or not np.all(image[..., 3] == 1)):
         return None
     reduction = settings['reduction']
-    return dict(threshold=number(reduction, 'threshold', .01, 0, 1),
-                protect=number(reduction, 'protect', .8, .01, 1),
-                glow=number(settings['glow'], 'strength', 1, 0, 5) if 'glow' in active else None)
+    return dict(threshold=reduction['threshold'], protect=reduction['protect'],
+                glow=settings.get('glow', {}).get('strength'))
 
 
 def reduction_band(image, cache, basis, end, rows):
@@ -276,6 +275,7 @@ def reduction_band(image, cache, basis, end, rows):
 def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, cache=None, encoding="black",
                   canceled=lambda: False):
     check_cancel(canceled)
+    settings = normalize_settings(settings)
     if encoding not in ('black', 'gray', 'signed'):
         raise ValueError('未知星点编码。')
     original = image
@@ -304,16 +304,14 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
     rgb[~visible] = 0  # Invisible RGB must not bleed into neighboring star halos.
     details = {'reconstructedStars': 0}
     coma = settings.get('coma', {})
-    if coma.get('enabled') and number(coma, 'strength', .5, 0, 1) > 0:
+    if coma.get('enabled') and coma['strength'] > 0:
         rgb, details['reconstructedStars'] = round_stars(rgb, coma, workdir, scale, cache, canceled)
     progress(.25)
     check_cancel(canceled)
     reduction = settings.get('reduction', {})
     if reduction.get('enabled'):
-        amount = number(reduction, 'strength', .35, 0, 1)
-        radius = number(reduction, 'radius', 1, .1, 8)*scale
-        threshold = number(reduction, 'threshold', .01, 0, 1)
-        protect = number(reduction, 'protect', .8, .01, 1)
+        amount, radius = reduction['strength'], reduction['radius']*scale
+        threshold, protect = reduction['threshold'], reduction['protect']
         # One immutable source per cache (see processing_source). Only the
         # preceding shape correction and radius affect the erosion target.
         key = (radius, json.dumps(coma, sort_keys=True) if coma.get('enabled') else None)
@@ -345,21 +343,14 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
     check_cancel(canceled)
     color = settings.get('color', {})
     if color.get('enabled') and n == 3:
-        saturation = number(color, 'saturation', 1, 0, 2)
-        protect = number(color, 'protect', .85, .01, 1)
-        rgb = adjust_color(rgb, saturation, protect)
+        rgb = adjust_color(rgb, color['saturation'], color['protect'])
     progress(.7)
     check_cancel(canceled)
     glow = settings.get('glow', {})
     if glow.get('enabled'):
-        strength = number(glow, 'strength', 1, 0, 5)
-        radius = number(glow, 'radius', 12, .5, 120)*scale
-        lower = number(glow, 'lower', .2, 0, 1)
-        upper = number(glow, 'upper', 1, 0, 1)
-        softness = number(glow, 'softness', .1, .001, .5)
-        spread = number(glow, 'spread', .35, 0, 1)
-        if lower >= upper:
-            raise ValueError('辉光亮度下限必须小于上限。')
+        strength, radius = glow['strength'], glow['radius']*scale
+        lower, upper = glow['lower'], glow['upper']
+        softness, spread = glow['softness'], glow['spread']
         upstream = json.dumps({name: settings.get(name, {}) for name in ('coma', 'reduction', 'curve', 'color')}, sort_keys=True)
         key = (upstream, radius, lower, upper, softness, spread)
         cached = cache.get('glow') if cache is not None else None
