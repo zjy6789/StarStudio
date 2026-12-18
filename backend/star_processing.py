@@ -272,6 +272,49 @@ def reduction_band(image, cache, basis, end, rows):
     return values.astype('<u2')
 
 
+def region_bounds(shape, box, settings):
+    """Required original pixels for a half-open left, top, right, bottom box.
+
+    None means a stage depends on the whole frame, e.g. Siril's star model.
+    """
+    h, w = shape[:2]
+    if len(box) != 4 or any(isinstance(v, bool) or not isinstance(v, int) for v in box):
+        raise ValueError('原像素区域需要四个整数坐标。')
+    left, top, right, bottom = box
+    if not (0 <= left < right <= w and 0 <= top < bottom <= h):
+        raise ValueError('原像素区域必须位于图像内。')
+    active = normalize_settings(settings)
+    if active.get('coma', {}).get('strength', 0) > 0:
+        return None
+    pad = int(np.ceil(active.get('reduction', {}).get('radius', 0)))
+    if 'glow' in active:
+        glow = active['glow']
+        sigma = glow['radius']*(3 if glow['spread'] else 1)
+        pad += int(4*sigma+.5)  # same finite support as gaussian_halo
+    return (max(0, left-pad), max(0, top-pad), min(w, right+pad), min(h, bottom+pad))
+
+
+def process_region(image, box, settings, workdir, *, encoding='black', cache=None, canceled=lambda: False):
+    """Return original-scale preview pixels only. A region never seeds a full-frame cache."""
+    check_cancel(canceled)
+    bounds = region_bounds(image.shape, box, settings)
+    if bounds is None:
+        raise ValueError('拉长星点修整需要全图分析，请使用全图精算。')
+    x, y, end_x, end_y = bounds
+    left, top, right, bottom = box
+    # The caller binds its cache to an immutable source. Include padding
+    # geometry so that panning or a different blur cannot leak a prior tile.
+    stages = None
+    if cache is not None:
+        if 'source' not in cache:
+            raise ValueError('请先绑定缓存的输入版本。')
+        stages = processing_source(cache.setdefault('region', {}), (cache['source'], bounds), encoding=encoding)
+    pixels, _ = process_stars(image[y:end_y, x:end_x], settings, workdir, encoding=encoding,
+                              cache=stages, canceled=canceled)
+    check_cancel(canceled)
+    return pixels[top-y:bottom-y, left-x:right-x].copy()
+
+
 def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, cache=None, encoding="black",
                   canceled=lambda: False):
     check_cancel(canceled)

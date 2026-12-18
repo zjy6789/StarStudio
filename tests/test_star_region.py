@@ -1,0 +1,74 @@
+import numpy as np
+import pytest
+
+from backend.star_processing import processing_source, process_region, process_stars, region_bounds
+
+
+def test_region_bounds_follow_finite_support_and_true_image_edges():
+    shape, box = (4040, 6064, 4), (2000, 1500, 2512, 2012)
+    settings = dict(reduction=dict(enabled=True, radius=1.5), glow=dict(enabled=True, radius=12))
+    assert region_bounds(shape, box, settings) == (1854, 1354, 2658, 2158)
+    settings['glow']['spread'] = 0
+    assert region_bounds(shape, box, settings) == (1950, 1450, 2562, 2062)
+    settings['glow'].update(radius=120, spread=.35)
+    assert region_bounds(shape, (0, 0, 512, 512), settings) == (0, 0, 1954, 1954)
+    assert region_bounds(shape, (6063, 4039, 6064, 4040), settings) == (4621, 2597, 6064, 4040)
+    assert region_bounds(shape, box, {'coma': {'enabled': True}}) is None
+    for invalid in [(-1, 0, 10, 20), (0, 0, 0, 10), (True, 0, 32, 32), (1.2, 0, 20, 30),
+                    (0, 0, 6065, 2), (0, 0, 2, 4041), (1, 2, 3)]:
+        with pytest.raises(ValueError, match='区域'):
+            region_bounds(shape, invalid, settings)
+
+
+@pytest.mark.parametrize('encoding', ['black', 'gray', 'signed'])
+@pytest.mark.parametrize('channels', [1, 2, 3, 4])
+@pytest.mark.parametrize('radius', [0, 1.5, 12])
+def test_region_matches_full_frame_including_transparent_edges_and_seams(tmp_path, encoding, channels, radius):
+    image = np.random.default_rng(124).random((217, 347, channels), dtype=np.float32)
+    if encoding == 'signed':
+        image[..., :3 if channels >= 3 else 1] -= .36
+    if channels in (2, 4):
+        image[10:15, :, -1] = 0
+    original = image.copy()
+    settings = dict(reduction=dict(enabled=True, radius=2.3, strength=.68),
+                    color=dict(enabled=True, saturation=1.33),
+                    curve=dict(enabled=True, exposure=.25))
+    if radius:
+        settings['glow'] = dict(enabled=True, radius=radius, strength=1.3)
+    exact, _ = process_stars(image, settings, tmp_path, encoding=encoding)
+    for box in [(0, 0, 96, 90), (96, 0, 129, 90), (199, 142, 347, 217), (165, 104, 166, 105)]:
+        x, y, r, b = box
+        roi = process_region(image, box, settings, tmp_path, encoding=encoding)
+        expected = exact[y:b, x:r]
+        assert roi.dtype == np.float32 and roi.flags.owndata
+        if radius >= 12:
+            np.testing.assert_allclose(roi, expected, rtol=0, atol=1e-6)
+        else:
+            np.testing.assert_array_equal(roi, expected)
+    np.testing.assert_array_equal(image, original)
+
+
+def test_region_cache_never_overwrites_full_resolution_or_another_location(tmp_path):
+    image = np.random.default_rng(11).random((203, 211, 4), dtype=np.float32)
+    settings = dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=1.5))
+    cache = processing_source({}, 'original')
+    exact, _ = process_stars(image, settings, tmp_path, cache=cache)
+    full_stage = cache['glow']['halo']
+    a, b = (35, 52, 85, 102), (85, 65, 135, 115)
+    first = process_region(image, a, settings, tmp_path, cache=cache)
+    halo = cache['region']['glow']['halo']
+    np.testing.assert_array_equal(first, exact[52:102, 35:85])
+    settings['glow']['strength'] = 2.3
+    process_region(image, a, settings, tmp_path, cache=cache)
+    assert cache['region']['glow']['halo'] is halo
+    second = process_region(image, b, settings, tmp_path, cache=cache)
+    assert cache['region']['glow']['halo'] is not halo
+    assert cache['glow']['halo'] is full_stage
+    fresh, _ = process_stars(image, settings, tmp_path)
+    np.testing.assert_array_equal(second, fresh[65:115, 85:135])
+    processing_source(cache, 'replacement')
+    assert 'region' not in cache and 'glow' not in cache
+    with pytest.raises(ValueError, match='全图'):
+        process_region(image, b, {'coma': {'enabled': True}}, tmp_path)
+    with pytest.raises(InterruptedError):
+        process_region(image, b, settings, tmp_path, canceled=lambda: True)
