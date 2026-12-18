@@ -155,7 +155,7 @@ try {
   const packed=await readSource({history,current});
   report.upload={before:legacy.bytes,after:packed.bytes,diff:diff(legacy.channels,packed.channels)};
   check(report.upload.diff.max===0 && packed.bytes<=legacy.bytes/2,'Equivalent PS16 upload');
-  meta.sourceKey='P0:'+history;meta.layerID=stars.id;
+  meta.sourceKey='P0:'+history;meta.layerID=stars.id;meta.starEncoding='black';
   const bg={doc,layer:sky,key:history};
   const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:true});
   let state=null,preview=null;
@@ -298,7 +298,10 @@ try {
   check(report.interpolation.max<=tolerance && (glow || report.refinement.max<=tolerance),'Opacity tolerance');
   await step('apply');
   app.activeDocument=doc;
-  await host.applyStarResult({doc,source:stars,background:sky,history,blend:'screen',result:result(70),meta},api,noop);
+  const beforeApply=report.reads;
+  await host.applyStarResult({doc,source:stars,background:sky,history,blend:'screen',result:result(70),meta,preview:state},api,noop);
+  report.applyReads=report.reads-beforeApply;
+  check(report.applyReads===0,'Applied full effect without a repeat transfer');
   report.output=diff(await capture(doc),exact);
   check(report.output.max===0,'Applied matches exact composite');
   await step('undo');

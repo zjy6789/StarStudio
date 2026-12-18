@@ -749,13 +749,30 @@ async function archiveLayer(doc,layer) {
   archive.opacity=0;
 }
 
-async function applyStarResult({doc,source,background,blend,result,meta,previous=[],history},api,report) {
-  const bands=await readStarResult(result,meta,api,()=>history===undefined || doc.activeHistoryState.id===history);
+async function applyStarResult({doc,source,background,blend,result,meta,preview,previous=[],history},api,report) {
+  // Only duplicate the full, unmodified PS16 effect written by this job.
+  // Neither an interpolated composite nor a local patch is an output layer.
+  function exactLayer() {
+    if(!preview || !result?.packed16 || meta.size!==16 || meta.components!==4 || meta.starEncoding!=='black' ||
+       blend!=='screen' || preview.blend!==blend || preview.basis?.visible || preview.basis?.region ||
+       preview.sourceDocID!==doc.id || preview.image!==result.image || preview.effectImage!==result.image ||
+       !meta.sourceKey || preview.originalKey!==JSON.stringify([doc.id,source.id,meta.sourceKey])) return null;
+    const tab=app.documents.find(d=>d.id===preview.docID);
+    if(!tab || tab.width!==doc.width || tab.height!==doc.height || tab.bitsPerChannel!==doc.bitsPerChannel ||
+       !doc.colorProfileName || tab.colorProfileName!==doc.colorProfileName || !ownsStarPreview(preview,tab)) return null;
+    const layer=tab.layers.find(l=>l.id===preview.effectID);
+    return layer && layer.id===preview.effect?.id && layer.kind===constants.LayerKind.NORMAL &&
+      layer.blendMode===constants.BlendMode.SCREEN && layer.opacity===100 && layer.fillOpacity===100 ? layer : null;
+  }
+  const reuse=!!exactLayer();
+  const bands=reuse?null:await readStarResult(result,meta,api,()=>history===undefined || doc.activeHistoryState.id===history);
   return transaction(doc,'星点加工与合成',async context=>{
     if(history!==undefined && (doc.activeHistoryState.id!==history || !findLayer(doc,source.id) ||
         (background && !findLayer(doc,background.id)))) throw new Error('来源图层已变化，请重新确认。');
     if(source.isBackgroundLayer) throw new Error('请先把作为星点的锁定背景转换为普通图层，以便应用后保留原层并避免重复叠星。');
-    const layer=result?await write(doc,result.image,meta,source.name+'_processed',api,report,context,null,bands):await source.duplicate(doc);
+    const exact=reuse && exactLayer();
+    const layer=exact?await exact.duplicate(doc):result?
+      await write(doc,result.image,meta,source.name+'_processed',api,report,context,null,bands):await source.duplicate(doc);
     if(layer.allLocked) layer.allLocked=false;
     layer.name=source.name+'_processed';layer.visible=true;setStarBlendMode(layer,blend,doc);
     let root=layer;

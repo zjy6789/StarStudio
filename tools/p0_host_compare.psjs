@@ -75,7 +75,7 @@ try {
   };
   const meta=await timed('read',()=>dev?host.upload(doc,stars,api,noop,{history:history.id,current}):
     core.executeAsModal(()=>host.upload(doc,stars,api,noop),{commandName:'P0 initial read'}));
-  report.upload={uploadBytes,writes};meta.sourceKey='fixture';
+  report.upload={uploadBytes,writes};meta.sourceKey='fixture';meta.starEncoding='black';
   const backdrop={doc,layer:sky,key:history.id},result={image:'exact',width:doc.width,height:doc.height,components:4,packed16:dev};
   let state=null,preview=null;
   async function show(render){
@@ -108,8 +108,11 @@ try {
     await timed('afterDrag',()=>show(result),view);
     await equal(preview,expected,'Exact after dragging');
     app.activeDocument=doc;
+    downloadBytes=0;reads=0;
     await timed('apply',()=>host.applyStarResult({doc,source:stars,background:sky,blend:'screen',
-      result,meta,history:history.id},api,noop),()=>doc);
+      result,meta,history:history.id,preview:state},api,noop),()=>doc);
+    report.application={downloadBytes,reads};
+    check(!reads,'Applied full effect without a repeat transfer');
     await equal(doc,expected,'Application matches');
     const pos=doc.historyStates.findIndex(item=>item.id===history.id);
     check(pos>=0 && doc.historyStates.length-pos===2,'One undo');

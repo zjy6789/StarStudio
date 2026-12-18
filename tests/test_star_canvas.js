@@ -378,6 +378,46 @@ test('PS16 result bytes arrive before the modal, are reused for A/B, and have th
   }
 });
 
+test('Apply can duplicate only the exact owned PS16 star layer, never a quick composite or an edit',async()=>{
+  for(const change of ['none','source','icc','layer','opacity','saved','history','quick','region','blend','result','closed','late']) {
+    const h=setup(),doc=h.source,meta={...h.meta,starEncoding:'black',sourceKey:'source-v1'};
+    const result={...h.result,packed16:true};
+    const api=async path=>{
+      const bytes=path.includes('format=u16')?2:4;
+      return new ArrayBuffer(meta.width*meta.height*4*bytes);
+    };
+    const preview=await h.host.canvasStarPreview(null,result,meta,h.background,'screen',api,()=>{});
+    const tab=h.app.activeDocument;
+    tab.colorProfileName=doc.colorProfileName='Display P3';
+    preview.effect.opacity=preview.effect.fillOpacity=100;
+    let copied=0;
+    const duplicate=preview.effect.duplicate;
+    preview.effect.duplicate=async target=>{copied++;assert.equal(target.id,doc.id);return duplicate(target);};
+    if(change==='source') meta.sourceKey='source-v2';
+    if(change==='icc') tab.colorProfileName='sRGB';
+    if(change==='layer') preview.effectID=h.original.id;
+    if(change==='opacity') preview.effect.opacity=75;
+    if(change==='saved') tab.path='kept.psd';
+    if(change==='history') tab.activeHistoryState.id++;
+    if(change==='quick') preview.basis={visible:true};
+    if(change==='region') preview.basis={region:{visible:true}};
+    if(change==='blend') preview.effect.blendMode='normal';
+    if(change==='result') result.image='other';
+    if(change==='closed') await tab.closeWithoutSaving();
+    if(change==='late') {
+      const modal=h.host.core.executeAsModal;
+      h.host.core.executeAsModal=async action=>{tab.activeHistoryState.id++;return modal(action);};
+    }
+    const before=h.writes.length;
+    const output=await h.host.applyStarResult({doc,source:h.original,background:h.backdrop,preview,
+      result,meta,blend:'screen',history:doc.activeHistoryState.id},api,()=>{});
+    assert.equal(copied,change==='none'?1:0,change);
+    assert.equal(h.writes.length-before,change==='none'?0:1,change);
+    assert.notEqual(output.layer.id,preview.effect.id);
+    assert.equal(output.layer.blendMode,'screen');
+  }
+});
+
 test('interrupted or invalid packed result cannot create a preview tab or start a write',async()=>{
   const h=setup();
   let current=true;

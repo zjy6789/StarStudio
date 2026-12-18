@@ -543,7 +543,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       const backdrop=checkedBackground();
       const family=related(target.doc,target.layer);
       const composition=await native(()=>host.applyStarResult({doc:target.doc,source:target.layer,background:backdrop?.layer,
-        history:target.history,blend,result,meta,previous:family.records.map(record=>record.rootID)},api,report));
+        history:target.history,blend,result,meta,preview:previewState,previous:family.records.map(record=>record.rootID)},api,report));
       output=composition.layer;
       applied.push({docID:target.doc.id,originID:family.origin,layerID:output.id,rootID:composition.root.id,
         encoding:target.info.starEncoding,mode:blend,depth:target.doc.bitsPerChannel});
