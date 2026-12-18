@@ -497,8 +497,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       }
       if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) return;
       const request=starRequest(target);
-      if(basisKey(target)) request[basisMode(target)+'Basis']=true;
-      if(request.packed16 && request.reductionBasis && target.options.glow.enabled) request.basisChanges=true;
+      const key=basisKey(target);
+      if(key) request[basisMode(target)+'Basis']=true;
+      if(request.packed16 && request.reductionBasis && (target.options.glow.enabled || !usableBasis(target,key)))
+        request.basisChanges=true;
       const result=await process(request,target);
       if(!result) return;
       forgetClosedPreview();

@@ -57,7 +57,7 @@ def prepare_host(folder, out, size=768, glow=False, vary_glow=False, region=Fals
                 basis = star_basis(pixels, settings, cache)
             for end in (0, 1):
                 star_basis_band(pixels, cache, basis, end, slice(None)).tofile(out/f'end-{end}.u16')
-            if glow:
+            if not vary_glow:
                 for y in range(0, size, 512):
                     changed = star_basis_changes(pixels, cache, basis, slice(y, y+512))
                     raw = b'\xff'*4 if changed is None else len(changed).to_bytes(4, 'little')+changed.tobytes()

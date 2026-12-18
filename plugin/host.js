@@ -208,16 +208,23 @@ async function readStarBasis(image,meta,api,isCurrent,neutral=false,exact=null) 
         low[j++]=src[i];low[j++]=src[i+1];low[j++]=src[i+2];
       }
       exact[y/stripe]=null;
-      const high=low.slice();
+      // Reduction without glow has a native zero endpoint. Only rebuild
+      // the high layer in that case, using the exact buffer for its base.
+      const high=neutral?low:low.slice();
       let prior=-1;
       for(let i=0;i<n;i++) {
         const index=ids[i*4],offset=index*3,from=i*8+2;
         if(index<=prior || index>=count) return null;
         prior=index;
-        for(let c=0;c<3;c++) {low[offset+c]=values[from+c];high[offset+c]=values[from+c+3];}
+        for(let c=0;c<3;c++) {
+          if(!neutral) low[offset+c]=values[from+c];
+          high[offset+c]=values[from+c+3];
+        }
       }
-      bands[0].push({y,rows,raw:low});bands[1].push({y,rows,raw:high});
+      if(!neutral) bands[0].push({y,rows,raw:low});
+      bands[1].push({y,rows,raw:high});
     }
+    if(neutral) bands[0]=null;
     return bands;
   }
   if(neutral) bands[0]=null;

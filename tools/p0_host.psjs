@@ -118,7 +118,8 @@ async function exercise() {
     ['input.f32','exact-35.u16','exact-70.u16','exact-70.f32','end-0.u16','end-1.u16'];
   for(const name of files)
     disk[name]=await (await fs.getEntryWithUrl(root+'/'+name)).read({format:storage.formats.binary});
-  if(glow) for(let y=0;y<doc.height;y+=512) {
+  const changes=!interval && !signed;
+  if(changes) for(let y=0;y<doc.height;y+=512) {
     const name='changes-'+y+'.bin';
     disk[name]=await (await fs.getEntryWithUrl(root+'/'+name)).read({format:storage.formats.binary});
   }
@@ -175,7 +176,7 @@ async function exercise() {
   } else check(report.upload.diff.max===0 && packed.bytes<=legacy.bytes/2,'Equivalent PS16 upload');
   meta.sourceKey='P0:'+history;meta.layerID=stars.id;meta.starEncoding=host.starEncoding(doc,stars);
   const bg={doc,layer:sky,key:history};
-  const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:!signed,basisChanges:glow && amount===35});
+  const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:!signed,basisChanges:changes && amount===35});
   let state=null,preview=null,referenceBands;
   async function show(amount) {
     state=await host.canvasStarPreview(state,amount?result(amount):null,meta,bg,blend,api,noop,current,
@@ -221,9 +222,10 @@ async function exercise() {
   const neutral=!glow && (!interval || interval[0]===0);
   const before=report.reads,t0=Date.now();
   const bands=await host.readStarBasis('exact-35',meta,api,current,neutral,referenceBands);
-  if(glow) {
+  if(changes) {
     check(report.changeBytes>0,'Changed pixels fetched');
-    for(let end=0;end<=1;end++) {
+    if(neutral) check(bands[0]===null,'Native zero endpoint');
+    for(let end=neutral?1:0;end<=1;end++) {
       const raw=new Uint16Array(disk['end-'+end+'.u16']);
       for(const part of bands[end]) {
         const offset=part.y*meta.width*3;

@@ -679,6 +679,23 @@ test('sparse endpoints restore the exact untouched RGB and both changed colors a
   assert.deepEqual(exact,[null,null]);
 });
 
+test('reduction-only changes keep a native zero endpoint and reconstruct just the high one',async()=>{
+  const h=setup(),meta={...h.meta,width:4,height:1};
+  const read=async api=>h.host.readStarBasis('id',meta,api,()=>true,true,[new Uint16Array(16).fill(123)]);
+  const buffer=new ArrayBuffer(20);
+  new Uint32Array(buffer).set([1,2]);
+  new Uint16Array(buffer).set([333,444,555,1,2,3],4);
+  const [low,high]=await read(async()=>buffer);
+  assert.equal(low,null);
+  assert.deepEqual(Array.from(high[0].raw),[123,123,123,123,123,123,1,2,3,123,123,123]);
+  const fallback=await read(async path=>{
+    if(path.includes('end=changes')) return new Uint32Array([0xffffffff]).buffer;
+    assert.match(path,/end=1/);return new Uint16Array(12).fill(314).buffer;
+  });
+  assert.equal(fallback[0],null);
+  assert.ok(fallback[1][0].raw.every(x=>x===314));
+});
+
 test('dense endpoints use ordinary full bands and bad sparse offsets never reach PS',async()=>{
   const h=setup(),meta={...h.meta,width:5,height:2};
   const read=(api,current=()=>true)=>h.host.readStarBasis('id',meta,api,current,false,[new Uint16Array(40)]);
