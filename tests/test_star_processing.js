@@ -328,6 +328,42 @@ test('reduction changes only reuse the last exact halo and refresh both endpoint
   assert.equal(h.calls.quick.length,2);
 });
 
+test('resuming a gesture while refining waits for the latest quiet interval before restarting',async()=>{
+  const h=await reductionHarness({glow:true});
+  h.drag(.51);await h.tick(180);
+  assert.equal(h.calls.jobs.length,2);
+  h.drag(.52);await h.tick(150);
+  assert.equal(h.jobs.get('job2').cancel,true);
+  assert.equal(h.calls.jobs.length,2);
+  for(const strength of [.62,.67,.72,.77]) {
+    h.drag(strength);await h.tick(150);
+    assert.equal(h.calls.jobs.length,2);
+    assert.equal(h.calls.quick.at(-1).strength,strength);
+  }
+  assert.equal([...h.timers.values()].filter(t=>t.delay===180).length,1);
+  await h.tick(180);
+  assert.equal(h.jobs.get('job3').request.settings.reduction.strength,.77);
+  await h.complete('job3');
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob3');
+  assert.deepEqual(h.calls.installed,['resultjob1','resultjob3']);
+});
+
+test('clearing the source while the previous exact result is being shown releases the preview',async()=>{
+  const h=processingHarness(),gate=deferred(),show=h.host.canvasStarPreview;
+  h.host.canvasStarPreview=async(...args)=>{
+    if(args[1]) {
+      await gate.promise;
+      if(!args.at(-1)())throw Object.assign(Error('stale'),{stale:true});
+    }
+    return show(...args);
+  };
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  h.emit('processSource','change',null);await h.tick(180);
+  gate.resolve();await h.flush();await h.tick(180);
+  assert.equal(h.ui.previewDocumentID(),undefined);
+  assert.equal(h.images.size,0);
+});
+
 test('apply during a fast frame computes the exact selected settings and never writes an endpoint',async()=>{
   const h=await reductionHarness({glow:true});let applied;
   const apply=h.host.applyStarResult;
@@ -463,7 +499,8 @@ test('clearing selection waits for canceled worker before freeing input and clos
 test('changes while creating a job cancel the returned old job rather than publishing stale work',async()=>{
   const h=processingHarness();h.createGate=deferred();const gate=h.createGate;await h.enableGlow();
   h.emit('process_glow_strength_range','input',2);gate.resolve();await h.flush();
-  assert.equal(h.jobs.get('job1').cancel,true);assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.jobs[1].request.settings.glow.strength,2);
+  assert.equal(h.jobs.get('job1').cancel,true);assert.equal(h.calls.jobs.length,1);
+  await h.tick(180);assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.jobs[1].request.settings.glow.strength,2);
   h.finish('job2');await h.tick(150);assert.equal(h.calls.native.at(-1).result.image,'resultjob2');assert.deepEqual(h.calls.unsafeDeletes,[]);
 });
 

@@ -10,7 +10,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   let meta=null,last=null,desired=null,timer=null,previewState=null,worker=null,jobID=null;
   let paused=false,modalBusy=false,compositionVersion=0,compositionKey=null,nativeQueue=Promise.resolve(),failedKey=null,runningKey=null;
   let displayed=null,compositionError=null,selectionError=null,canceling=null,pendingResultKey=null;
-  let warming=null,quickPending=null,quickRunning=false;
+  let warming=null,quickPending=null,quickRunning=false,settled=false;
   let strengthControl='reduction';
   const applied=[];
   function related(doc,source) {
@@ -171,7 +171,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   }
   function invalidateSelection(error) {
     selectionError=error.message || String(error);compositionError=null;
-    ++compositionVersion;compositionKey=null;clearTimeout(timer);cancel();
+    ++compositionVersion;compositionKey=null;clearPending();cancel();
     updateActions();previewHint();status(selectionError,true);
   }
   function settingsHint(options=settings()) {
@@ -219,6 +219,15 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const id=canceling=jobID;
     api('/jobs/'+id,undefined,false,'DELETE').catch(()=>{if(canceling===id) canceling=null;});
   }
+  function clearPending() {
+    clearTimeout(timer);settled=false;
+  }
+  function onSettled() {
+    // The last quiet interval can finish while a canceled job is still
+    // releasing its input. A newer gesture invalidates this flag immediately.
+    settled=true;
+    startWorker();
+  }
   function parameterChanged() {
     // A slider never changes a layer selection. Revalidate the revision before
     // processing and publishing, not by rebuilding every picker per input.
@@ -231,7 +240,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(next.key===desired.key) {desired=next;return;}
     for(const name of ['reduction','glow'])
       if(next.options[name].enabled && next.options[name].strength!==desired.options[name].strength) strengthControl=name;
-    desired=next;failedKey=null;cancel();clearTimeout(timer);
+    desired=next;failedKey=null;cancel();clearPending();
     if(pendingResultKey && !last?.presented) {
       ++compositionVersion;compositionKey=displayed?.composition ?? null;
       pendingResultKey=null;
@@ -244,16 +253,17 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     }
     quickPreview(next);
     previewHint();
-    timer=setTimeout(startWorker,180);
+    timer=setTimeout(onSettled,180);
   }
   function schedule() {
-    clearTimeout(timer);
     settingsHint();
     if(isUpdatingPickers() || paused || isBusy() || currentPage()!=='process') return;
+    clearPending();
     try {
       const next=value('processSource')==null?null:selection();
       if(next?.key!==desired?.key) {
         desired=next;failedKey=null;cancel();
+        if(!next) {++compositionVersion;compositionKey=null;pendingResultKey=null;}
         if(next?.enabled) status('参数已变化，正在准备全分辨率预览；当前画面仍为原合成或上次结果。');
       }
       else desired=next;
@@ -262,8 +272,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       selectionError=null;
       compose();updateActions();previewHint();
       if(desired && (desired.enabled && last?.key!==desired.key || !desired.enabled && (meta || last)))
-        if(desired.key!==failedKey) timer=setTimeout(startWorker,180);
-      if(!desired && (meta || last || previewState)) timer=setTimeout(startWorker,180);
+        if(desired.key!==failedKey) timer=setTimeout(onSettled,180);
+      if(!desired && (meta || last || previewState || worker)) timer=setTimeout(onSettled,180);
     } catch(e) {invalidateSelection(e);}
   }
   function defaults() {
@@ -355,38 +365,39 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     } finally {jobID=null;canceling=null;}
   }
   function startWorker() {
-    if(worker || paused || selectionError || isBusy()) return;
+    if(worker || !settled || paused || selectionError || isBusy() || currentPage()!=='process') return;
+    settled=false;
     worker=render().catch(e=>{failedKey=runningKey;if(!selectionError && currentPage()==='process' && desired?.key===runningKey) {status(e.message || String(e),true);previewHint();}}).finally(()=>{
       worker=null;
-      if(!paused && !selectionError && currentPage()==='process' && desired?.enabled && last?.key!==desired.key && desired.key!==failedKey) timer=setTimeout(startWorker,180);
+      if(settled && (!desired || desired.key!==failedKey)) startWorker();
     });
   }
   async function render() {
-    while(!paused && !selectionError && currentPage()==='process' && desired) {
+    if(desired) {
       const target=desired;
       runningKey=target.key;
       if(target.doc.activeHistoryState.id!==target.history) {schedule();return;}
       if(!target.enabled) {await clearImages();return;}
       if(last?.key===target.key) return;
       await ensureService();
-      if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) continue;
+      if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) return;
       if(meta?.sourceKey!==target.info.sourceKey) {
         await clearImages();
-        if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) continue;
+        if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) return;
         status('正在读取完整星点图层…');
         meta=await native(()=>host.core.executeAsModal(()=>{
           if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) return null;
           return uploadSource(target);
         },{commandName:'读取完整星点图层'}));
-        if(meta===null) continue;
+        if(meta===null) return;
         meta.sourceKey=target.info.sourceKey;
       }
-      if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) continue;
+      if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) return;
       const request=starRequest(target);
       if(basisKey(target)) request[basisMode(target)+'Basis']=true;
       const result=await process(request,target.key);
-      if(!result) continue;
-      if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) {await remove(result.image);continue;}
+      if(!result) return;
+      if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) {await remove(result.image);return;}
       if(target.doc.activeHistoryState.id!==target.history) {await remove(result.image);schedule();return;}
       const previous=last;
       last={key:target.key,sourceKey:target.info.sourceKey,encoding:target.info.starEncoding,result};
@@ -469,9 +480,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       }));
       applied.push({docID:doc.id,originID:family.origin,rootID:root.id});
     },
-    pageChanged(){if(currentPage()!=='process'){clearTimeout(timer);++compositionVersion;compositionKey=null;cancel();}else schedule();},
+    pageChanged(){if(currentPage()!=='process'){clearPending();++compositionVersion;compositionKey=null;cancel();}else schedule();},
     sync(next,old){if(next?.id!==old?.id || next?.history!==old?.history) schedule();},
-    async pause(){paused=true;clearTimeout(timer);++compositionVersion;compositionKey=null;cancel();await worker;await nativeQueue;},
+    async pause(){paused=true;clearPending();++compositionVersion;compositionKey=null;cancel();await worker;await nativeQueue;},
     resume(){paused=false;schedule();}};
 }
 module.exports={setup};
