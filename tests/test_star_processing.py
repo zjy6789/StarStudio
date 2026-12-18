@@ -425,6 +425,75 @@ def test_full_resolution_gaussian_matches_finite_reflected_filter(sigma, channel
     np.testing.assert_allclose(actual, expected, rtol=0, atol=5e-7)
 
 
+def test_sparse_glow_selection_survives_only_diffusion_and_strength_edits(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+
+    image = np.zeros((519, 511, 4), np.float32)
+    image[..., 3] = 1
+    image[::7, ::19, :3] = [.96, .54, .23]
+    image[-1, -1, :3] = 1
+    cache = stars.processing_source({}, 'real')
+    settings = dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=2))
+    calls = []
+
+    def select(*args, **kwargs):
+        calls.append(True)
+        return glow_source(*args, **kwargs)
+
+    monkeypatch.setattr(stars, 'glow_source', select)
+    process_stars(image, settings, tmp_path, cache=cache)
+    settings['glow']['radius'] = 5.5
+    settings['glow']['strength'] = 2
+    radius = process_stars(image, settings, tmp_path, cache=cache)[0]
+    settings['glow']['spread'] = .8
+    spread = process_stars(image, settings, tmp_path, cache=cache)[0]
+    assert len(calls) == 1
+    for tool, key, value in [('glow', 'upper', .95), ('glow', 'lower', .05), ('glow', 'softness', .01),
+                             ('reduction', 'strength', .65)]:
+        settings[tool][key] = value
+        process_stars(image, settings, tmp_path, cache=cache)
+    assert len(calls) == 5
+    stars.processing_source(cache, 'new')
+    process_stars(image, settings, tmp_path, cache=cache)
+    assert len(calls) == 6
+    for value, candidate in ((.35, radius), (.8, spread)):
+        settings = dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=5.5, strength=2, spread=value))
+        np.testing.assert_array_equal(candidate, process_stars(image, settings, tmp_path)[0])
+
+
+def test_dense_glow_selection_does_not_keep_a_second_image(tmp_path):
+    image = np.ones((294, 921, 4), np.float32)
+    image[20:] = 0
+    image[..., 3] = 1
+    cache = {}
+    process_stars(image, dict(glow=dict(enabled=True, radius=1)), tmp_path, cache=cache)
+    assert not cache['glow'].get('selected')
+
+
+def test_interrupted_sparse_restore_discards_the_partial_glow(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+
+    image = np.zeros((517, 513, 4), np.float32)
+    image[..., 3] = .65
+    image[0, 0] = image[-1, -1] = [.6, .43, 1, .7]
+    cache = {}
+    settings = dict(glow=dict(enabled=True, radius=1))
+    process_stars(image, settings, tmp_path, cache=cache)
+    settings['glow']['radius'] = 2
+    restore = stars._restore_glow_source
+
+    def interrupt(rgb, blocks, canceled):
+        checks = iter([False, True])
+        return restore(rgb, blocks, lambda: next(checks))
+
+    monkeypatch.setattr(stars, '_restore_glow_source', interrupt)
+    with pytest.raises(InterruptedError):
+        process_stars(image, settings, tmp_path, cache=cache)
+    assert 'glow' not in cache
+    np.testing.assert_array_equal(process_stars(image, settings, tmp_path, cache=cache)[0],
+                                  process_stars(image, settings, tmp_path)[0])
+
+
 def test_glow_cache_reuses_strength_and_invalidates_upstream(tmp_path, monkeypatch):
     calls = []
     def blur(source, sigma, **kwargs):

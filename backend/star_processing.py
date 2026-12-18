@@ -281,7 +281,7 @@ def reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled=lambda: Fa
     _pixel_blocks(rgb.shape, 262144, block, canceled)
 
 
-def glow_source(rgb, lower, upper, softness, alpha=None, canceled=lambda: False):
+def glow_source(rgb, lower, upper, softness, alpha=None, canceled=lambda: False, *, selected_blocks=None):
     """KinoBloom quadratic soft knee in document values, before diffusion."""
     def weights(peak):
         rq = np.clip(peak-lower+softness, 0, 2*softness)
@@ -306,10 +306,28 @@ def glow_source(rgb, lower, upper, softness, alpha=None, canceled=lambda: False)
                 selected *= alpha[area].reshape(-1, 1)[ids]
             source[area].fill(0)
             source[area].reshape(flat.shape)[ids] = selected
+            if selected_blocks is not None and ids.size*25 <= peak.size:
+                selected_blocks[area.start] = (ids.astype(np.int32), selected)
+                return
         else:
             np.multiply(pixels, weights(peak)[..., None], out=source[area])
             if alpha is not None:
                 source[area] *= alpha[area]
+        if selected_blocks is not None:
+            selected_blocks[area.start] = None
+
+    _pixel_blocks(rgb.shape, 262144, block, canceled)
+    return source
+
+
+def _restore_glow_source(rgb, blocks, canceled):
+    source = np.empty_like(rgb, order='C')
+
+    def block(area):
+        ids, values = blocks[area.start]
+        out = source[area].reshape(-1, source.shape[-1])
+        out.fill(0)
+        out[ids] = values
 
     _pixel_blocks(rgb.shape, 262144, block, canceled)
     return source
@@ -634,7 +652,8 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
 def _glow_key(settings, scale=1.):
     glow = settings['glow']
     upstream = json.dumps({name: settings.get(name, {}) for name in ('coma', 'reduction', 'curve', 'color')}, sort_keys=True)
-    return (upstream, glow['radius']*scale, glow['lower'], glow['upper'], glow['softness'], glow['spread'])
+    selection = (upstream, scale, glow['lower'], glow['upper'], glow['softness'])
+    return (selection, glow['radius']*scale, glow['spread'])
 
 
 def preview_region(image, box, settings, workdir, cache, canceled):
@@ -783,8 +802,19 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         else:
             if cache is not None:
                 cache.pop('glow', None)
+            # Only diffusion changes can reuse the pre-blur RGB samples.
+            # Independent blocks keep at most 4% of 25M pixels, 16 bytes each.
+            selected = cached.get('selected') if cached and not _display and cached['key'][0] == key[0] else None
             cached = None
-            source = glow_source(rgb, lower, upper, softness, None if opaque else alpha, canceled)
+            if selected:
+                source = _restore_glow_source(rgb, selected, canceled)
+            else:
+                if cache is not None and not _display and rgba and rgb.shape[0]*rgb.shape[1] <= 25_000_000:
+                    selected = {}
+                source = glow_source(rgb, lower, upper, softness, None if opaque else alpha, canceled,
+                                     selected_blocks=selected)
+                if selected and any(value is None for value in selected.values()):
+                    selected = None
             if _display and _use_cosine(source.shape, radius, spread):
                 halo = _display_glow(source, radius, spread, canceled)
             else:
@@ -799,7 +829,7 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             del source
             check_cancel(canceled)
             if cache is not None:
-                cache['glow'] = {'key': key, 'halo': halo}
+                cache['glow'] = {'key': key, 'halo': halo, 'selected': selected}
         apply_glow(rgb, halo, strength, canceled)
     progress(.95)
     check_cancel(canceled)
