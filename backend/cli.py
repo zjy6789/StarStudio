@@ -1,0 +1,149 @@
+"""Offline Star Studio P0 tools. No Photoshop, network or engine execution."""
+import argparse
+from hashlib import sha256
+from importlib import metadata
+from importlib.util import find_spec
+import json
+from pathlib import Path
+import sys
+from time import perf_counter
+import uuid
+
+from .paths import ROOT, siril_path
+from .star_parameters import SPEC
+from .cli_files import inspect_path, InvalidInput, UsageError
+
+
+VERSION = json.loads((ROOT/'plugin/manifest.json').read_text(encoding='utf8'))['version']
+COMMANDS = dict(info='查询可用能力和参数', doctor='只读检查本机依赖与可选引擎',
+                inspect='读取单图或目录的 RAW / TIFF 元数据',
+                benchmark='比较冷算、复用、改变强度、半径及换源的离线时间',
+                compare='为黑底 RGB16 星点 TIFF 输出缩星候选和相同位置的原像素对照')
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise UsageError('参数错误，请使用 --help 查看命令格式。')
+
+
+def parser():
+    common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
+    common.add_argument('--json', action='store_true', help='标准输出只写一个 JSON 对象')
+    common.add_argument('--dry-run', action='store_true', help='仅检查参数与输入，不运行算法或生成文件')
+    common.add_argument('--progress', action='store_true', help='进度以 JSON 行写入标准错误')
+    root = Parser(prog='starstudio', description='Star Studio 本地工具，不启动 Photoshop。', parents=[common],
+                  allow_abbrev=False)
+    operations = root.add_subparsers(dest='command', required=True)
+    for cmd, help_text in COMMANDS.items():
+        p = operations.add_parser(cmd, help=help_text, description=help_text, parents=[common], allow_abbrev=False)
+        if cmd == 'info':
+            p.add_argument('--parameters', action='store_true', help='附加完整参数规格')
+        if cmd in ('inspect', 'compare', 'benchmark'):
+            p.add_argument('input', type=Path, help='输入照片或星点文件，inspect 也可用目录')
+        if cmd in ('compare', 'benchmark'):
+            p.add_argument('--encoding', choices=['black'], required=True, help='明确声明输入为已显影的黑底星点层')
+            p.add_argument('--crop', nargs=4, type=int, metavar=('X', 'Y', 'W', 'H'), help='原图左上角坐标和宽高，默认中央 512×512')
+            for name, tool, key in [('radius','reduction','radius'), ('threshold','reduction','threshold'),
+                                    ('protect','reduction','protect'), ('glow','glow','strength'), ('glow-radius','glow','radius')]:
+                spec = SPEC['tools'][tool]['parameters'][key]
+                default = '默认关闭' if name == 'glow' else f"默认 {spec['default']}"
+                p.add_argument('--'+name, type=float, help=f"{spec['label']} {spec['min']}..{spec['max']}，{default}")
+        if cmd == 'compare':
+            p.add_argument('--output', type=Path, required=True, help='全新目录，父目录必须存在')
+            p.add_argument('--strengths', type=float, nargs='+', default=[.15, .35, .55],
+                           help='缩星强度 0..1，默认 0.15 0.35 0.55')
+        if cmd == 'benchmark':
+            p.add_argument('--second', type=Path, help='同尺寸与 ICC 的第二张星点图')
+            p.add_argument('--full', action='store_true', help='按带测试全图，默认只测原像素裁切')
+    return root
+
+
+def doctor():
+    from .starnet_install import discover_starnet
+    deps = {}
+    for name, module in [('numpy','numpy'), ('Pillow','PIL'), ('scipy','scipy'), ('tifffile','tifffile'),
+                         ('opencv-python-headless','cv2'), ('ExifRead','exifread'), ('rawpy','rawpy')]:
+        try:
+            deps[name] = metadata.version(name) if find_spec(module) else None
+        except metadata.PackageNotFoundError:
+            deps[name] = None
+    engine = discover_starnet()
+    starnet = dict(found=bool(engine.get('executable')), product=engine.get('product'),
+                   licenseFile=bool(engine.get('installation', {}).get('licensePath')), consent='notChecked')
+    return dict(python=sys.version.split()[0], isolated=sys.prefix != sys.base_prefix,
+                dependencies=deps, optional=dict(sirilFound=siril_path().is_file(), starNet=starnet))
+
+
+def execute(args, result):
+    def progress(done, total):
+        if args.progress:
+            print(json.dumps(dict(requestId=result['requestId'], unit='rows', done=done, total=total)),
+                  file=sys.stderr, flush=True)
+
+    if args.command == 'info':
+        result.update(commands=COMMANDS, requiresPhotoshop=False, parameterVersion=SPEC['version'],
+                      scanInput='black, upright, single, uncompressed, tagged chunky RGB16 TIFF')
+        if args.parameters:
+            result['parameters'] = SPEC['tools']
+    elif args.command == 'doctor':
+        result.update(doctor())
+        if not all(result['dependencies'].values()):
+            raise ImportError('Missing dependency')
+    elif args.command == 'inspect':
+        result.update(inspect_path(args.input))
+        if 'unreadable_or_unsupported' in result['compatibilityIssues']:
+            raise InvalidInput('部分文件不受支持或无法读取，请检查 files。')
+    else:
+        from .cli_stars import run_scan
+        run_scan(args, result, progress)
+
+
+def main(argv=None):
+    started = perf_counter()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    digest = sha256()
+    for path in ('backend/star_processing.py', 'backend/star_parameters.py', 'plugin/star-parameters.json'):
+        digest.update((ROOT/path).read_bytes())
+    result = dict(schemaVersion=1, cliVersion=1, coreVersion=VERSION, starCoreSha256=digest.hexdigest(),
+                  parameterVersion=SPEC['version'], requestId=uuid.uuid4().hex,
+                  ok=False, outputs=[], warnings=[], timings={}, cache={}, error=None, nextActions=[])
+    code = 0
+    try:
+        args = parser().parse_args(argv, namespace=argparse.Namespace(json=False, dry_run=False, progress=False))
+        result.update(command=args.command, dryRun=args.dry_run)
+        execute(args, result)
+        result['ok'] = True
+    except (Exception, KeyboardInterrupt) as exc:
+        if isinstance(exc, (KeyboardInterrupt, InterruptedError)):
+            code, reason, msg = 130, 'CANCELED', '已取消，未发布未完成的候选。'
+        elif isinstance(exc, UsageError):
+            code, reason, msg = 2, 'ARGUMENT', str(exc)
+        elif isinstance(exc, ImportError):
+            code, reason, msg = 4, 'DEPENDENCY', '项目环境缺少可用依赖，请检查 doctor。'
+        elif isinstance(exc, FileExistsError):
+            code, reason, msg = 5, 'OUTPUT_CONFLICT', '请选择已存在父目录下的全新输出目录。'
+        elif isinstance(exc, (ValueError, FileNotFoundError, IndexError)):
+            code, reason, msg = 3, 'INPUT', '输入不兼容，请检查图像格式、参数与坐标。'
+            if isinstance(exc, InvalidInput):
+                msg = str(exc)
+        elif isinstance(exc, OSError):
+            code, reason, msg = 5, 'IO', '读写失败，请检查文件是否可用、空间是否足够。'
+        else:
+            code, reason, msg = 6, 'PROCESSING', '计算失败，请核对环境和输入。'
+        result['error'] = dict(code=reason, message=msg, retryable=reason in ('IO','CANCELED'))
+        result['nextActions'] = {2:['--help'], 3:['inspect','info --parameters'], 4:['doctor'],
+                                 5:['checkOutput'], 6:['doctor'], 130:['retry']}[code]
+    result['timings']['totalMs'] = round((perf_counter()-started)*1000, 3)
+    if '--json' in argv:
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    elif code:
+        print(result['error']['message'], file=sys.stderr)
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+    return code
+
+
+if __name__ == '__main__':
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding='utf8')
+    sys.exit(main())

@@ -1,0 +1,226 @@
+from hashlib import sha256
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+import numpy as np
+from PIL import ImageCms
+import pytest
+import tifffile
+
+from backend.cli import main
+from backend.cli_files import star_input
+from backend.server import Handler, Store
+from backend.star_processing import process_stars
+
+
+@pytest.fixture
+def source(tmp_path):
+    path = tmp_path/'带 空格的星点.tif'
+    data = np.random.default_rng(5).integers(0, 65536, (539, 273, 3), dtype=np.uint16)
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    tifffile.imwrite(path, data, photometric='rgb', metadata=None, iccprofile=icc)
+    return path
+
+
+def cli(cap, *args, code=0):
+    actual = main([str(a) for a in args]+['--json'])
+    out, err = cap.readouterr()
+    assert actual == code, (out[-500:], err[-500:])
+    assert len(out.splitlines()) == 1
+    record = json.loads(out)
+    assert record['ok'] == (code == 0)
+    assert record['schemaVersion'] == 1 and record['requestId']
+    if code:
+        assert record['error']['code'] and record['nextActions']
+        assert record['outputs'] == []
+    return record
+
+
+def compare(source, path):
+    return 'compare', source, '--encoding', 'black', '--output', path
+
+
+def test_cli_offline_discovery_is_independent_of_workdir_and_does_not_start_a_service(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    for op in ('info', 'doctor'):
+        proc = subprocess.run([sys.executable, '-B', str(root/'tools/starstudio.py'), '--json', op, '--dry-run'],
+                              cwd=tmp_path, capture_output=True, timeout=15)
+        assert proc.returncode == 0, proc.stderr
+        data = json.loads(proc.stdout)
+        assert data['ok'] and data['dryRun'] and len(data['starCoreSha256']) == 64
+        assert 'token' not in proc.stdout.decode().lower()
+        assert str(root) not in proc.stdout.decode()
+        if op == 'doctor':
+            assert data['optional']['starNet']['consent'] == 'notChecked'
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_info_includes_default_units_and_inspection_shares_the_input_check(capsys, source, tmp_path):
+    spec = cli(capsys, 'info', '--parameters')
+    assert spec['parameters']['reduction']['parameters']['strength']['default'] == .35
+    assert spec['parameters']['glow']['parameters']['radius']['unit'] == 'px'
+    row = cli(capsys, 'inspect', source)['files'][0]
+    assert row['width'] == 273 and row['bits'] == 16 and not row['starInputIssues']
+    assert row['capture']['captured'] is None
+    with star_input(source) as (pixels, profile, header):
+        assert not pixels.flags.writeable
+        assert header['icc']['sha256'] == sha256(profile).hexdigest()
+    (tmp_path/'broken.tif').write_bytes(b'not a photo')
+    results = cli(capsys, 'inspect', tmp_path, code=3)
+    assert results['count'] == 2 and 'unreadable_or_unsupported' in results['compatibilityIssues']
+    assert str(tmp_path) not in json.dumps(results, ensure_ascii=False)
+
+
+@pytest.mark.parametrize('problem', ['untagged', 'rgba', 'gray', 'multi', 'rotated', 'float', 'compressed'])
+def test_star_input_cannot_be_silently_converted(capsys, source, problem, tmp_path):
+    with tifffile.TiffFile(source) as f:
+        profile = f.pages[0].tags.valueof(34675)
+    photo = tmp_path/'other.tif'
+    shape = (4, 8, 4 if problem == 'rgba' else 3)
+    pixels = np.ones(shape if problem != 'gray' else (4, 8), dtype=np.float32 if problem=='float' else np.uint16)
+    tifffile.imwrite(photo, pixels, iccprofile=None if problem=='untagged' else profile,
+                     photometric='minisblack' if problem=='gray' else 'rgb', metadata=None,
+                     compression='deflate' if problem=='compressed' else None,
+                     extratags=[(274, 'H', 1, 3, False)] if problem=='rotated' else [])
+    if problem == 'multi':
+        tifffile.imwrite(photo, pixels, photometric='rgb', append=True)
+    row = cli(capsys, 'inspect', photo)['files'][0]
+    assert row['starInputIssues']
+    failure = cli(capsys, *compare(photo, tmp_path/'dest'), '--dry-run', code=3)
+    assert row['starInputIssues'][0] in failure['error']['message']
+    assert not (tmp_path/'dest').exists()
+
+
+def test_offline_dry_run_and_cancellation_never_publish_or_overwrite(capsys, source, tmp_path, monkeypatch):
+    from backend import cli_stars
+    before = source.read_bytes()
+    out = tmp_path/'候选 1'
+    args = compare(source, out)
+    def canceled(*args, **kwargs):
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(cli_stars, 'process_stars', canceled)
+    dry = cli(capsys, *args, '--dry-run')
+    assert dry['outputs'] == [] and dry['pixelBytes'] > 0 and not out.exists()
+    cli(capsys, *args, code=130)
+    assert list(tmp_path.iterdir()) == [source]
+    out.mkdir()
+    (out/'v01.tif').write_bytes(b'personal')
+    for dest in [out, source, tmp_path, tmp_path/'missing'/'other']:
+        cli(capsys, *compare(source, dest), code=5)
+    assert (out/'v01.tif').read_bytes() == b'personal' and source.read_bytes() == before
+
+
+def test_rejects_output_claimed_by_another_writer_before_publish(capsys, source, tmp_path, monkeypatch):
+    from backend import cli_stars
+    out = tmp_path/'new'
+    render = cli_stars._render
+    def competing(*args, **kwargs):
+        render(*args, **kwargs)
+        out.mkdir()
+        (out/'v01.tif').write_bytes(b'owned')
+    monkeypatch.setattr(cli_stars, '_render', competing)
+    cli(capsys, *compare(source, out), code=5)
+    assert (out/'v01.tif').read_bytes() == b'owned'
+    assert not list(tmp_path.glob('.starstudio-*'))
+
+
+def test_bad_arguments_have_stable_exit_codes(capsys, source, tmp_path):
+    out = tmp_path/'output'
+    cli(capsys, 'compare', source, '--output', out, code=2)
+    cli(capsys, 'benchmark', source, '--encoding', 'black', '--full', '--crop', 0, 0, 10, 10, code=2)
+    for args in [('--strengths', 'nan'), ('--glow-radius', 2), ('--radius', 8.2), ('--crop', 273, 0, 3, 2)]:
+        cli(capsys, *compare(source, out), *args, code=2)
+    assert not out.exists()
+
+
+def test_compare_handles_deep_unicode_paths_and_progress_on_stderr(capsys, source, tmp_path):
+    directory = tmp_path.joinpath(*(['深层 带空格照片目录 0123456789']*12))
+    directory.mkdir(parents=True)
+    photo = directory/source.name
+    photo.write_bytes(source.read_bytes())
+    out = directory/'星点 候选'
+    assert len(str(photo.resolve())) > 260
+    assert main(['--json', *map(str, compare(photo, out)), '--strengths', '.32', '--progress']) == 0
+    stdout, stderr = capsys.readouterr()
+    result = json.loads(stdout)
+    assert result['outputs'] and (out/'comparison.tif').exists()
+    events = [json.loads(s) for s in stderr.splitlines()]
+    assert all(x['requestId'] == result['requestId'] for x in events)
+    assert events[-1]['done'] == events[-1]['total'] == 539
+
+
+def test_benchmark_reports_actual_stage_reuse_and_invalidation(capsys, source):
+    result = cli(capsys, 'benchmark', source, '--encoding', 'black', '--crop', 16, 210, 100, 71, '--glow', .75)
+    assert result['timingScope'] == 'offline-region'
+    assert result['runs'][0]['channelSum'] == result['runs'][1]['channelSum']
+    assert [tuple(x['hits'].values()) for x in result['runs']] == [(0,0), (1,1), (1,0), (0,0), (0,0)]
+    assert result['outputs'] == []
+
+
+@pytest.mark.parametrize('glow', [False, True])
+def test_full_cli_candidates_match_direct_calculation_across_bands(capsys, source, tmp_path, glow):
+    before = source.read_bytes()
+    out = tmp_path/'三个 对照'
+    args = ['--glow', .6, '--glow-radius', 2] if glow else []
+    r = cli(capsys, *compare(source, out), '--crop', 10, 180, 210, 190, *args)
+    assert set(p.name for p in out.iterdir()) == set(r['outputs'])
+    assert len(r['runs']) == 3 and r['runs'][0]['bands'] == 3
+    assert json.loads((out/'report.json').read_text(encoding='utf8'))['hashes'] == r['hashes']
+    assert r['inputHashes'] == [sha256(before).hexdigest()]
+    reference = tifffile.imread(source).astype(np.float32)/65535
+    crops = [tifffile.imread(source)[180:370, 10:220]]
+    for row in r['runs']:
+        generated = out/(row['id']+'.tif')
+        assert sha256(generated.read_bytes()).hexdigest() == r['hashes'][generated.name]
+        expected, _ = process_stars(reference, row['settings'], tmp_path)
+        raw = np.floor(expected.astype(np.float64)*65535+.5).astype(np.uint16)
+        with tifffile.TiffFile(generated) as f:
+            assert r['input']['icc']['sha256'] == sha256(f.pages[0].tags.valueof(34675)).hexdigest()
+            np.testing.assert_array_equal(f.asarray(), raw)
+        crops.append(tifffile.imread(out/(row['id']+'-crop.tif')))
+        np.testing.assert_array_equal(crops[-1], raw[180:370, 10:220])
+    np.testing.assert_array_equal(tifffile.imread(out/'comparison.tif'), np.concatenate(crops, axis=1))
+    assert source.read_bytes() == before
+
+
+def test_http_formal_job_matches_banded_cli_at_ps16_precision(capsys, tmp_path, source):
+    out = tmp_path/'compare'
+    result = cli(capsys, *compare(source, out), '--strengths', .39, '--radius', 1.6)
+    input_pixels = tifffile.imread(source).astype(np.float32)/65535
+    h, w, _ = input_pixels.shape
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.store, server.token = Store(tmp_path/'separate-runtime'), 'test-only'
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def request(path, payload=None, binary=False):
+        body = json.dumps(payload).encode() if isinstance(payload, dict) else payload
+        req = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/'+path, body,
+                                     headers={'X-Star-Token': server.token})
+        with client.open(req, timeout=10) as response:
+            return response.read() if binary else json.load(response)
+    try:
+        key = request('images', dict(width=w, height=h, components=4))['id']
+        rgba = np.ones((h, w, 4), dtype='<f4')
+        rgba[..., :3] = input_pixels
+        request(f'images/{key}?y=0&rows={h}', rgba.tobytes())
+        job = request('jobs', dict(op='processStars', image=key, settings=result['runs'][0]['settings'],
+                                   reductionBasis=True, scale=1, starEncoding='black'))['id']
+        deadline = time.monotonic()+10
+        while (data := request('jobs/'+job))['state'] in ('queued', 'running') and time.monotonic()<deadline:
+            time.sleep(.015)
+        assert data['state'] == 'done' and data['result']['reductionBasis']
+        raw = request(f"images/{data['result']['image']}?y=0&rows={h}", binary=True)
+        processed = np.frombuffer(raw, dtype='<f4').reshape(h, w, 4)
+        expected = np.floor(processed[..., :3].astype(np.float64)*65535+.5).astype(np.uint16)
+        np.testing.assert_array_equal(tifffile.imread(out/'v01.tif'), expected)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)

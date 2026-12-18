@@ -116,7 +116,7 @@ def _camera_metadata(tags):
             'illuminant':int(tags[50777+index].value)}
 
 
-def exposure_metadata(path):
+def exposure_metadata(path, *, include_time=False):
     """Read acquisition settings without rendering or changing source pixels."""
     import exifread
     with Path(path).open('rb') as stream:
@@ -129,6 +129,8 @@ def exposure_metadata(path):
             result[key] = float(tag.values[0])
     if 'Image Model' in tags:
         result['model'] = str(tags['Image Model'])
+    if include_time:
+        result['captured'] = str(tags['EXIF DateTimeOriginal']) if 'EXIF DateTimeOriginal' in tags else None
     return result
 
 
