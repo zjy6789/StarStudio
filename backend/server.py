@@ -28,8 +28,10 @@ class Store:
         self.path.mkdir(parents=True, exist_ok=True)
         self.images, self.jobs = {}, {}
         self.worker = threading.Lock()
+        self.basis_lock = threading.Lock()
         self.preview_key = None
         self.processing_cache = {}
+        self.basis = None
         self.background_models = {}
         self.stretch_sources, self.stretch_results = {}, {}
         self.protection_masks = {}
@@ -72,6 +74,11 @@ class Store:
         return key
 
     def delete(self, key):
+        # Finish copying an in-flight preview stripe before unmapping the
+        # source. Do not wait for an unrelated long processing job.
+        with self.basis_lock:
+            if self.basis and key in (self.basis['image'], self.basis['source']):
+                self.basis = None
         self.protection_masks.pop(key, None)
         self.color_models.pop(key, None)
         denoise = self.denoise_models.pop(key, None)
@@ -85,6 +92,24 @@ class Store:
         (self.path / f"{key}.npy").unlink()
         if self.processing_cache.get("source", (None,))[0] == key:
             self.processing_cache.clear()
+
+    def basis_band(self, key, end, y, rows):
+        from .star_processing import reduction_band
+        # Do not queue stale stripes behind a new processing job.
+        if not self.worker.acquire(blocking=False):
+            raise ValueError("预览缓存正在更新")
+        try:
+            with self.basis_lock:
+                basis = self.basis
+                if not basis or basis['image'] != key:
+                    raise ValueError("预览缓存已失效")
+                image = self.get(basis['source'])
+                if (end not in (0, 1) or y < 0 or rows <= 0 or y+rows > image.shape[0]
+                        or rows*image.shape[1] > 2_000_000):
+                    raise ValueError("无效预览范围")
+                return reduction_band(image, self.processing_cache, basis['params'], end, slice(y, y+rows))
+        finally:
+            self.worker.release()
 
     def job(self, request):
         if not isinstance(request, dict) or not isinstance(request.get("op"), str) or not request["op"].strip():
@@ -309,24 +334,31 @@ class Store:
                                 raise ValueError("蒙版结果已失效，请重新生成")
                             job["result"] = save_mask(self.get(image_id), self.protection_masks[image_id], request["output"], canceled)
                     elif operation == "processStars":
-                        from .star_processing import process_stars, curve_values, processing_source
+                        from .star_processing import process_stars, curve_values, processing_source, reduction_basis
                         if job.get("cancel"):
                             job["state"] = "canceled"
                             return
                         job["message"] = "正在加工星点…"
                         scale = float(request.get("scale", 1))
                         encoding = request.get("starEncoding", "black")
+                        self.basis = None
                         processing_source(self.processing_cache, request["image"], scale, encoding)
                         options = {"encoding": encoding} if encoding != "black" else {}
                         options["canceled"] = lambda: job.get("cancel", False)
                         purpose = "star-source" if encoding == "signed" and self.images[request["image"]]["purpose"] == "star-source" else "image"
-                        output, details = process_stars(self.get(request["image"], purpose), request["settings"],
+                        pixels = self.get(request["image"], purpose)
+                        output, details = process_stars(pixels, request["settings"],
                                                        self.path, scale, progress, self.processing_cache, **options)
                         if job.get("cancel"):
                             job["state"] = "canceled"
                             return
                         job["result"] = {"image": self.save(output), **details,
                                          "curve": curve_values(np.linspace(0, 1, 256), request["settings"].get("curve", {})).tolist()}
+                        if request.get("reductionBasis") is True and encoding == 'black' and scale == 1:
+                            basis = reduction_basis(pixels, request["settings"], self.processing_cache)
+                            if basis is not None:
+                                self.basis = dict(image=job["result"]["image"], source=request["image"], params=basis)
+                                job["result"]["reductionBasis"] = True
                         if request.get("preview"):
                             import base64
                             rgb = output[..., :color_count(output)].copy()
@@ -478,6 +510,9 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.command == "DELETE":
                     store.delete(key)
                     self.reply({"ok": True})
+            elif self.command == "GET" and len(parts) == 2 and parts[0] == "star-basis":
+                band = store.basis_band(parts[1], int(q["end"]), int(q["y"]), int(q["rows"]))
+                self.reply(band.tobytes(), kind="application/octet-stream")
             elif self.command == "POST" and parts == ["starnet-info"]:
                 self.reply(starnet_info(json.loads(body)["executable"]))
             elif self.command == "POST" and parts == ["starnet-discover"]:

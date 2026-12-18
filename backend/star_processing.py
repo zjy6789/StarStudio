@@ -235,6 +235,44 @@ def eroded_luminance(lum, radius):
     return erode(low)*(1-(radius-low))+erode(low+1)*(radius-low)
 
 
+def reduce_rgb(rgb, lum, eroded, amount, threshold, protect):
+    weight = smooth((lum-threshold)/.03)*(1-smooth((lum-protect)/max(1-protect, .001)))
+    target = lum+(eroded-lum)*weight*amount
+    rgb *= np.divide(target, lum, out=np.ones_like(lum), where=lum > 1e-12)[..., None]
+
+
+def apply_glow(rgb, halo, strength):
+    # Soft screen-like blend avoids hard clipping original bright star cores.
+    rgb += (1-rgb)*(-np.expm1(-strength*halo))
+
+
+def reduction_basis(image, settings, cache):
+    """Describe the last exact reduction. No additional resident image buffers."""
+    active = {k for k, v in settings.items() if v.get('enabled')}
+    if (active not in ({'reduction'}, {'reduction', 'glow'}) or 'reduction' not in cache
+            or image.shape[2] != 4 or not np.all(image[..., 3] == 1)):
+        return None
+    reduction = settings['reduction']
+    return dict(threshold=number(reduction, 'threshold', .01, 0, 1),
+                protect=number(reduction, 'protect', .8, .01, 1),
+                glow=number(settings['glow'], 'strength', 1, 0, 5) if 'glow' in active else None)
+
+
+def reduction_band(image, cache, basis, end, rows):
+    """Preview only. Freeze H while S varies, preserving the affine dependence on strength."""
+    rgb = image[rows, :, :3].copy()
+    if end:
+        stage = cache['reduction']
+        reduce_rgb(rgb, stage['lum'][rows], stage['eroded'][rows], 1., basis['threshold'], basis['protect'])
+    if basis['glow'] is not None:
+        apply_glow(rgb, cache['glow']['halo'][rows], basis['glow'])
+    # Match the UXP writer's Math.round on the exact float32 input, including ties.
+    values = np.clip(rgb, 0, 1).astype(np.float64)
+    values *= 65535
+    values += .5
+    return values.astype('<u2')
+
+
 def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, cache=None, encoding="black",
                   canceled=lambda: False):
     check_cancel(canceled)
@@ -294,10 +332,8 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             check_cancel(canceled)
             if cache is not None and lum.nbytes+eroded.nbytes <= 256*1024**2:
                 cache['reduction'] = dict(key=key, lum=lum, eroded=eroded)
-        weight = smooth((lum-threshold)/.03)*(1-smooth((lum-protect)/max(1-protect, .001)))
-        target = lum+(eroded-lum)*weight*amount
-        rgb *= np.divide(target, lum, out=np.ones_like(lum), where=lum > 1e-12)[..., None]
-        del lum, eroded, weight, target, cached
+        reduce_rgb(rgb, lum, eroded, amount, threshold, protect)
+        del lum, eroded, cached
     progress(.4)
     check_cancel(canceled)
     curve = settings.get('curve', {})
@@ -349,8 +385,7 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             check_cancel(canceled)
             if cache is not None:
                 cache['glow'] = {'key': key, 'halo': halo}
-        # Soft screen-like blend avoids hard clipping original bright star cores.
-        rgb += (1-rgb)*(-np.expm1(-strength*halo))
+        apply_glow(rgb, halo, strength)
     progress(.95)
     check_cancel(canceled)
     output = image.copy()

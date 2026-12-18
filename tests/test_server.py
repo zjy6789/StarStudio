@@ -352,6 +352,113 @@ def test_full_processing_returns_curve_without_png(tmp_path):
     assert job["result"]["curve"][128] > .5
 
 
+@pytest.mark.parametrize('glow', [False, True])
+def test_reduction_basis_is_opaque_rgb16_with_the_last_exact_halo(tmp_path, glow):
+    from backend.star_processing import process_stars
+    store = Store(tmp_path)
+    data = np.random.default_rng(3).random((59, 83, 4), dtype=np.float32)
+    data[..., 3] = 1
+    src = store.save(data)
+    reduction = dict(enabled=True, strength=.45, radius=1.4, threshold=.03, protect=.85)
+    opts = dict(reduction=reduction, glow=dict(enabled=glow, radius=1.2, strength=.77))
+    request = dict(op='processStars', image=src, settings=opts, reductionBasis=True)
+    result = wait_for_job(store, store.job(request))['result']
+    assert result['reductionBasis'] is True
+    exact, _ = process_stars(data, opts, tmp_path)
+    key = result['image']
+    np.testing.assert_array_equal(store.get(key), exact)
+    assert len(store.images) == 2
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.store, server.token = store, 'p0-test'
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def band(image, end, y=0, rows=59):
+        url = f'http://127.0.0.1:{server.server_port}/star-basis/{image}?end={end}&y={y}&rows={rows}'
+        req = urllib.request.Request(url, headers={'X-Star-Token': 'p0-test'})
+        with opener.open(req, timeout=10) as response:
+            return np.frombuffer(response.read(), '<u2').reshape(rows, 83, 3)
+    try:
+        for end in (0, 1):
+            out, _ = process_stars(data, dict(reduction=dict(reduction, strength=end)), tmp_path)
+            rgb = out[..., :3]
+            if glow:
+                halo = store.processing_cache['glow']['halo']
+                rgb += (1-rgb)*(-np.expm1(-.77*halo))
+            expected = np.floor(rgb.astype(np.float64)*65535+.5)
+            actual = np.concatenate([band(key, end, 0, 31), band(key, end, 31, 28)])
+            np.testing.assert_array_equal(actual, expected)
+        for end, y, rows in [(2, 0, 1), (1, -1, 1), (0, 0, 60), (0, 1, 0)]:
+            with pytest.raises(urllib.error.HTTPError):
+                band(key, end, y, rows)
+        with pytest.raises(urllib.error.HTTPError):
+            band(src, 0)
+        with store.worker, pytest.raises(urllib.error.HTTPError):
+            band(key, 0)
+        np.testing.assert_array_equal(store.get(key), exact)
+        np.testing.assert_array_equal(store.get(src), data)
+        wait_for_job(store, store.job(dict(request, image=store.save(data*.75))))
+        with pytest.raises(urllib.error.HTTPError):
+            band(key, 1)
+    finally:
+        server.shutdown(); server.server_close(); thread.join(timeout=10)
+
+
+@pytest.mark.parametrize("delete_source", [True, False])
+def test_reduction_basis_deletion_waits_only_for_inflight_stripe(tmp_path, monkeypatch, delete_source):
+    from backend import star_processing
+    from concurrent.futures import ThreadPoolExecutor
+    store = Store(tmp_path)
+    src = store.save(np.ones((8, 12, 4), dtype=np.float32))
+    result = wait_for_job(store, store.job(dict(op="processStars", image=src, reductionBasis=True,
+                                                 settings={'reduction': {'enabled': True}})))['result']
+    key = result["image"]
+    started, finish, deleting = threading.Event(), threading.Event(), threading.Event()
+    original = star_processing.reduction_band
+
+    def stripe(*args):
+        started.set()
+        assert finish.wait(5)
+        return original(*args)
+
+    def delete():
+        deleting.set()
+        store.delete(src if delete_source else key)
+
+    monkeypatch.setattr(star_processing, 'reduction_band', stripe)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        read = pool.submit(store.basis_band, key, 1, 0, 5)
+        assert started.wait(3)
+        removal = pool.submit(delete)
+        assert deleting.wait(3)
+        try:
+            assert not removal.done()
+        finally:
+            finish.set()
+        assert read.result().shape == (5, 12, 3)
+        removal.result()
+    assert store.basis is None
+    with pytest.raises(ValueError, match="已失效"):
+        store.basis_band(key, 1, 0, 5)
+
+
+@pytest.mark.parametrize('case', ['alpha', 'gray', 'signed', 'mono', 'disabled', 'curve', 'scale', 'opt-out'])
+def test_reduction_basis_rejects_incompatible_cases_without_changing_formal_output(tmp_path, case):
+    store = Store(tmp_path)
+    image = np.full((11, 12, 4), .5, dtype=np.float32)
+    image[..., 3] = 1
+    if case == 'alpha':
+        image[1, 1, 3] = .99999
+    if case == 'mono':
+        image = image[..., :1]
+    opts = dict(reduction=dict(enabled=case!='disabled'), curve=dict(enabled=case=='curve'))
+    r = dict(op='processStars', image=store.save(image), settings=opts, reductionBasis=case!='opt-out',
+             starEncoding=case if case in ('gray', 'signed') else 'black', scale=.5 if case=='scale' else 1)
+    result = wait_for_job(store, store.job(r))['result']
+    assert not result.get('reductionBasis')
+    assert store.get(result['image']).shape == image.shape
+
+
 def test_canceled_queued_processing_skips_algorithm(tmp_path, monkeypatch):
     store = Store(tmp_path)
     key = store.save(np.full((8, 12, 3), .2, dtype=np.float32))
