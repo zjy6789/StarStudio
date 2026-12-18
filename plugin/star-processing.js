@@ -144,7 +144,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         if(!valid()) return;
         const basis=await host.installStarBasis(state,key,bands,data,valid,mode,unlitKey);
         if(basis && state===previewState) {
-          state.basis={...basis,unlitKey,image:result.image,mode,lowValue:interval[0],highValue:interval[1],curve,reference,haloLimit};
+          state.basis={...basis,unlitKey,image:result.image,mode,lowValue:interval[0],highValue:interval[1],curve,reference,haloLimit,
+            radius:target.options.reduction.radius};
           if(current()) {
             previewHint();
             if(desired.key!==target.key) quickPreview(desired);
@@ -154,6 +155,18 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     }).catch(()=>{}).finally(()=>{if(warming===ticket) warming=null;});
   }
   function quickPreview(target) {
+    // Below one pixel erosion interpolates between the source and radius 1.
+    // Only the native opacity can use that equivalence. Preserve the real
+    // key and settings for cancellation, exact rendering and Apply.
+    const basis=previewState?.basis,tool=target.options.reduction;
+    if(tool.enabled && basis?.radius<=1 && basis.mode!=='glow' && tool.radius!==basis.radius &&
+       tool.radius>=spec.tools.reduction.parameters.radius.min && tool.radius<=1 &&
+       tool.strength>=0 && tool.strength<=1) {
+      const strength=tool.strength*tool.radius/basis.radius;
+      if(strength>1) return;
+      const reduction={...tool,radius:basis.radius,strength};
+      target={...target,options:{...target.options,reduction}};
+    }
     const key=basisKey(target);
     if(!usableBasis(target,key) || $('processOriginal').checked || displayed?.sourceKey!==target.info.sourceKey ||
        displayed.composition!==compositionKey) return;

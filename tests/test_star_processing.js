@@ -322,6 +322,53 @@ async function reductionHarness({glow=false,overrides={},held,configure=()=>{},l
   return h;
 }
 
+test('subpixel radii reuse the same native drop while keeping the original exact request',async()=>{
+  const h=await reductionHarness();
+  const before=h.calls.api.length;
+  for(const r of [.7,.5,.1]) {
+    h.emit('process_reduction_radius_range','input',r);await h.flush();
+    assert.equal(h.calls.quick.at(-1).strength,.35*r);
+  }
+  assert.equal(h.calls.api.length,before);
+  h.drag(.67);await h.flush();
+  assert.equal(h.calls.quick.at(-1).strength,.67*.1);
+  await h.tick(180);
+  const reduction=h.jobs.get('job2').request.settings.reduction;
+  assert.equal(reduction.radius,.1);
+  assert.equal(reduction.strength,.67);
+  await h.complete('job2');
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  const n=h.calls.quick.length;
+  h.emit('process_reduction_radius_range','input',1);await h.flush();
+  h.emit('process_reduction_radius_range','input',1.1);await h.flush();
+  assert.equal(h.calls.quick.length,n);
+});
+
+test('radius changes cannot bypass protection, fractional range, or the halo bound',async()=>{
+  const h=await reductionHarness({glow:true,limit:.1});
+  h.emit('process_reduction_radius_range','input',.9);await h.flush();
+  assert.equal(h.calls.quick.at(-1).strength,.35*.9);
+  h.emit('process_reduction_radius_range','input',.5);await h.flush();
+  h.emit('process_reduction_radius_range','input',1.1);await h.flush();
+  h.emit('process_reduction_radius_range','input',0);await h.flush();
+  h.emit('process_reduction_threshold_range','input',.2);
+  h.emit('process_reduction_radius_range','input',.9);await h.flush();
+  assert.equal(h.calls.quick.length,1);
+});
+
+test('fractional shrink uses its prepared radius as the denominator and keeps joint light independent',async()=>{
+  const h=await reductionHarness({glow:true,joint:true,configure(h){
+    h.elements.get('process_reduction_radius').value=.4;
+  }});
+  h.emit('process_reduction_radius_range','input',.6);await h.flush();
+  assert.equal(h.calls.quick.at(-1).strength,.35*.6/.4);
+  assert.equal(h.calls.quick.at(-1).light,.5);
+  h.drag(1);await h.flush();
+  assert.equal(h.calls.quick.length,1);
+  h.emit('process_reduction_radius_range','input',.4);await h.flush();
+  assert.equal(h.calls.quick.length,1);
+});
+
 test('a burst has one native opacity operation and one replaceable latest value, with no image traffic',async()=>{
   const h=await reductionHarness(),gate=deferred(),show=h.host.showStarBasis;
   assert.equal(h.jobs.get('job1').request.reductionBasis,true);

@@ -4,6 +4,24 @@ import pytest
 from backend.star_processing import encode16, preview_region, processing_source, process_region, process_stars, region_bounds
 
 
+@pytest.mark.parametrize('base,radius,strength', [(1, .1, 1), (1, .65, .35), (.4, .8, .25), (.4, .25, 0)])
+def test_subpixel_display_opacity_uses_product_of_amount_and_radius(tmp_path, base, radius, strength):
+    from backend.star_processing import star_basis, star_basis_band
+
+    image = np.random.default_rng(35).random((149, 192, 4), dtype=np.float32)
+    image[..., 3] = 1
+    settings = dict(reduction=dict(enabled=True, radius=base, threshold=.15, protect=.65))
+    cache = {}
+    process_stars(image, settings, tmp_path, cache=cache)
+    basis = star_basis(image, settings, cache)
+    high = star_basis_band(image, cache, basis, 1, slice(None)).astype(np.float32)
+    low = encode16(image[..., :3]).astype(np.float32)
+    settings['reduction'].update(strength=strength, radius=radius)
+    expected = encode16(process_stars(image, settings, tmp_path)[0][..., :3])
+    interpolated = low+(high-low)*(strength*radius/base)
+    np.testing.assert_allclose(np.rint(interpolated), expected, atol=1, rtol=0)
+
+
 @pytest.mark.parametrize('amount', [0, .35, 1])
 @pytest.mark.parametrize('radius', [1.5, 12])
 def test_changed_endpoints_rebuild_both_full_bands_from_the_packed_result(tmp_path, amount, radius):
