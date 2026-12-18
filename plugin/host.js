@@ -79,20 +79,44 @@ async function upload(doc, layer, api, report) {
   }
 }
 
-async function write(doc, key, meta, name, api, report, context, existingLayer) {
-  const layer = existingLayer || await doc.createLayer({name});
+function writeRows(meta) {
   // Fewer native writes, bounded below the bridge's 64 MiB float-block limit.
-  const rowsPerBlock = Math.min(512, Math.max(1, Math.floor(32*1024*1024/(meta.width*meta.components*4))));
+  return Math.min(512, Math.max(1, Math.floor(32*1024*1024/(meta.width*meta.components*4))));
+}
+
+async function readStarResult(result, meta, api, isCurrent) {
+  // Only negotiate for PS16 output. Retain no response buffers after the
+  // write finishes. Larger images keep the bounded streaming path.
+  if(result?.packed16!==true || meta.size!==16 || meta.starEncoding==='signed' ||
+     meta.width*meta.height*meta.components*2>200*1024*1024) return null;
+  const bands=[],step=writeRows(meta);
+  for(let y=0;y<meta.height;y+=step) {
+    if(!isCurrent()) return null;
+    const rows=Math.min(step,meta.height-y);
+    const buffer=await api('/images/'+result.image+'?y='+y+'&rows='+rows+'&format=u16',undefined,true);
+    if(buffer.byteLength!==meta.width*rows*meta.components*2) throw Error('星点结果数据长度不符，请检查后台版本。');
+    bands.push(new Uint16Array(buffer));
+  }
+  return bands;
+}
+
+async function write(doc, key, meta, name, api, report, context, existingLayer, bands) {
+  const layer = existingLayer || await doc.createLayer({name});
+  const rowsPerBlock = writeRows(meta);
   for (let y=0; y<meta.height; y+=rowsPerBlock) {
     if (context.isCancelled) throw new Error('用户取消了操作。');
     const rows = Math.min(rowsPerBlock, meta.height-y);
-    const response = await api('/images/'+key+'?y='+y+'&rows='+rows, undefined, true);
-    const floats = new Float32Array(response);
-    let raw = floats;
-    if (meta.size===8 || meta.size===16) {
-      raw = meta.size===8 ? new Uint8Array(floats.length) : new Uint16Array(floats.length);
-      const multiplier = meta.size===8?255:65535;
-      for (let i=0; i<raw.length; i++) raw[i] = Math.round(floats[i]*multiplier);
+    let raw;
+    if(bands) raw=bands[y/rowsPerBlock];
+    else {
+      const response = await api('/images/'+key+'?y='+y+'&rows='+rows, undefined, true);
+      const floats = new Float32Array(response);
+      raw = floats;
+      if (meta.size===8 || meta.size===16) {
+        raw = meta.size===8 ? new Uint8Array(floats.length) : new Uint16Array(floats.length);
+        const multiplier = meta.size===8?255:65535;
+        for (let i=0; i<raw.length; i++) raw[i] = Math.round(floats[i]*multiplier);
+      }
     }
     if(meta.opaque && meta.components%2===0) {
       raw=raw.slice();
@@ -227,6 +251,10 @@ function setStarBlendMode(layer, mode, doc) {
 }
 
 async function canvasStarPreview(state, result, meta, background, blendMode, api, report, isCurrent=()=>true) {
+  const bands=result && (state?.effectImage!==result.image ||
+      !app.documents.find(d=>d.id===state.docID)?.layers.some(l=>l.id===state.effectID))
+    ?await readStarResult(result,meta,api,isCurrent):null;
+  if(!isCurrent()) {const error=new Error('预览设置已更新。');error.stale=true;throw error;}
   return core.executeAsModal(async context=>{
     function check() {
       if(!isCurrent()) {const error=new Error('预览设置已更新。');error.stale=true;throw error;}
@@ -306,7 +334,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       if(result && (!effect || next.effectImage!==result.image)) {
         if(!effect) effect=await doc.createLayer({name:'星点预览'});
         await write(doc,result.image,{...meta,...result},'星点预览',api,report,
-          {get isCancelled(){return context.isCancelled || !isCurrent();}},effect);
+          {get isCancelled(){return context.isCancelled || !isCurrent();}},effect,bands);
         check();next.effectID=effect.id;next.effectImage=result.image;
       }
       if(obsolete) await obsolete.delete();
@@ -570,11 +598,12 @@ async function archiveLayer(doc,layer) {
 }
 
 async function applyStarResult({doc,source,background,blend,result,meta,previous=[],history},api,report) {
+  const bands=await readStarResult(result,meta,api,()=>history===undefined || doc.activeHistoryState.id===history);
   return transaction(doc,'星点加工与合成',async context=>{
     if(history!==undefined && (doc.activeHistoryState.id!==history || !findLayer(doc,source.id) ||
         (background && !findLayer(doc,background.id)))) throw new Error('来源图层已变化，请重新确认。');
     if(source.isBackgroundLayer) throw new Error('请先把作为星点的锁定背景转换为普通图层，以便应用后保留原层并避免重复叠星。');
-    const layer=result?await write(doc,result.image,meta,source.name+'_processed',api,report,context):await source.duplicate(doc);
+    const layer=result?await write(doc,result.image,meta,source.name+'_processed',api,report,context,null,bands):await source.duplicate(doc);
     if(layer.allLocked) layer.allLocked=false;
     layer.name=source.name+'_processed';layer.visible=true;setStarBlendMode(layer,blend,doc);
     let root=layer;

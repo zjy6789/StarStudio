@@ -79,6 +79,7 @@ class Store:
         with self.basis_lock:
             if self.basis and key in (self.basis['image'], self.basis['source']):
                 self.basis = None
+            entry = self.images.pop(key)
         self.protection_masks.pop(key, None)
         self.color_models.pop(key, None)
         denoise = self.denoise_models.pop(key, None)
@@ -87,11 +88,23 @@ class Store:
         self.background_models.pop(key, None)
         self.stretch_sources.pop(key, None)
         self.stretch_results.pop(key, None)
-        entry = self.images.pop(key)
         entry["data"]._mmap.close()
         (self.path / f"{key}.npy").unlink()
         if self.processing_cache.get("source", (None,))[0] == key:
             self.processing_cache.clear()
+
+    def image_band(self, key, purpose, y, rows, fmt):
+        with self.basis_lock:
+            image = self.get(key, purpose)
+            if y < 0 or rows <= 0 or y+rows > image.shape[0] or rows*image.strides[0] > 64*1024*1024:
+                raise ValueError("无效图像块范围")
+            band = image[y:y+rows]
+            if fmt == 'f32':
+                return band.tobytes()
+            if fmt != 'u16' or not self.images[key].get('packed16'):
+                raise ValueError("该图像不支持此传输格式")
+            from .star_processing import encode16
+            return encode16(band).tobytes()
 
     def basis_band(self, key, end, y, rows):
         from .star_processing import star_basis_band
@@ -354,6 +367,11 @@ class Store:
                             return
                         job["result"] = {"image": self.save(output), **details,
                                          "curve": curve_values(np.linspace(0, 1, 256), request["settings"].get("curve", {})).tolist()}
+                        # Keep the canonical output float32. Only the final PS16
+                        # transfer may use the same rounding as the UXP writer.
+                        if request.get("packed16") is True and encoding in ("black", "gray") and scale == 1:
+                            self.images[job["result"]["image"]]["packed16"] = True
+                            job["result"]["packed16"] = True
                         mode = 'glow' if request.get("glowBasis") is True else 'reduction'
                         if request.get(mode+"Basis") is True and encoding == 'black' and scale == 1:
                             basis = star_basis(pixels, request["settings"], self.processing_cache, mode)
@@ -503,11 +521,9 @@ class Handler(BaseHTTPRequestHandler):
                         a.flush()
                     self.reply({"ready": entry["ready"]})
                 elif self.command == "GET":
-                    a = store.get(key, purpose)
                     y, rows = int(q.get("y", 0)), int(q.get("rows", 128))
-                    if y < 0 or rows <= 0 or y+rows > a.shape[0] or rows*a.shape[1]*a.shape[2]*4 > 64*1024*1024:
-                        raise ValueError("无效图像块范围")
-                    self.reply(a[y:y+rows].tobytes(), kind="application/octet-stream")
+                    self.reply(store.image_band(key, purpose, y, rows, q.get("format", "f32")),
+                               kind="application/octet-stream")
                 elif self.command == "DELETE":
                     store.delete(key)
                     self.reply({"ok": True})

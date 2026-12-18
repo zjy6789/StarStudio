@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import tifffile
 
-from backend.star_processing import process_stars, star_basis, star_basis_band
+from backend.star_processing import encode16, process_stars, star_basis, star_basis_band
 
 
 def prepare_host(folder, out, size=768, glow=False, vary_glow=False):
@@ -43,6 +43,7 @@ def prepare_host(folder, out, size=768, glow=False, vary_glow=False):
             settings = dict(reduction=dict(enabled=True, strength=amount/100), glow=dict(enabled=glow))
         output, _ = process_stars(pixels, settings, out, cache=cache)
         output.tofile(out/f'exact-{amount}.f32')
+        encode16(output).tofile(out/f'exact-{amount}.u16')
         if amount == 35:
             if not vary_glow:
                 basis = star_basis(pixels, settings, cache)

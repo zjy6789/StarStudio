@@ -334,6 +334,12 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     await nativeQueue;
     await remove(last?.result.image);await remove(meta?.id,meta?.path);last=null;meta=null;
   }
+  function starRequest(target) {
+    const request={op:'processStars',image:meta.id,settings:target.options,preview:false,scale:1,starEncoding:target.info.starEncoding};
+    if(meta.size===16 && target.info.starEncoding!=='signed' && meta.width*meta.height*meta.components*2<=200*1024*1024)
+      request.packed16=true;
+    return request;
+  }
   async function process(request,key) {
     const created=await api('/jobs',request);jobID=created.id;
     if(paused || selectionError || currentPage()!=='process' || desired?.key!==key) cancel();
@@ -376,7 +382,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         meta.sourceKey=target.info.sourceKey;
       }
       if(paused || selectionError || currentPage()!=='process' || desired?.key!==target.key) continue;
-      const request={op:'processStars',image:meta.id,settings:target.options,preview:false,scale:1,starEncoding:target.info.starEncoding};
+      const request=starRequest(target);
       if(basisKey(target)) request[basisMode(target)+'Basis']=true;
       const result=await process(request,target.key);
       if(!result) continue;
@@ -421,7 +427,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
           meta=await native(()=>host.core.executeAsModal(()=>uploadSource(target),{commandName:'读取完整星点图层'}));
           meta.sourceKey=target.info.sourceKey;
         }
-        result=last?.key===target.key?last.result:await job({op:'processStars',image:meta.id,settings:target.options,preview:false,scale:1,starEncoding:target.info.starEncoding});
+        result=last?.key===target.key?last.result:await job(starRequest(target));
         temporary=result!==last?.result;
       }
       const backdrop=background();

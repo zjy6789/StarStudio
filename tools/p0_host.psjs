@@ -53,13 +53,14 @@ try {
   report.profile=doc.colorProfileName;report.width=doc.width;report.zoom=doc.zoom;
   const meta={docID:doc.id,width:doc.width,height:doc.height,components:4,size:16,colorSpace:'RGB'};
   const disk={};
-  for(const name of ['input.f32','exact-35.f32','exact-70.f32','end-0.u16','end-1.u16'])
+  for(const name of ['input.f32','exact-35.u16','exact-70.u16','exact-70.f32','end-0.u16','end-1.u16'])
     disk[name]=await (await fs.getEntryWithUrl(root+'/'+name)).read({format:storage.formats.binary});
   async function api(url) {
     report.reads++;
     const key=url.split('?')[0].split('/')[2];
     const end=/[?&]end=(\d)/.exec(url), y=Number(/[?&]y=(\d+)/.exec(url)[1]), rows=Number(/rows=(\d+)/.exec(url)[1]);
-    const name=end?'end-'+end[1]+'.u16':key+'.f32',stride=meta.width*(end?6:16);
+    const packed=url.includes('&format=u16');
+    const name=end?'end-'+end[1]+'.u16':key+(packed?'.u16':'.f32'),stride=meta.width*(end?6:packed?8:16);
     return disk[name].slice(y*stride,(y+rows)*stride);
   }
   const noop=()=>{},sky=doc.layers[0];
@@ -73,7 +74,7 @@ try {
   const current=()=>doc.activeHistoryState.id===history;
   meta.sourceKey='P0:'+history;meta.layerID=stars.id;
   const bg={doc,layer:sky,key:history};
-  const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height});
+  const result=amount=>({image:'exact-'+amount,width:doc.width,height:doc.height,packed16:true});
   let state=null,preview=null;
   async function show(amount) {
     state=await host.canvasStarPreview(state,amount?result(amount):null,meta,bg,'screen',api,noop,current);
@@ -109,6 +110,10 @@ try {
   check(diff(await show(35),formal).max===0 && startReads===report.reads,'Exact A/B without transfers');
   const exact=await show(70);
   report.refinement=diff(quick,exact);
+  // Invalidate only the cached effect ID to force the legacy float writer.
+  state=await host.canvasStarPreview({...state,effectImage:null},{...result(70),packed16:false},meta,bg,'screen',api,noop,current);
+  report.transfer=diff(await capture(preview),exact);
+  check(report.transfer.max===0,'Packed and float composites agree');
   check(current() && diff(await capture(doc),original).max===0,'Source unchanged');
   const tolerance=interval?72:260;
   check(report.interpolation.max<=tolerance && (glow || report.refinement.max<=tolerance),'Opacity tolerance');

@@ -128,6 +128,48 @@ def wait_for_job(store, key):
     return job
 
 
+@pytest.mark.parametrize('channels,encoding', [(4, 'black'), (4, 'gray'), (2, 'black')])
+def test_star_u16_matches_full_range_uxp_without_changing_float_pixels(tmp_path, channels, encoding):
+    store = Store(tmp_path)
+    data = np.random.default_rng(383).random((261, 253, channels), dtype=np.float32)
+    data[:3, :, -1] = np.array([0, .5, 1])[:, None]
+    source = store.save(data)
+    req = dict(op='processStars', image=source, settings=dict(reduction=dict(enabled=True)),
+               starEncoding=encoding, packed16=True)
+    result = wait_for_job(store, store.job(req))['result']
+    assert result['packed16'] is True
+    key = result['image']
+    exact = store.get(key).copy()
+    raw = b''.join(store.image_band(key, 'image', y, rows, 'u16') for y, rows in [(0, 223), (223, 38)])
+    expected = np.floor(exact.astype(np.float64)*65535+.5)
+    np.testing.assert_array_equal(np.frombuffer(raw, '<u2').reshape(data.shape), expected)
+    assert store.image_band(key, 'image', 0, 261, 'f32') == exact.tobytes()
+    np.testing.assert_array_equal(store.get(source), data)
+    for image, y, rows, fmt in [(source, 0, 1, 'u16'), (key, 0, 1, 'u8'), (key, -1, 1, 'u16'),
+                                (key, 260, 2, 'u16'), (key, 2, 0, 'f32')]:
+        with pytest.raises(ValueError):
+            store.image_band(image, 'image', y, rows, fmt)
+
+
+def test_star_u16_exact_at_and_around_every_rounding_boundary():
+    from backend.star_processing import encode16
+    middle = ((np.arange(65535)+.5)/65535).astype(np.float32)
+    samples = np.stack([np.nextafter(middle, np.float32(0)), middle, np.nextafter(middle, np.float32(1))])
+    for block in (samples, samples[:, ::2], samples.T):
+        np.testing.assert_array_equal(encode16(block), np.floor(block.astype(np.float64)*65535+.5))
+
+
+@pytest.mark.parametrize('args', [dict(packed16=True, starEncoding='signed'), dict(packed16=False),
+                                  dict(packed16=True, scale=.5), {}])
+def test_u16_requires_negotiated_normalized_output(tmp_path, args):
+    store = Store(tmp_path)
+    source = store.save(np.ones((8, 10, 4), np.float32))
+    result = wait_for_job(store, store.job(dict(op='processStars', image=source, settings={}, **args)))['result']
+    assert 'packed16' not in result
+    with pytest.raises(ValueError):
+        store.image_band(result['image'], 'image', 0, 8, 'u16')
+
+
 @pytest.mark.parametrize("payload", [{}, None, [], "extract", 1, {"op": None}, {"op": 1}, {"op": ""}, {"op": "  "}])
 def test_malformed_job_is_rejected_before_enqueue(tmp_path, payload):
     store = Store(tmp_path)

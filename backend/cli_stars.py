@@ -12,7 +12,7 @@ from .cli_files import check_destination, InvalidInput, staging, star_input, Usa
 from .linear_preparation import fingerprint
 from .stack_quality import file_sha256
 from .star_parameters import normalize_settings
-from .star_processing import process_stars, processing_source, region_bounds
+from .star_processing import encode16, process_stars, processing_source, region_bounds
 
 
 def center_box(shape, crop):
@@ -54,14 +54,6 @@ def scan_settings(args):
     radius['reduction']['radius'] = 1.5 if radius['reduction']['radius'] != 1.5 else 1.
     return [('cold', base, 0), ('repeat', base, 0), ('strength', changed, 0),
             ('radius', radius, 0), ('newSource', radius, 1)]
-
-
-def encode16(image):
-    """Use the same rounding as the UXP RGB16 writer."""
-    values = image.astype(np.float64)
-    values *= 65535
-    values += .5
-    return values.astype(np.uint16)
 
 
 def _outputs(rows):

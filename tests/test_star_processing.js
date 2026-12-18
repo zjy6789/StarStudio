@@ -288,6 +288,7 @@ async function reductionHarness({glow=false,overrides={},held,configure=()=>{}}=
 test('a burst has one native opacity operation and one replaceable latest value, with no image traffic',async()=>{
   const h=await reductionHarness(),gate=deferred(),show=h.host.showStarBasis;
   assert.equal(h.jobs.get('job1').request.reductionBasis,true);
+  assert.equal(h.jobs.get('job1').request.packed16,true);
   assert.deepEqual(h.calls.installed,['resultjob1']);assert.match(h.hint(),/已就绪/);
   const before=h.calls.api.length,normal=h.calls.native.length;
   h.host.showStarBasis=async(...args)=>{await show(...args);await gate.promise;return true;};

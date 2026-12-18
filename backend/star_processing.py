@@ -278,11 +278,23 @@ def star_basis_band(image, cache, basis, end, rows):
     glow = basis['interval'][end] if basis['mode'] == 'glow' else basis['glow']
     if glow is not None:
         apply_glow(rgb, cache['glow']['halo'][rows], glow)
-    # Match the UXP writer's Math.round on the exact float32 input, including ties.
-    values = np.clip(rgb, 0, 1).astype(np.float64)
-    values *= 65535
-    values += .5
-    return values.astype('<u2')
+    return encode16(np.clip(rgb, 0, 1))
+
+
+def encode16(image):
+    """Match Math.round(float32 * 65535) on normalized star pixels, including ties."""
+    source = np.ascontiguousarray(image).reshape(-1)
+    target = np.empty(source.size, dtype='<u2')
+    # Keep the float64 intermediates in a small buffer even for a 32 MiB stripe.
+    chunk = 65536
+    work = np.empty(min(chunk, source.size), np.float64)
+    for index in range(0, source.size, chunk):
+        block = source[index:index+chunk]
+        values = work[:block.size]
+        np.multiply(block, 65535, dtype=np.float64, out=values)
+        values += .5
+        target[index:index+chunk] = values
+    return target.reshape(image.shape)
 
 
 def region_bounds(shape, box, settings):

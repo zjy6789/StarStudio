@@ -70,6 +70,8 @@ def test_standalone_host_exercise_includes_real_host_and_exact_crops(tmp_path, g
         opts = dict(reduction=dict(enabled=True, strength=amount/100), glow=dict(enabled=glow))
         expected, _ = process_stars(pixels, opts, tmp_path)
         np.testing.assert_array_equal(np.fromfile(out/f'exact-{amount}.f32', '<f4'), expected.ravel())
+        np.testing.assert_array_equal(np.fromfile(out/f'exact-{amount}.u16', '<u2'),
+                                      np.floor(expected.astype(np.float64)*65535+.5).ravel())
     assert all((out/f'end-{k}.u16').stat().st_size == 64*64*6 for k in (0, 1))
 
 

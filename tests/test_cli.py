@@ -211,15 +211,19 @@ def test_http_formal_job_matches_banded_cli_at_ps16_precision(capsys, tmp_path, 
         rgba[..., :3] = input_pixels
         request(f'images/{key}?y=0&rows={h}', rgba.tobytes())
         job = request('jobs', dict(op='processStars', image=key, settings=result['runs'][0]['settings'],
-                                   reductionBasis=True, scale=1, starEncoding='black'))['id']
+                                   reductionBasis=True, packed16=True, scale=1, starEncoding='black'))['id']
         deadline = time.monotonic()+10
         while (data := request('jobs/'+job))['state'] in ('queued', 'running') and time.monotonic()<deadline:
             time.sleep(.015)
-        assert data['state'] == 'done' and data['result']['reductionBasis']
+        assert data['state'] == 'done' and data['result']['reductionBasis'] and data['result']['packed16']
         raw = request(f"images/{data['result']['image']}?y=0&rows={h}", binary=True)
         processed = np.frombuffer(raw, dtype='<f4').reshape(h, w, 4)
         expected = np.floor(processed[..., :3].astype(np.float64)*65535+.5).astype(np.uint16)
         np.testing.assert_array_equal(tifffile.imread(out/'v01.tif'), expected)
+        packed = request(f"images/{data['result']['image']}?y=0&rows={h}&format=u16", binary=True)
+        rgba16 = np.frombuffer(packed, dtype='<u2').reshape(h, w, 4)
+        np.testing.assert_array_equal(rgba16[..., :3], expected)
+        assert np.all(rgba16[..., 3] == 65535)
     finally:
         server.shutdown()
         server.server_close()

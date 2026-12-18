@@ -35,7 +35,8 @@ function setup(size=16) {
       },
       duplicate:async(name,merged)=>{
         operations.push('copyDocument');assert.equal(merged,true);
-        const copy=document(name);copy.layers.push(layer(copy,'copied composite'));app.activeDocument=copy;return copy;
+        const copy=document(name);copy.width=doc.width;copy.height=doc.height;
+        copy.layers.push(layer(copy,'copied composite'));app.activeDocument=copy;return copy;
       },
       closeWithoutSaving:async()=>{operations.push('closeDocument');app.documents.splice(app.documents.indexOf(doc),1);}};
     app.documents.push(doc);return doc;
@@ -296,6 +297,60 @@ test('a stale asynchronous pixel update rolls back only preview changes',async()
   assert.deepEqual(doc.layers,originalPreviewLayers);
   assert.equal(state.image,null);assert.equal(h.source.layers.length,2);
   assert.ok(h.operations.includes('rollback'));
+});
+
+test('PS16 result bytes arrive before the modal, are reused for A/B, and have the same layout on apply',async()=>{
+  const h=setup();
+  const result={...h.result,packed16:true};
+  h.meta.width=h.source.width=result.width=32;
+  h.meta.height=h.source.height=result.height=513;
+  let modal=false;
+  const execute=h.host.core.executeAsModal;
+  h.host.core.executeAsModal=async action=>{
+    modal=true;
+    try {return await execute(action);} finally {modal=false;}
+  };
+  const chunks=[];
+  const api=async(path,body,binary)=>{
+    assert.equal(modal,false);assert.equal(binary,true);
+    const query=new URL('http://localhost'+path).searchParams;
+    assert.equal(query.get('format'),'u16');
+    const y=Number(query.get('y')),rows=Number(query.get('rows'));
+    chunks.push([y,rows]);
+    const band=new Uint16Array(rows*32*4).fill(y+1);
+    band.set([0,1,65535,32768]);
+    return band.buffer;
+  };
+  const show=(state,item)=>h.host.canvasStarPreview(state,item,h.meta,h.background,'screen',api,()=>{});
+  let state=await show(null,result);
+  state=await show(state,null);
+  await show(state,result);
+  await h.host.applyStarResult({doc:h.source,source:h.original,result,meta:h.meta,blend:'screen'},api,()=>{});
+  assert.deepEqual(chunks,[[0,512],[512,1],[0,512],[512,1]]);
+  assert.equal(h.writes.length,4);
+  for(const [i,write] of h.writes.entries()) {
+    assert.ok(write.imageData.raw instanceof Uint16Array);
+    assert.deepEqual(Array.from(write.imageData.raw.slice(0,4)),[0,1,65535,32768]);
+    assert.equal(write.imageData.raw.at(-1),i%2===0?1:513);
+    assert.equal(write.targetBounds.top,i%2===0?0:512);
+    assert.equal(write.replace,i%2===0);
+  }
+});
+
+test('interrupted or invalid packed result cannot create a preview tab or start a write',async()=>{
+  const h=setup();
+  let current=true;
+  h.meta.height=h.source.height=513;
+  const result={...h.result,height:513,packed16:true};
+  const show=api=>h.host.canvasStarPreview(null,result,h.meta,null,'screen',api,()=>{},()=>current);
+  await assert.rejects(show(async()=>new ArrayBuffer(32)),/长度/);
+  let reads=0;
+  await assert.rejects(show(async()=>{
+    current=false;reads++;
+    return new Uint16Array(512*h.meta.width*4).buffer;
+  }),e=>e.stale===true);
+  assert.equal(reads,1);assert.equal(h.history.length,0);
+  assert.equal(h.app.documents.length,1);assert.equal(h.writes.length,0);
 });
 
 async function warmBasis(h) {
