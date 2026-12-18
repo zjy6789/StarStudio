@@ -275,6 +275,21 @@ def reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled=lambda: Fa
     _pixel_blocks(rgb.shape, 262144, block, canceled)
 
 
+def glow_source(rgb, lower, upper, softness, alpha=None):
+    """KinoBloom quadratic soft knee in document values, before diffusion."""
+    brightness = (np.maximum(np.maximum(rgb[..., 0], rgb[..., 1]), rgb[..., 2])
+                  if rgb.shape[2] == 3 else rgb[..., 0])
+    knee = softness
+    rq = np.clip(brightness-lower+knee, 0, 2*knee)
+    selected = np.maximum(rq*rq/(4*knee), brightness-lower)/np.maximum(brightness, 1e-5)
+    if upper < 1:
+        selected *= 1-smooth((brightness-upper)/softness)
+    source = rgb*selected[..., None]
+    if alpha is not None:
+        source *= alpha
+    return source
+
+
 def apply_glow(rgb, halo, strength, canceled=lambda: False):
     # Soft screen-like blend avoids hard clipping original bright star cores.
     def block(area):
@@ -469,18 +484,7 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             if cache is not None:
                 cache.pop('glow', None)
             cached = None
-            brightness = (np.maximum(np.maximum(rgb[..., 0], rgb[..., 1]), rgb[..., 2])
-                          if n == 3 else rgb[..., 0])
-            # KinoBloom frag_prefilter quadratic soft knee, operating in document values.
-            knee = softness
-            rq = np.clip(brightness-lower+knee, 0, 2*knee)
-            selected = np.maximum(rq*rq/(4*knee), brightness-lower)/np.maximum(brightness, 1e-5)
-            if upper < 1:
-                selected *= 1-smooth((brightness-upper)/softness)
-            source = rgb*selected[..., None]
-            if not opaque:
-                source *= alpha
-            del brightness, rq, selected
+            source = glow_source(rgb, lower, upper, softness, None if opaque else alpha)
             halo = gaussian_halo(source, radius, canceled=canceled)*(1-spread)
             if spread:
                 halo += gaussian_halo(source, 3*radius, canceled=canceled)*spread
