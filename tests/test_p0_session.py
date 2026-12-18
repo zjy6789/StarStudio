@@ -8,6 +8,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from tools.p0_session import ROOT, panel, session
+from tools.p0_trace import summarize
 
 
 def request(config, path, body=None):
@@ -81,3 +82,44 @@ def test_probe_measures_host_callbacks_without_recording_content_or_protocol_sec
     assert events[1]['amount'] == .58 and events[1]['id'] == events[2]['id'] and events[2]['ok']
     assert events[4]['route'] == 'images' and events[4]['method'] == 'POST' and not events[5]['ok']
     assert events[6]['route'] == 'region' and events[7]['ok'] and events[8]['original']
+    assert events[1]['input'] == 0 and events[0]['handled'] >= events[0]['t']
+    report = summarize(data)
+    assert report['inputCount'] == report['callbacks']['inputToQuick']['count'] == 1
+    assert report['callbacks']['modalWait']['count'] == 1 and report['failed'] == {'http': 1}
+    assert report['displayLatencyMs'] is None and report['visibleFramesPerSecond'] is None
+
+
+def test_panel_trace_separates_callbacks_from_screen_and_rejects_unfinished_runs():
+    data = dict(version=1, start=100000, end=700, truncated=False, events=[
+        dict(t=5, stage='input', handled=7),
+        dict(t=10, stage='input', name='glow_strength', handled=10),
+        dict(t=13, stage='showStarBasis', id=2, input=1),
+        dict(t=14, stage='executeAsModal', id=3),
+        dict(t=19, stage='modalEntry', parent=3),
+        dict(t=25, stage='redrawDocument', id=5),
+        dict(t=50, stage='pointerup', name='glow_strength'),
+        dict(t=56, stage='end', id=5, ok=True),
+        dict(t=58, stage='end', id=3, ok=True),
+        dict(t=60, stage='end', id=2, ok=True),
+        dict(t=70, stage='showStarRegion', input=1, id=10),
+        dict(t=130, stage='end', id=10, ok=True),
+        dict(t=160, stage='canvasStarPreview', input=1, effect=True, id=12),
+        dict(t=645, stage='end', id=12, ok=True),
+        dict(t=646, stage='compare', original=True),
+        dict(t=648, stage='canvasStarPreview', effect=False, id=15),
+        dict(t=658, stage='end', id=15, ok=True),
+    ])
+    report = summarize(data)
+    assert report['inputCount'] == 2 and report['quickInputs'] == 1
+    for name, delay in dict(inputHandler=2, inputToQuick=50, queue=3, modalWait=5, redrawDocument=31,
+                            releaseToRegion=80, releaseToFull=595, compareToCanvas=12).items():
+        assert report['callbacks'][name]['maxMs'] == delay
+    assert report['displayLatencyMs'] is None and report['visibleFramesPerSecond'] is None
+    events = data['events']
+    other = [*events[:6], dict(events[6], name='reduction_strength'), *events[7:]]
+    callbacks = summarize(dict(data, events=other))['callbacks']
+    assert not {'releaseToRegion', 'releaseToFull'}.intersection(callbacks)
+    for bad in (dict(truncated=True), dict(end=100), dict(events=events[:-1]),
+                dict(events=[*events, events[-1]]), dict(events=[*events, dict(t=1, stage='pointerup')])):
+        with pytest.raises(ValueError):
+            summarize({**data, **bad})

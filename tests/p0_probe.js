@@ -8,7 +8,11 @@ function get(id) {
 }
 const context={module:{exports:{}},document:{getElementById:get},require:name=>{
   assert.equal(name,'uxp');
-  return {storage:{localFileSystem:{getFileForSaving:async()=>({write:async str=>{output=str;}})}}};
+  return {storage:{localFileSystem:{getFileForSaving:async()=>{
+    // Events during the dialog do not belong to the snapshot.
+    get('processOriginal').change();
+    return {write:async str=>{output=str;}};
+  }}}};
 }};
 vm.runInNewContext(fs.readFileSync(path.join(process.argv[2],'p0_probe.js'),'utf8'),context);
 const probe=context.module.exports;
@@ -20,9 +24,9 @@ async function main() {
   get('p0Start').click();
   const id='process_reduction_strength';
   get(id+'_range').value='.58';
-  probe.input(id);
+  probe.handled(probe.input(id));
   assert.ok(await host.showStarBasis({basis:{mode:'joint'},name:'sensitive.tif'},.58,()=>true,.5));
-  get(id+'_range').pointerup();
+  probe.release(id);
   await assert.rejects(api('/images/sensitive?path=sensitive',{token:'sensitive'}),/sensitive/);
   assert.equal((await api('/jobs/sensitive/region',undefined,true)).byteLength,2);
   get('processOriginal').checked=true;

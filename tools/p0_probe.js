@@ -24,7 +24,9 @@ function timed(call,stage,describe) {
 function watch(host,api) {
   for(const key of ['upload','canvasStarPreview','readStarBasis','installStarBasis','showStarBasis',
                     'showStarRegion','hideStarRegion','applyStarResult']) {
-    const detail=key==='showStarBasis'?([s,amount,,light])=>({mode:s.basis?.mode,amount,light}):null;
+    const detail=key==='showStarBasis'?([s,amount,,light])=>({mode:s.basis?.mode,amount,light,input:trace.lastInput}):
+      key==='canvasStarPreview'?([,result])=>({effect:!!result,input:trace.lastInput}):
+      key==='showStarRegion'?()=>({input:trace.lastInput}):null;
     host[key]=timed(host[key],key,detail);
   }
   return timed(api,'http',([path,body,binary,method])=>({
@@ -38,32 +40,44 @@ function nativeCalls(core,imaging) {
     getPixels:timed(opts=>imaging.getPixels(opts),'getPixels'),
     putPixels:timed(opts=>imaging.putPixels(opts),'putPixels'),
     redrawDocument:timed(opts=>core.redrawDocument(opts),'redrawDocument'),
-    executeAsModal:timed((job,opts)=>core.executeAsModal((...args)=>{
-      mark('modalEntry');
-      return job(...args);
-    },opts),'executeAsModal')
+    executeAsModal:timed((job,opts)=>{
+      const run=trace,id=run?.events.length-1;
+      return core.executeAsModal((...args)=>{
+        if(run && trace===run) mark('modalEntry',{parent:id});
+        return job(...args);
+      },opts);
+    },'executeAsModal')
   };
 }
 function input(id) {
-  if(trace) mark('input',{name:id.slice(8),value:Number($(id+'_range').value)});
+  if(!trace) return;
+  mark('input',{name:id.slice(8),value:Number($(id+'_range').value)});
+  trace.lastInput=trace.events.length-1;
+  return trace.lastInput;
+}
+function handled(input) {
+  const event=trace?.events[input];
+  if(event?.stage==='input') event.handled=Date.now()-trace.start;
+}
+function release(id) {
+  if(trace) mark('pointerup',{name:id.slice(8),value:Number($(id+'_range').value)});
 }
 function bind() {
-  for(const name of ['reduction_strength','glow_strength','glow_radius']) {
-    const slider=$('process_'+name+'_range');
-    slider.addEventListener('pointerup',()=>{if(trace) mark('pointerup',{name,value:Number(slider.value)});});
-  }
-  $('processOriginal').addEventListener('change',()=>mark('compare',{original:$('processOriginal').checked}));
+  $('processOriginal').addEventListener('change',()=>{
+    if(trace) delete trace.lastInput;
+    mark('compare',{original:$('processOriginal').checked});
+  });
   $('p0Start').addEventListener('click',()=>{
     trace={version:1,start:Date.now(),events:[],truncated:false};
     $('p0Start').textContent='重新计时';
   });
   $('p0Save').addEventListener('click',async()=>{
     if(!trace) return;
-    const run=trace, end=Date.now()-run.start;
+    const run=trace, snapshot=JSON.stringify({...run,end:Date.now()-run.start});
     const file=await require('uxp').storage.localFileSystem.getFileForSaving('StarStudio-P0-'+run.start+'.json',{types:['json']});
     if(!file || run!==trace) return;
-    await file.write(JSON.stringify({...run,end,events:run.events.filter(e=>e.t<=end)}));
+    await file.write(snapshot);
     if(run===trace) {trace=null;$('p0Start').textContent='开始计时';}
   });
 }
-module.exports={watch,bind,input,nativeCalls};
+module.exports={watch,bind,input,handled,release,nativeCalls};

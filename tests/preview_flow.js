@@ -149,7 +149,7 @@ async function main(){
   assert.deepEqual(counts,base);
   assert.equal(preview.basis.high.opacity,38);
   assert.equal(preview.basis.low.visible,true);
-  slider.listeners.pointerup();
+  (start?get('process_glow_strength_range'):slider).listeners.pointerup();
   await until(()=>counts.full===2 && (!glow || preview?.basis?.image===preview?.image));
   mark('refined');
   const before={...counts};
