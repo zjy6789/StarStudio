@@ -145,3 +145,23 @@ Photoshop 脚本 tools.p0_host --size 1024 --vary-glow，host39/host-17976031366
 [RawTherapee 的参数交换与预览循环](https://github.com/RawTherapee/RawTherapee/blob/dev/rtengine/improccoordinator.cc#L3236-L3308) 在取走一份参数后放锁处理，回来再检查新变化。[Adobe redrawDocument](https://developer.adobe.com/photoshop/uxp/2022/ps-reference/media/photoshopcore) 亦指出重绘可能低于控件输入频率。保留一帧在途和一个可替换末值，不排队计算每一个事件。即使软件层面无需等待，原生重绘依旧耗时。
 
 后台的局部与完整数据借鉴 [HTTP 长轮询](https://www.rfc-editor.org/rfc/rfc6202#section-2) 和 Python [Condition.wait_for](https://docs.python.org/3/library/threading.html#threading.Condition.wait_for)。在原有鉴权状态请求里最多等 150 ms，局部、完成、失败、取消可提前返回。等待期间只持有独立条件变量，阻塞时条件锁也会释放。状态读取与文档操作分开，没有增加常驻连接、外部端口或常驻进程。
+
+## GPU 连续计算与回传
+
+依照 [NVIDIA 的传输建议](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#data-transfer-between-host-and-device) 一次上传选星结果，前后两次 [GaussianBlur](https://github.com/opencv/opencv/blob/5.0.0/modules/imgproc/src/smooth.dispatch.cpp) 与 addWeighted 都传 UMat。驻留批次仅在末尾下载一次。另测每轮回传。每轮以 [OpenCL finish](https://docs.opencv.org/4.13.0/dc/d83/group__core__opencl.html) 同步，分别记上传、计算、回传。每次换半径或形态学核可能重新编译。这里只测定常工作，首轮单列。
+
+- 上述实拍星点，左上 (2420,1250)，1472×945，RGB float32。选星采用 glow_source(.2, 1, .1)，半径 r 和 3r 两次模糊按 65% 与 35% 合成。OpenCV 限 4 线程，现有分条 DCT 最多 6 工作线程。实际预览还要合成星点、传回、写入 PS。没有为此修改用户驱动、安装新依赖或占用 PS 接口。
+- 在默认 r=12 上，OpenCV 三通道编译外晕失败，日志为共享内存 0x13110 超出 0xc000 字节。参照 [横向内核](https://github.com/opencv/opencv/blob/5.0.0/modules/imgproc/src/opencl/filterSepRow.cl) 和 [纵向内核](https://github.com/opencv/opencv/blob/5.0.0/modules/imgproc/src/opencl/filterSepCol.cl#L78)，改为 split 后各通道单独在 UMat 处理，再 merge。没有再次报错。UMat 仍允许内部回退，不能断言每个指令都在显卡运行。
+- 本机 gpu19-chain-a/b/c.json。两次主体试验交换半径顺序，间隔重测当前算法。表格为每轮先去掉第一次后取中位数，单位 ms。形态学 129 / 54 次，r=4 两层光晕每轮 16 次，r=12 每轮 8 次。三通道 r=12 失败后测到的 172.5 ms 混合路径作废。驻留栏不含一次性上传、最终取回或 PS 传输。
+
+| 任务 | 现有 CPU | UMat 每轮上传和取回 | UMat 已驻留 |
+| --- | ---: | ---: | ---: |
+| 亮度腐蚀半径 1 | 1.35 | 8.58 | 5.11 |
+| 亮度腐蚀半径 5 | 2.26 | 9.44 | 6.25 |
+| 光晕半径 4 三通道 | 40.4–41.6 | 24.4 / 25.3 | 12.7（先导轮） |
+| 光晕半径 4 分通道 | 同上 | 30.1 / 30.1 | 22.1 / 22.2 |
+| 光晕半径 12 分通道 | 25.2–27.1 | 38.5 / 37.1 | 27.1 / 26.1 |
+
+初始化约 110–126 ms，r=12 分通道首轮含编译 805 ms，另一次已有缓存约 59 ms。后一次的热态上传、计算、回传分别为 3.2 / 28.9 / 5.2 ms。每个样本与正式算法比较，腐蚀逐值相同，光晕转 16 位至多差 1 码。默认半径下暂未抵消处理成本。小半径在 4 线程 OpenCV 基线下有优势，但同次 CPU DCT 约 25.4 ms，且不需要跨设备。先保留 CPU。
+
+Windows 只监控当前测试进程。通过 [PDH](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw) 每约 70–100 ms 读取 GPU Engine 和 GPU Process Memory，按 [微软的最繁忙引擎口径](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/) 取同一 PID 的最高值。c 轮默认半径分通道回传块采到 4 点，峰值 63.6%，驻留块 3 点为 81.9%。三轮测试进程采样专用显存最高约 197 MiB，初始化后已有约 97 MiB。共享内存采样最高 74 MiB，进程累计工作集峰值约 383 MiB。采样会跨越相邻阶段，可能漏掉短峰值。不是整卡占用率或单个内核耗时。原始实验与简化复现脚本 gpu19-chain.py 保留在本机忽略目录。
