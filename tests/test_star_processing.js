@@ -846,6 +846,39 @@ test('shared layers change both strengths without a second warm-up, never exceed
   assert.equal(h.jobs.get('job2').request.settings.reduction.strength,.4);
 });
 
+test('dragging again during an exact download keeps the visible halo and its original error bound',async()=>{
+  for(const joint of [false,true]) {
+    const h=await reductionHarness({glow:true,joint,alternate:joint,limit:.2});
+    const ready=deferred(),show=h.host.canvasStarPreview;
+    let current;
+    h.host.canvasStarPreview=async(...args)=>{
+      if(args[1]?.image==='resultjob2') {
+        current=args[7];
+        await ready.promise;
+        if(!current()) throw Object.assign(Error('superseded'),{stale:true});
+      }
+      return show(...args);
+    };
+    h.drag(.5);await h.flush();await h.tick(180);await h.complete('job2');
+    assert.equal(current(),true);
+    h.drag(.44);h.drag(.45);
+    assert.equal(current(),false);
+    ready.resolve();await h.flush();
+    assert.deepEqual(h.calls.quick.map(q=>[q.strength,q.image]),[[.5,'resultjob1'],[.45,'resultjob1']]);
+    assert.match(h.hint(),/快速预览.*辉光待更新/);
+    assert.equal(h.calls.native.some(c=>c.result?.image==='resultjob2'),false);
+    h.drag(joint ? .82 : .61);await h.flush();
+    assert.equal(h.calls.quick.length,2);
+    assert.match(h.hint(),/辉光变化较大/);
+    h.drag(.41);await h.flush();await h.tick(180);await h.complete('job3');
+    assert.equal(h.calls.quick.at(-1).strength,.41);
+    assert.deepEqual(h.calls.installed,['resultjob1','resultjob3']);
+    assert.equal(h.calls.native.at(-1).result.image,'resultjob3');
+    assert.deepEqual(h.calls.deleted,['resultjob1','resultjob2']);
+    assert.equal(h.calls.uploads.length,1);
+  }
+});
+
 test('a shared preview survives a glow-only settle but not a radius change',async()=>{
   const h=await reductionHarness({glow:true,alternate:true,joint:true});
   h.emit('process_glow_strength_range','input',1.4);await h.tick(180);

@@ -102,13 +102,16 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(!key) return false;
     if(!target.options.glow.enabled && basis?.unlitKey===key) return true;
     if(basis?.key!==key) return false;
+    // A new exact image may have finished computing without reaching PS.
+    // The currently installed halo still has its own reference and limit.
+    const pending=last && !last.presented;
     if(basis.mode==='glow' || basis.mode==='joint') {
       const amount=target.options.glow.strength;
       if(amount<basis.lowValue || amount>basis.highValue) return false;
       if(basis.mode==='glow') return true;
-      return basis.reference===last?.reduction && !haloOutOfRange(target,key);
+      return (pending || basis.reference===last?.reduction) && !haloOutOfRange(target,key);
     }
-    return !target.options.glow.enabled || basis.image===last?.result.image && !haloOutOfRange(target,key);
+    return !target.options.glow.enabled || (pending || basis.image===last?.result.image) && !haloOutOfRange(target,key);
   }
   function haloOutOfRange(target,key) {
     const basis=previewState?.basis;
