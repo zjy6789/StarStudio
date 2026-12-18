@@ -1,5 +1,6 @@
 """Authenticated loopback bridge for Photoshop UXP (no remote service)."""
 import argparse
+from contextlib import contextmanager, nullcontext
 import io
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,7 +31,7 @@ class Store:
         self.images, self.jobs = {}, {}
         self.worker = threading.Lock()
         self.changed = threading.Condition()
-        self.basis_lock = threading.Lock()
+        self.basis_lock = threading.RLock()
         # Room for the last and next 24 MP float32 RGBA results while the
         # preview switches. Never evict a result the panel still references.
         self.star_result_budget = 768*1024**2
@@ -95,9 +96,16 @@ class Store:
         # Finish copying an in-flight preview stripe before unmapping the
         # source. Do not wait for an unrelated long processing job.
         with self.basis_lock:
+            entry = self.images[key]
+            if 'starReader' in entry:
+                # A disconnected poller can release the input while native
+                # kernels still read it. Let the last reader unmap the file.
+                entry['starReader']['cancel'] = True
+                entry['discard'] = True
+                return
             if self.basis and key in (self.basis['image'], self.basis['source']):
                 self.basis = None
-            entry = self.images.pop(key)
+            del self.images[key]
             if entry.get('resident'):
                 self.resident_bytes -= entry['data'].nbytes
         self.protection_masks.pop(key, None)
@@ -113,6 +121,21 @@ class Store:
             (self.path / f"{key}.npy").unlink()
         if self.processing_cache.get("source", (None,))[0] == key:
             self.processing_cache.clear()
+
+    @contextmanager
+    def _star_reader(self, key, job):
+        # Only one computation can hold self.worker. Keep deletion of other
+        # files, polling and cancellation independent of this long operation.
+        with self.basis_lock:
+            entry = self.images[key]
+            entry['starReader'] = job
+        try:
+            yield
+        finally:
+            with self.basis_lock:
+                del entry['starReader']
+                if entry.pop('discard', False):
+                    self.delete(key)
 
     def release_images(self):
         """Release only this worker's handles, after its request threads have drained."""
@@ -196,7 +219,8 @@ class Store:
 
         def run():
             try:
-                with self.worker:
+                reader = self._star_reader(request["image"], job) if operation == "processStars" else nullcontext()
+                with self.worker, reader:
                     job["state"] = "running"
                     def progress(x):
                         job["progress"] = round(float(x), 3)
@@ -428,10 +452,11 @@ class Store:
                         want_basis = request.get(mode+"Basis") is True and encoding == 'black' and scale == 1
                         box = request.get('previewRegion')
                         if want_basis and request.get('packed16') is True and box is not None:
+                            import cv2
                             try:
                                 patch = preview_region(pixels, box, request['settings'], self.path,
                                                        self.processing_cache, options['canceled'])
-                            except (ValueError, MemoryError):
+                            except (ValueError, MemoryError, cv2.error):
                                 patch = None  # A stale or costly view must not prevent full processing.
                             if patch is not None and not job.get('cancel'):
                                 self.star_regions[key] = patch

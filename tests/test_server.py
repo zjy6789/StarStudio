@@ -1041,6 +1041,60 @@ def test_running_processing_cancellation_reaches_expensive_work_before_later_blu
     assert following['state'] == 'done', following
 
 
+def test_lost_status_and_source_switch_cannot_unmap_pixels_still_being_processed(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    image = np.ones((80, 96, 4), np.float32)
+    source, other = store.save(image), store.save(image)
+    ready, finish = threading.Event(), threading.Event()
+    mapping = store.images[source]['data']._mmap
+
+    def process(*args, canceled, **kwargs):
+        # Do not dereference the image if an earlier release closed its map.
+        ready.set()
+        assert finish.wait(5)
+        if canceled():
+            raise InterruptedError('canceled')
+        raise RuntimeError('abandoned worker')
+
+    monkeypatch.setattr('backend.star_processing.process_stars', process)
+    job = store.job(dict(op='processStars', image=source, settings={}))
+    try:
+        assert ready.wait(3)
+        store.delete(other)
+        assert not (tmp_path/(other+'.npy')).exists()
+        store.delete(source)
+        assert not mapping.closed
+        assert store.jobs[job]['cancel']
+        assert (tmp_path/(source+'.npy')).exists()
+    finally:
+        finish.set()
+        status = wait_for_job(store, job)
+    assert status['state'] == 'canceled'
+    assert mapping.closed and not (tmp_path/(source+'.npy')).exists()
+    assert not store.processing_cache and not store.images
+
+
+def test_preview_filter_error_keeps_full_processing_available(tmp_path, monkeypatch):
+    import cv2
+    from backend import star_processing as stars
+
+    store = Store(tmp_path)
+    image = np.ones((80, 96, 4), np.float32)
+    settings = dict(glow=dict(enabled=True, radius=2))
+    expected = stars.process_stars(image, settings, tmp_path)[0]
+
+    def cannot_allocate(*args, **kwargs):
+        raise cv2.error('display filter unavailable')
+
+    monkeypatch.setattr(stars, '_display_halo', cannot_allocate)
+    job = store.job(dict(op='processStars', image=store.save(image), settings=settings,
+                         glowBasis=True, packed16=True, previewRegion=[0, 0, 24, 26]))
+    status = wait_for_job(store, job)
+    assert status['state'] == 'done', status
+    assert not store.star_regions
+    np.testing.assert_array_equal(store.get(status['result']['image']), expected)
+
+
 def test_processing_cache_tracks_one_source_and_releases_deleted_input(tmp_path, monkeypatch):
     store = Store(tmp_path)
     inputs = [store.save(np.full((8, 12, 3), value, dtype=np.float32)) for value in (.2, .4)]
