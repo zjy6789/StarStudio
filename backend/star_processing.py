@@ -393,6 +393,12 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
     return pixels[top-y:bottom-y, left-x:right-x].copy()
 
 
+def _glow_key(settings, scale=1.):
+    glow = settings['glow']
+    upstream = json.dumps({name: settings.get(name, {}) for name in ('coma', 'reduction', 'curve', 'color')}, sort_keys=True)
+    return (upstream, glow['radius']*scale, glow['lower'], glow['upper'], glow['softness'], glow['spread'])
+
+
 def preview_region(image, box, settings, workdir, cache, canceled):
     """Transient PS16 overlay. Its inner rectangle is at native scale.
 
@@ -407,10 +413,28 @@ def preview_region(image, box, settings, workdir, cache, canceled):
     h, w = image.shape[:2]
     x, y, right, bottom = bounds
     left, top, r, b = box
-    if ((r-left)*(b-top) > 3_500_000 or (right-x)*(bottom-y) > min(4_500_000, w*h//2)
-            or not np.all(image[top:b, left:r, 3] == 1)):
+    if (r-left)*(b-top) > min(3_500_000, w*h//2) or not np.all(image[top:b, left:r, 3] == 1):
         return None
-    out = process_region(image, box, settings, workdir, cache=cache, canceled=canceled)
+    # A change in strength can use exact slices of the full stages. Pass
+    # them in a throwaway dict so a subarray can never evict a full stage.
+    active = normalize_settings(settings)
+    if not active or not active.keys() <= {'reduction', 'glow'}:
+        return None
+    area = np.s_[top:b, left:r]
+    sliced = {}
+    if 'reduction' in active and 'reduction' in cache:
+        stage = cache['reduction']
+        if stage['key'] == (active['reduction']['radius'], None):
+            sliced['reduction'] = dict(key=stage['key'], lum=stage['lum'][area], eroded=stage['eroded'][area])
+    if 'glow' in active and 'glow' in cache and cache['glow']['key'] == _glow_key(active):
+        stage = cache['glow']
+        sliced['glow'] = dict(key=stage['key'], halo=stage['halo'][area])
+    if active.keys() == sliced.keys():
+        out, _ = process_stars(image[area], active, workdir, cache=sliced, canceled=canceled)
+    elif (right-x)*(bottom-y) <= min(4_500_000, w*h//2):
+        out = process_region(image, box, settings, workdir, cache=cache, canceled=canceled)
+    else:
+        return None
     for axis, begin, end, size in [(0, top, b, h), (1, left, r, w)]:
         alpha = np.moveaxis(out[..., 3], axis, 0)
         t = np.arange(min(32, len(alpha)), dtype=np.float32)[:, None]/32
@@ -504,8 +528,7 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         strength, radius = glow['strength'], glow['radius']*scale
         lower, upper = glow['lower'], glow['upper']
         softness, spread = glow['softness'], glow['spread']
-        upstream = json.dumps({name: settings.get(name, {}) for name in ('coma', 'reduction', 'curve', 'color')}, sort_keys=True)
-        key = (upstream, radius, lower, upper, softness, spread)
+        key = _glow_key(settings, scale)
         cached = cache.get('glow') if cache is not None else None
         if cached and cached['key'] == key:
             halo = cached['halo']

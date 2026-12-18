@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from backend.star_processing import processing_source, process_region, process_stars, region_bounds
+from backend.star_processing import encode16, preview_region, processing_source, process_region, process_stars, region_bounds
 
 
 def test_region_bounds_follow_finite_support_and_true_image_edges():
@@ -46,6 +46,31 @@ def test_region_matches_full_frame_including_transparent_edges_and_seams(tmp_pat
         else:
             np.testing.assert_array_equal(roi, expected)
     np.testing.assert_array_equal(image, original)
+
+
+def test_preview_uses_full_halo_and_erosion_when_only_strength_changes(tmp_path, monkeypatch):
+    image = np.random.default_rng(12).random((437, 581, 4), dtype=np.float32)
+    image[..., 3] = 1
+    settings = dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=45))
+    cache = processing_source({}, 'stable')
+    process_stars(image, settings, tmp_path, cache=cache)
+    settings['glow']['strength'] = .83
+    full, _ = process_stars(image, settings, tmp_path)
+    def unexpected(*args, **kwargs):
+        pytest.fail('Recomputed a valid full-size stage')
+    monkeypatch.setattr('backend.star_processing.gaussian_halo', unexpected)
+    monkeypatch.setattr('backend.star_processing.eroded_luminance', unexpected)
+    for x, y in [(1, 2), (205, 181)]:
+        box = [x, y, x+227, y+156]
+        patch = preview_region(image, box, settings, tmp_path, cache, lambda: False)
+        np.testing.assert_array_equal(patch[32:-32, 32:-32], encode16(full[y+32:y+124, x+32:x+195]))
+    # On a miss the required halo would exceed the bounded ROI budget.
+    settings['reduction']['strength'] = .6
+    assert preview_region(image, box, settings, tmp_path, cache, lambda: False) is None
+    assert 'region' not in cache
+    settings['reduction']['strength'] = .35
+    settings['glow']['lower'] = .64
+    assert preview_region(image, box, settings, tmp_path, cache, lambda: False) is None
 
 
 def test_region_cache_never_overwrites_full_resolution_or_another_location(tmp_path):
