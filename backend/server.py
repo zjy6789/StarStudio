@@ -36,6 +36,7 @@ class Store:
         self.preview_key = None
         self.processing_cache = {}
         self.basis = None
+        self.star_regions = {}
         self.background_models = {}
         self.stretch_sources, self.stretch_results = {}, {}
         self.protection_masks = {}
@@ -365,7 +366,7 @@ class Store:
                                 raise ValueError("蒙版结果已失效，请重新生成")
                             job["result"] = save_mask(self.get(image_id), self.protection_masks[image_id], request["output"], canceled)
                     elif operation == "processStars":
-                        from .star_processing import process_stars, curve_values, processing_source, star_basis
+                        from .star_processing import process_stars, curve_values, processing_source, star_basis, preview_region
                         if job.get("cancel"):
                             job["state"] = "canceled"
                             return
@@ -378,8 +379,25 @@ class Store:
                         options["canceled"] = lambda: job.get("cancel", False)
                         purpose = "star-source" if encoding == "signed" and self.images[request["image"]]["purpose"] == "star-source" else "image"
                         pixels = self.get(request["image"], purpose)
-                        output, details = process_stars(pixels, request["settings"],
-                                                       self.path, scale, progress, self.processing_cache, **options)
+                        mode = 'glow' if request.get("glowBasis") is True else 'reduction'
+                        want_basis = request.get(mode+"Basis") is True and encoding == 'black' and scale == 1
+                        box = request.get('previewRegion')
+                        if want_basis and request.get('packed16') is True and box is not None:
+                            try:
+                                patch = preview_region(pixels, box, request['settings'], self.path,
+                                                       self.processing_cache, options['canceled'])
+                            except (ValueError, MemoryError):
+                                patch = None  # A stale or costly view must not prevent full processing.
+                            if patch is not None and not job.get('cancel'):
+                                self.star_regions[key] = patch
+                                job['region'] = box
+                            del patch
+                        try:
+                            output, details = process_stars(pixels, request["settings"],
+                                                           self.path, scale, progress, self.processing_cache, **options)
+                        finally:
+                            job.pop('region', None)
+                            self.star_regions.pop(key, None)
                         if job.get("cancel"):
                             job["state"] = "canceled"
                             return
@@ -391,8 +409,7 @@ class Store:
                         if request.get("packed16") is True and encoding in ("black", "gray") and scale == 1:
                             self.images[job["result"]["image"]]["packed16"] = True
                             job["result"]["packed16"] = True
-                        mode = 'glow' if request.get("glowBasis") is True else 'reduction'
-                        if request.get(mode+"Basis") is True and encoding == 'black' and scale == 1:
+                        if want_basis:
                             basis = star_basis(pixels, request["settings"], self.processing_cache, mode)
                             if basis is not None:
                                 self.basis = dict(image=job["result"]["image"], source=request["image"], params=basis)
@@ -576,6 +593,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(discover_starnet(json.loads(body).get("current", "")))
             elif self.command == "POST" and parts == ["jobs"]:
                 self.reply({"id": store.job(json.loads(body))})
+            elif self.command == "GET" and len(parts) == 3 and parts[0] == "jobs" and parts[2] == "region":
+                region = store.star_regions.get(parts[1])
+                if region is None or store.jobs[parts[1]].get("cancel"):
+                    raise ValueError("当前视野已失效")
+                self.reply(region.tobytes(), kind="application/octet-stream")
             elif len(parts) == 2 and parts[0] == "jobs" and self.command in ("GET", "DELETE"):
                 if self.command == "DELETE":
                     store.jobs[parts[1]]["cancel"] = True

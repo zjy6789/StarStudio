@@ -603,6 +603,94 @@ def test_reduction_basis_deletion_waits_only_for_inflight_stripe(tmp_path, monke
         store.basis_band(key, 1, 0, 5)
 
 
+@pytest.mark.parametrize('cancel', [True, False])
+def test_region_is_private_to_the_running_job_and_never_its_result(tmp_path, monkeypatch, cancel):
+    from backend import star_processing
+    store = Store(tmp_path)
+    source = np.random.default_rng(17).random((340, 460, 4), dtype=np.float32)
+    source[..., 3] = 1
+    src = store.save(source)
+    box = [20, 0, 170, 155]
+    settings = dict(reduction=dict(enabled=True, strength=.34), glow=dict(enabled=True, radius=1.5))
+    exact, _ = star_processing.process_stars(source, settings, tmp_path)
+    full_started, release = threading.Event(), threading.Event()
+    process = star_processing.process_stars
+    def pause(image, *args, **kwargs):
+        if image.shape == source.shape:
+            full_started.set()
+            assert release.wait(10)
+        return process(image, *args, **kwargs)
+    monkeypatch.setattr(star_processing, 'process_stars', pause)
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.store, server.token = store, 'preview-test'
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def get(path, token=server.token, method='GET'):
+        url = f'http://127.0.0.1:{server.server_port}/jobs/{path}'
+        req = urllib.request.Request(url, headers={'X-Star-Token': token}, method=method)
+        with opener.open(req, timeout=5) as response:
+            return response.read()
+    try:
+        key = store.job(dict(op='processStars', image=src, settings=settings, packed16=True,
+                             reductionBasis=True, previewRegion=box))
+        assert full_started.wait(5)
+        status = json.loads(get(key))
+        assert status['state'] == 'running' and status['region'] == box
+        assert 'result' not in status and list(store.images) == [src]
+        raw = np.frombuffer(get(key+'/region'), '<u2').reshape(155, 150, 4)
+        np.testing.assert_array_equal(raw[:120, 32:-32], star_processing.encode16(exact[:120, 52:138]))
+        assert raw[0, 40, 3] == 65535 and raw[0, 0, 3] == 0 and raw[-1, 40, 3] == 0
+        assert 0 < raw[1, 10, 3] < 65535
+        with pytest.raises(urllib.error.HTTPError) as err:
+            get(key+'/region', 'invalid')
+        assert err.value.code == 403
+        with pytest.raises(urllib.error.HTTPError):
+            get('wrong/region')
+        if cancel:
+            get(key, method='DELETE')
+            with pytest.raises(urllib.error.HTTPError):
+                get(key+'/region')
+        release.set()
+        final = wait_for_job(store, key)
+        assert 'region' not in final and not store.star_regions
+        with pytest.raises(urllib.error.HTTPError):
+            get(key+'/region')
+        if cancel:
+            assert final['state'] == 'canceled' and list(store.images) == [src]
+        else:
+            assert final['state'] == 'done'
+            np.testing.assert_array_equal(store.get(final['result']['image']), exact)
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def test_bad_or_unsuitable_region_requests_keep_the_normal_full_result(tmp_path, monkeypatch):
+    from backend import star_processing
+    store = Store(tmp_path)
+    image = np.ones((160, 230, 4), dtype=np.float32)*.25
+    image[..., 3] = 1
+    settings = dict(reduction=dict(enabled=True))
+    def unexpected(*args, **kwargs):
+        pytest.fail('Unexpected partial render')
+    monkeypatch.setattr(star_processing, 'process_region', unexpected)
+    src = store.save(image)
+    request = dict(op='processStars', image=src, settings=settings, reductionBasis=True,
+                   packed16=True, previewRegion=[0, 0, 74, 77])
+    image[1, 2, 3] = 0
+    for change in [dict(image=store.save(image)), dict(starEncoding='gray'), dict(scale=.5),
+                   dict(packed16=False), dict(reductionBasis=False), dict(previewRegion=4),
+                   dict(previewRegion=[-1, 2, 3, 4]), dict(previewRegion=[0, 0, 230, 160]),
+                   dict(settings=dict(glow=dict(enabled=True, radius=120)))]:
+        job = wait_for_job(store, store.job(dict(request, **change)))
+        assert job['state'] == 'done', job
+        assert store.get(job['result']['image']).shape == image.shape
+        assert 'region' not in job and not store.star_regions
+
+
 def test_glow_basis_interval_and_endpoint_job_change_with_the_latest_result(tmp_path):
     store = Store(tmp_path)
     content = np.zeros((79, 73, 4), np.float32)

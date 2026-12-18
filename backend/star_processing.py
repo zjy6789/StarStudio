@@ -393,6 +393,35 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
     return pixels[top-y:bottom-y, left-x:right-x].copy()
 
 
+def preview_region(image, box, settings, workdir, cache, canceled):
+    """Transient PS16 overlay. Its inner rectangle is at native scale.
+
+    Leave a 32 px blend outside the view if a pan exposes the old boundary.
+    This alpha is for display only and never enters the full-frame cache.
+    """
+    if image.shape[2] != 4 or not isinstance(box, list):
+        return None
+    bounds = region_bounds(image.shape, box, settings)
+    if bounds is None:
+        return None
+    h, w = image.shape[:2]
+    x, y, right, bottom = bounds
+    left, top, r, b = box
+    if ((r-left)*(b-top) > 3_500_000 or (right-x)*(bottom-y) > min(4_500_000, w*h//2)
+            or not np.all(image[top:b, left:r, 3] == 1)):
+        return None
+    out = process_region(image, box, settings, workdir, cache=cache, canceled=canceled)
+    for axis, begin, end, size in [(0, top, b, h), (1, left, r, w)]:
+        alpha = np.moveaxis(out[..., 3], axis, 0)
+        t = np.arange(min(32, len(alpha)), dtype=np.float32)[:, None]/32
+        fade = t*t*(3-2*t)
+        if begin > 0:
+            alpha[:len(t)] *= fade
+        if end < size:
+            alpha[-len(t):] *= fade[::-1]
+    return encode16(out)
+
+
 def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, cache=None, encoding="black",
                   canceled=lambda: False):
     check_cancel(canceled)
