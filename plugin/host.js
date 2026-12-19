@@ -2,11 +2,15 @@ const { app, core, imaging, constants, action } = require('photoshop');
 
 function layers(doc) {
   const result = [];
-  function walk(items, prefix) {
+  function walk(items, prefix, parent='', archived=false) {
     for (const layer of items) {
-      if (layer.layers && layer.layers.length) walk(layer.layers, prefix + layer.name + ' / ');
-      else if (layer.kind === constants.LayerKind.NORMAL || layer.kind === constants.LayerKind.SMARTOBJECT) {
-        result.push({ id: layer.id, name: prefix + layer.name, layer });
+      if (layer.layers && layer.layers.length) {
+        const name=layer.name;
+        walk(layer.layers, prefix + name + ' / ', name, archived || name.endsWith(' · 保留原层（不参与合成）'));
+      } else if (layer.kind === constants.LayerKind.NORMAL || layer.kind === constants.LayerKind.SMARTOBJECT) {
+        const leaf=layer.name;
+        const label=(archived?'[保留] ':'')+leaf+(parent && parent!==leaf && !archived?' · '+parent:'');
+        result.push({ id: layer.id, name: prefix + leaf, label, layer });
       }
     }
   }

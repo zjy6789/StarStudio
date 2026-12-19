@@ -127,7 +127,12 @@ function choose(id, values, selected) {
   pickerValues[id]=values;
   const menu=$(id).querySelector('sp-menu');
   menu.innerHTML='';
-  for (const value of values) { const item=document.createElement('sp-menu-item'); item.textContent=value.label; menu.appendChild(item); }
+  for (const value of values) {
+    const item=document.createElement('sp-menu-item');
+    item.textContent=value.label;
+    if(value.path) item.title=value.path;
+    menu.appendChild(item);
+  }
   $(id).selectedIndex=index;
   } finally { updatingPickers=false; }
 }
@@ -181,12 +186,23 @@ function skyAfterHistory(selected,oldLayers) {
   }
   return null;
 }
+function layerOptions(items) {
+  // A narrow UXP picker truncates the end of a nested path. Keep its full
+  // text for inspection, but lead with the actual source in the closed field.
+  const seen=new Map();
+  const options=items.map(({name:path,id,label=path})=>{
+    seen.set(label,(seen.get(label)||0)+1);
+    return {label,value:id,path};
+  });
+  for(const item of options) if(seen.get(item.label)>1) item.label='#'+item.value+' '+item.label;
+  return options;
+}
 function refresh(followActive=false) {
   const doc=workingDocument();
   const previous=doc.id===docID;
   const oldLayers=layerList;
   layerList=host.layers(doc); docID=doc.id;
-  const options=layerList.map(x=>({label:x.name, value:x.id}));
+  const options=layerOptions(layerList);
   const inputs=processUI?.confirmedInputs?.(doc.id,layerList);
   for (const id of ['source','processSource','processBackground','backgroundSource','residualOriginal','residualModel']) {
     let old=inputs && (id==='processSource' || id==='processBackground')?inputs[id]:previous?value(id):null;

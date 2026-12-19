@@ -463,6 +463,36 @@ test('detached or leftover cloud previews cannot supply a temporary layer to any
   assert.equal(h.processOptions.selectedLayer('source').doc,tab);
 });
 
+test('narrow pickers lead with the layer name and distinguish archived and identically named skies by ID',async()=>{
+  const h=panel();await h.settle();
+  const root='图层 1_starmask_processed · 星点加工合成 / ';
+  const pixel=(id,name)=>({id,name,kind:'pixel'});
+  const group=(name,...layers)=>({name,layers});
+  const first=pixel(61,'背景副本 拷贝');
+  h.doc.layers=[group(root.slice(0,-3),group('背景副本',first),
+    group('背景副本 · 保留原层（不参与合成）',group('天空',pixel(62,'背景副本')))),
+    group('左',pixel(63,'北方')),group('右',pixel(64,'北方')),group('左',pixel(65,'北方')),
+    pixel(66,'独立 / 名字')];
+  h.doc.activeLayers=[first];
+  h.host.layers=require('./star_canvas_host.js')().host.layers;
+  h.doc.activeHistoryState.id++;await h.tick(800);
+  for(const id of ['processSource','processBackground','backgroundSource']) {
+    const entries=h.get(id).menu.children.slice(1),labels=entries.map(x=>x.textContent);
+    assert.match(labels[0],/^背景副本 拷贝/);
+    assert.match(labels[1],/保留.*背景副本/);
+    assert.equal(labels[2],'#63 北方 · 左');assert.equal(labels[3],'北方 · 右');
+    assert.equal(labels[4],'#65 北方 · 左');
+    assert.equal(new Set(labels).size,6);
+    assert.equal(labels[5],'独立 / 名字');
+    assert.equal(entries[0].title,root+'背景副本 / 背景副本 拷贝');
+    h.get(id).selectedIndex=5;
+    assert.equal(h.processOptions.selectedLayer(id).layer.id,65);
+  }
+  h.doc.activeHistoryState.id++;await h.tick(800);
+  assert.equal(h.processOptions.value('backgroundSource'),65);
+  assert.equal(h.calls.uploads,0);
+});
+
 test('cloud controls follow the actual visible star output copy only when blank or still on its original',async()=>{
   for(const selected of [null,12,13]) {
     const h=panel();await h.settle();
