@@ -3,6 +3,12 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const test=require('node:test');
 
+function tickFor(id,value) {
+  const [,name,key]=id.split('_');
+  const p=require('../plugin/star-parameters.json').tools[name].parameters[key];
+  return Math.round((value-p.min)/p.step);
+}
+
 test('initialization and reset restore valid, neutral star-processing defaults',()=>{
   const elements=new Map();
   function element() {
@@ -35,7 +41,8 @@ test('initialization and reset restore valid, neutral star-processing defaults',
     for(const [name,params] of Object.entries(defaults)) {
       assert.equal(elements.get(name+'Enabled').checked,false);
       for(const [key,expected] of Object.entries(params))for(const suffix of ['', '_range'])
-        assert.equal(Number(elements.get('process_'+name+'_'+key+suffix).value),expected,name+'.'+key+suffix);
+        assert.equal(Number(elements.get('process_'+name+'_'+key+suffix).value),
+          suffix?tickFor('process_'+name+'_'+key,expected):expected,name+'.'+key+suffix);
     }
   }
   check();
@@ -143,7 +150,13 @@ function processingHarness(setupOverrides={}) {
       try{const snapshot=await ui.pause(applyStars);await options.ensureService();await action(snapshot);}finally{busy=false;for(const el of elements.values())el.disabled=false;ui.updateActions();ui.resume();}
     },...setupOverrides};
   ui=context.module.exports.setup(options);harness.ui=ui;
-  harness.emit=(id,event,value)=>{if(value!==undefined){if(id in values)values[id]=value;else document.getElementById(id).value=value;}return document.getElementById(id).listeners[event]?.();};
+  harness.emit=(id,event,value)=>{
+    if(value!==undefined) {
+      if(id in values)values[id]=value;
+      else document.getElementById(id).value=id.endsWith('_range')?tickFor(id,value):value;
+    }
+    return document.getElementById(id).listeners[event]?.();
+  };
   harness.flush=async()=>{await new Promise(setImmediate);};
   harness.tick=async delay=>{
     for(const [id,timer] of [...timers])if(timer.delay===delay){timers.delete(id);timer.action();}
@@ -160,6 +173,23 @@ function processingHarness(setupOverrides={}) {
   return harness;
 }
 
+test('Spectrum thumb steps preserve min, max, negative and fractional parameter values',()=>{
+  const h=processingHarness();
+  for(const [tool,spec] of Object.entries(require('../plugin/star-parameters.json').tools)) {
+    for(const [key,p] of Object.entries(spec.parameters)) {
+      if(key==='adaptive')continue;
+      const id='process_'+tool+'_'+key,slider=h.elements.get(id+'_range');
+      for(const value of [p.min,p.max,p.default]) {
+        slider.value=tickFor(id,value);slider.listeners.input();
+        assert.equal(Number(h.elements.get(id).value),value,id);
+      }
+    }
+  }
+  const color=h.elements.get('process_glow_color_range');
+  color.value=150;color.listeners.change();
+  assert.equal(Number(h.elements.get('process_glow_color').value),1.5);
+});
+
 test('blank or out-of-range edits keep the last exact star setting without a false zero or a new job',async()=>{
   const h=processingHarness();
   h.emit('processSource','change',11);
@@ -170,7 +200,9 @@ test('blank or out-of-range edits keep the last exact star setting without a fal
   assert.equal(h.calls.jobs[0].request.settings.reduction.strength,.3275);
   h.finish('job1');await h.tick(150);
   // Native range controls may quantize an exact number to their slider step.
-  h.elements.get(id+'_range').value=.33;
+  assert.equal(Number(h.elements.get(id+'_range').value),33);
+  h.emit(id+'_range','change');
+  assert.equal(Number(h.elements.get(id).value),.3275);
   for(const bad of ['', '  ', 'abc', '-0.5', '1.5']) {
     h.emit(id,'change',bad);
     assert.equal(Number(h.elements.get(id).value),.3275);
@@ -188,7 +220,7 @@ test('invalid star edits restore the slider, active preset or reset value even b
       [()=>h.emit('processSoft','click'),.6],[()=>h.emit('processReset','click'),1]]) {
     edit();h.emit(id,'change','');
     assert.equal(Number(h.elements.get(id).value),expected);
-    assert.equal(Number(h.elements.get(id+'_range').value),expected);
+    assert.equal(Number(h.elements.get(id+'_range').value),tickFor(id,expected));
   }
 });
 
@@ -1818,7 +1850,7 @@ test('opening basic and advanced controls never enables effects or submits a job
   assert.equal(h.calls.jobs[0].request.settings.reduction.strength,.6);
   assert.equal(h.calls.jobs[0].request.settings.reduction.radius,1.7);
   assert.equal(Number(h.elements.get('process_reduction_strength').value),.6);
-  assert.equal(Number(h.elements.get('process_reduction_radius_range').value),1.7);
+  assert.equal(Number(h.elements.get('process_reduction_radius_range').value),16);
   h.finish('job1');await h.tick(150);
 });
 

@@ -49,9 +49,9 @@ function nativeCalls(core,imaging) {
     },'executeAsModal')
   };
 }
-function input(id) {
+function input(id,value) {
   if(!trace) return;
-  mark('input',{name:id.slice(8),value:Number($(id+'_range').value)});
+  mark('input',{name:id.slice(8),value});
   trace.lastInput=trace.events.length-1;
   return trace.lastInput;
 }
@@ -60,7 +60,7 @@ function handled(input) {
   if(event?.stage==='input') event.handled=Date.now()-trace.start;
 }
 function release(id) {
-  if(trace) mark('pointerup',{name:id.slice(8),value:Number($(id+'_range').value)});
+  if(trace) mark('pointerup',{name:id.slice(8),value:Number($(id).value)});
 }
 function bind() {
   $('processOriginal').addEventListener('change',()=>{

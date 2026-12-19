@@ -151,7 +151,7 @@ async function dragRadius(){
   for(let value=10;value<=18;value++) {
     if(value>10) await delay(Math.max(1,start+(value-10)*radiusMs-performance.now()));
     radius.inputs.push({value,ms:elapsed()});
-    slider.value=value;slider.listeners.input();
+    slider.value=(value-.5)/.5;slider.listeners.input();
   }
   if(releaseMs) await delay(releaseMs);
   radius.release=elapsed();slider.listeners.pointerup();
@@ -179,7 +179,7 @@ async function main(){
       mark(mode+'Ready');
       if(mode==='glow' && preview.basis.mode==='joint') {
         const slider=get('process_glow_strength_range'),basis=preview.basis;
-        slider.value=1.1;slider.listeners.input();
+        slider.value=22;slider.listeners.input();
         await until(()=>frames===1);
         const u=1.1/basis.highValue;
         assert.equal(basis.high.opacity,35);
@@ -214,13 +214,13 @@ async function main(){
 async function dragStrength(){
   const slider=get('process_reduction_strength_range'),base={...counts},start=frames;
   for(const value of [.36,.43,.51,.42,.38]){
-    slider.value=value;slider.listeners.input();
+    slider.value=Math.round(value*100);slider.listeners.input();
     await new Promise(setImmediate);
   }
   await until(()=>frames===start+5);
   if(start) {
     const light=get('process_glow_strength_range');
-    light.value=1;light.listeners.input();
+    light.value=20;light.listeners.input();
     await until(()=>frames===start+6);
   }
   mark('drag');

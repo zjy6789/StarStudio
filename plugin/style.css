@@ -34,6 +34,7 @@ sp-picker { width:100%; height:30px; margin:0; }
 .param { margin-top:3px; } .param .row { justify-content:space-between; margin:0; height:24px; }
 .param label { flex:1; } .param button { width:24px; min-width:24px; padding:2px; }
 .param input.numeric { width:70px; min-width:70px; flex:none; padding:2px; }
+.param sp-slider { width:100%; min-height:24px; margin:2px 0 6px; }
 .advanced { display:none; } .showAdvanced .advanced { display:block; }
 .mixPreview { width:100%; height:360px; object-fit:contain; background:#111; }
 .muted { color:#aaa; font-size:11px; }

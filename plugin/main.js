@@ -383,7 +383,7 @@ async function job(request, started=()=>{}) {
 async function run(action,applyStars=false,localOnly=false) {
   if (busy) return;
   busy=true;
-  for (const e of document.querySelectorAll('button,input,sp-picker')) e.disabled=true;
+  for (const e of document.querySelectorAll('button,input,sp-picker,sp-slider')) e.disabled=true;
   try {
     const snapshot=await processUI?.pause(applyStars);
     if(!localOnly) await ensureService();
@@ -393,7 +393,7 @@ async function run(action,applyStars=false,localOnly=false) {
     if(e.jobState==='canceled') status(e.message);
     else { status(e.message || String(e), true); console.error(e); }
   }
-  finally { busy=false; for (const e of document.querySelectorAll('button,input,sp-picker')) e.disabled=false; updateActions(); processUI?.resume(); }
+  finally { busy=false; for (const e of document.querySelectorAll('button,input,sp-picker,sp-slider')) e.disabled=false; updateActions(); processUI?.resume(); }
 }
 async function extract(expectedDoc=docID,expectedLayer=value('source')) {
   if(!modelExecutable()) throw new Error('请先展开「星点提取模型」，填写当前引擎程序路径。下载与安装步骤见 README。');

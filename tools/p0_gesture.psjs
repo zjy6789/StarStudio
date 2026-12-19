@@ -69,7 +69,7 @@ async function gesture(source,doc,state) {
     if(script.executionContext.isCancelled || app.activeDocument.id!==doc.id) throw Error('Canceled or switched');
     const value=seq%20<=10?seq%20*10:200-seq%20*10;
     const input=Date.now();
-    slider.value=value/100;
+    slider.value=value;
     events.push({seq,planned,input,value});
     slider.listeners.input();
     events[seq].handled=Date.now();

@@ -23,8 +23,8 @@ async function main() {
   await api('/health');
   get('p0Start').click();
   const id='process_reduction_strength';
-  get(id+'_range').value='.58';
-  probe.handled(probe.input(id));
+  get(id).value='.58';
+  probe.handled(probe.input(id,.58));
   assert.ok(await host.showStarBasis({basis:{mode:'joint'},name:'sensitive.tif'},.58,()=>true,.5));
   probe.release(id);
   await assert.rejects(api('/images/sensitive?path=sensitive',{token:'sensitive'}),/sensitive/);

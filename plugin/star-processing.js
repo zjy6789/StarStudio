@@ -22,11 +22,11 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const origin=parent?.originID || source.id;
     return {origin,records:applied.filter(record=>record.docID===doc.id && record.originID===origin)};
   }
-  const committed={};
+  const committed={},sliderTick={};
   function setNumber(id,value,fromSlider=false) {
     committed[id]=Number(value);
     $(id).value=value;
-    if(!fromSlider) $(id+'_range').value=value;
+    if(!fromSlider) $(id+'_range').value=sliderTick[id](value);
   }
   function readNumber(id,min,max) {
     const raw=$(id).value,n=Number(raw);
@@ -534,7 +534,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         $(id).addEventListener('change',()=>{glowMode();schedule();});
         continue;
       }
-      el.innerHTML='<div class="row"><label>'+label+'</label><input id="'+id+'" type="number" class="numeric" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'"></div><input id="'+id+'_range" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'">';
+      // Use integer steps in Spectrum. The number field stays in actual units, including off-step edits.
+      const tick=sliderTick[id]=value=>Math.round((value-min)/step);
+      el.innerHTML='<div class="row"><label>'+label+'</label><input id="'+id+'" type="number" class="numeric" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'"></div><sp-slider id="'+id+'_range" variant="filled" fill-offset="left" show-value="false" aria-label="'+label+'" min="0" max="'+tick(max)+'" step="1" value="'+tick(defaultValue)+'"></sp-slider>';
       (primary.includes(key)?basic:advanced).appendChild(el);
       $(id).addEventListener('change',()=>{
         const n=readNumber(id,min,max);
@@ -545,8 +547,19 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         }
         setNumber(id,n);parameterChanged();
       });
-      $(id+'_range').addEventListener('input',()=>{setNumber(id,$(id+'_range').value,true);parameterChanged(true);});
-      $(id+'_range').addEventListener('pointerup',released);
+      const slider=$(id+'_range');
+      function slide() {
+        const position=Math.round(Number(slider.value));
+        if(!Number.isFinite(position) || position<0 || position>tick(max))return;
+        const value=Number((min+position*step).toFixed(6));
+        setNumber(id,value,true);parameterChanged(true);
+      }
+      slider.addEventListener('input',slide);
+      slider.addEventListener('change',()=>{
+        if(Number(slider.value)!==tick(committed[id]))slide();
+        released();
+      });
+      slider.addEventListener('pointerup',released);
     }
     if(name==='glow') {
       const view=document.createElement('div');view.id='processSelectionRow';
