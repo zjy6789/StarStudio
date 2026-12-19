@@ -7,7 +7,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   const hint=$('detailSummary').textContent;
   const modes=['siril','milkyway','nebula','airglow-green','airglow-red'];
   const names=['云气增强','银河细节','发射星云候选','绿色气辉候选','红色气辉候选'];
-  $('detailMode').selectedIndex=0;
+  $('detailMode').selectedIndex=1;
   const mode=()=>modes[$('detailMode').selectedIndex];
   const instructions=()=>mode()==='siril'?hint:mode()==='milkyway'?'只提取局部明暗。可选中地景或亮星加以保护。':
     '按局部颜色筛选，不能区分所有灯光与真实信号。可选中地景或灯光加以保护。';
@@ -208,18 +208,20 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   }
 
   $('detailOptions').addEventListener('click',()=>{
-    const opened=$('detailSettings').classList.toggle('expanded');
+    const opened=!$('detailSettings').classList.contains('expanded');
+    $('detailSettings').classList.toggle('expanded',opened);
     $('detailOptions').setAttribute('aria-expanded',String(opened));
     $('detailOptions').textContent='云气增强 '+(opened?'▴':'▾');
   });
-  $('detailMode').addEventListener('change',()=>{
+  function showMode() {
     const external=mode()==='siril';
     $('detailAutoRow').classList.toggle('collapsed',!external);
     for(const id of ['detailProtectRow','detailWeightsRow']) $(id).classList.toggle('collapsed',external);
     $('detailChoose').textContent=external?'选择无星 TIFF 并预览':'生成增强预览';
     $('detailSummary').textContent=instructions();
-    updateActions();
-  });
+  }
+  showMode();
+  $('detailMode').addEventListener('change',()=>{showMode();updateActions();});
   $('detailWeights').addEventListener('change',()=>{
     if($('detailWeights').checked) $('detailBefore').checked=false;
     updateActions();return adjust();

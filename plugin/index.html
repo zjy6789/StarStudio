@@ -2,17 +2,17 @@
 <html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head>
 <body>
 <header><div id="documentName" class="muted">未打开照片</div><div id="status">正在准备…</div><progress id="progress" max="1" value="0"></progress></header>
-<button id="startOptions" class="disclosure" aria-expanded="true">开始与照片状态 ▴</button>
-<div id="startSettings" class="collapsed expanded">
-  <div class="row"><button id="startCurrent" class="primary">处理当前照片</button><button id="startStack">从多张原片开始</button></div>
-  <div id="inputHint" class="hint">打开一张照片，或从多张原片堆栈开始。</div>
-  <div class="row"><label>照片阶段</label><sp-picker id="photoStage"><sp-menu><sp-menu-item>尚未确认</sp-menu-item><sp-menu-item>已显影照片</sp-menu-item><sp-menu-item>线性堆栈母版</sp-menu-item></sp-menu></sp-picker></div>
-  <div class="hint">阶段由你确认，不按位深猜测，也不会修改像素。去星前请先将线性母版显影为独立副本。</div>
-  <div class="row"><label>拍摄场景</label><sp-picker id="photoScene"><sp-menu><sp-menu-item>银河 / 带地景</sp-menu-item><sp-menu-item>深空</sp-menu-item></sp-menu></sp-picker></div>
-  <div id="sceneHint" class="muted"></div>
+<div class="tabs" role="tablist">
+  <button id="stackTab" class="tab selected" role="tab" aria-selected="true">堆栈</button>
+  <button id="separateTab" class="tab" role="tab" aria-selected="false">星点分离</button>
+  <button id="processTab" class="tab" role="tab" aria-selected="false">星点加工</button>
+  <button id="backgroundTab" class="tab" role="tab" aria-selected="false">云气增强</button>
 </div>
-<div class="tabs" role="tablist"><button id="stackTab" class="tab selected" role="tab" aria-selected="true">堆栈</button><button id="prepareTab" class="tab" role="tab" aria-selected="false">母版准备</button><button id="stretchTab" class="tab" role="tab" aria-selected="false">线性提亮</button><button id="backgroundTab" class="tab" role="tab" aria-selected="false">背景校正</button><button id="separateTab" class="tab" role="tab" aria-selected="false">星点分离</button><button id="processTab" class="tab" role="tab" aria-selected="false">星点加工</button></div>
+<div id="photoStageRow" class="collapsed">
+  <div class="row"><label>照片阶段</label><sp-picker id="photoStage"><sp-menu><sp-menu-item>尚未确认</sp-menu-item><sp-menu-item>已显影照片</sp-menu-item><sp-menu-item>线性堆栈母版</sp-menu-item></sp-menu></sp-picker></div>
+</div>
 <section id="stretchPage" class="page" role="tabpanel">
+  <div class="row"><button id="stretchBack">返回堆栈</button><h3>线性提亮</h3></div>
   <div class="row"><button id="stretchChoose">选择线性TIFF…</button><button id="stretchUseLast">使用刚准备副本</button></div>
   <div class="hint">接收Star Studio原导出的32位线性ProPhoto TIFF母版（保留零点），或“母版准备”的原样副本。读取磁盘文件；PS未保存编辑不会带入。已显影照片可跳过。</div>
   <div id="stretchSummary" class="hint"></div>
@@ -36,8 +36,8 @@
 </section>
 <section id="backgroundPage" class="page" role="tabpanel">
   <label>照片或无星背景图层</label><div class="row"><sp-picker id="backgroundSource"><sp-menu></sp-menu></sp-picker><button id="backgroundUseActive">用当前图层</button></div>
-  <button id="detailOptions" class="disclosure" aria-expanded="false" aria-controls="detailSettings">云气增强 ▾</button>
-  <div id="detailSettings" class="collapsed">
+  <button id="detailOptions" class="disclosure" aria-expanded="true" aria-controls="detailSettings">云气增强 ▴</button>
+  <div id="detailSettings" class="collapsed expanded">
     <div class="row"><label>增强模式</label><sp-picker id="detailMode"><sp-menu>
       <sp-menu-item>导入 Siril 无星图</sp-menu-item><sp-menu-item>银河细节</sp-menu-item>
       <sp-menu-item>发射星云 · 红色候选</sp-menu-item><sp-menu-item>气辉 · 绿色候选</sp-menu-item><sp-menu-item>气辉 · 红色候选</sp-menu-item>
@@ -53,6 +53,8 @@
     <div id="detailWeightsRow" class="collapsed"><label class="processCompare"><input id="detailWeights" type="checkbox">查看作用范围</label></div>
     <div class="row"><button id="detailApply" class="primary execute">应用云气增强</button><button id="detailCancel">取消</button></div>
   </div>
+  <button id="backgroundAdvancedOptions" class="disclosure" aria-expanded="false" aria-controls="backgroundAdvancedSettings">背景渐变校正 ▾</button>
+  <div id="backgroundAdvancedSettings" class="collapsed">
   <div class="hint">先确认「照片阶段」为已显影。大尺度渐变校正不会降噪，不代替平场；满幅星云或没有可靠天空时请跳过。</div>
   <button id="backgroundGenerate" class="primary">生成背景建议并预览</button>
   <img id="backgroundSamples" alt="背景采样位置示意">
@@ -70,6 +72,7 @@
   <label class="processCompare"><input id="backgroundReviewed" type="checkbox"> 已检查取样与模型，确认没有把主体当作背景</label>
   <div class="hint">输出到独立32位副本的新图层，保留原输入、ICC和合法负值/高光。原文档不变。32位显示可能与原8/16位不同，比较以副本中的原输入为准。</div>
   <div class="row"><button id="backgroundExecute" class="primary execute">创建背景校正副本</button><button id="backgroundCancel" disabled>取消</button></div>
+  </div>
     <button id="colorOptions" class="disclosure">天空校色与主体颜色 ▾</button>
     <div id="colorSettings" class="collapsed">
       <div class="hint">使用上方选择的RGB照片或无星背景。用源照片选区指定可靠天空；这属于视觉校色，不是测光标定。极光、暖色天空和地景灯光可保留原色，先检查再应用。</div>
@@ -119,6 +122,7 @@
     </div>
 </section>
 <section id="preparePage" class="page" role="tabpanel">
+  <div class="row"><button id="prepareBack">返回堆栈</button><h3>母版准备</h3></div>
   <div class="row"><button id="prepareChoose">选择线性母版…</button><button id="prepareUseLast">使用刚保存的32位母版</button></div>
   <div class="hint">首版支持 Star Studio 导出的未拉伸32位线性ProPhoto RGB TIFF。DNG请先保留原件；需要本流程时，从堆栈另存32位TIFF。外来ICC、灰度、透明通道和无覆盖NaN暂不自动准备。</div>
   <div id="prepareSummary" class="hint">检查母版范围；原文件始终保留。</div>
@@ -143,7 +147,7 @@
 </section>
 <section id="separatePage" class="page" role="tabpanel">
   <label>源图层</label><sp-picker id="source" placeholder="选择源图层"><sp-menu></sp-menu></sp-picker>
-  <div class="hint">默认使用当前图层，分离后保留原图层。</div>
+  <div class="hint">先确认照片已经显影。分离后保留原图层。</div>
   <button id="modelOptions" class="disclosure">星点提取模型：StarNet ▾</button>
   <div id="modelState" class="hint">StarNet 待检查；未配置也可堆栈或加工已有星点层。</div>
   <div id="modelSettings" class="collapsed">
@@ -164,17 +168,17 @@
 </section>
 <section id="processPage" class="page" role="tabpanel">
   <div class="row"><button id="useLastSeparation">使用刚分离的结果</button><button id="restoreMatchedBlend">恢复匹配混合</button></div>
-  <div id="processPairHint" class="hint">手动选择星点与可选背景；快捷操作只使用本会话记录的图层 ID。</div>
   <label>星点图层</label><div class="row"><sp-picker id="processSource" placeholder="选择星点图层"><sp-menu></sp-menu></sp-picker><button id="processUseActive">用当前图层</button></div>
   <label>背景图层（可选）</label><div class="row"><sp-picker id="processBackground" placeholder="不使用背景图层"><sp-menu></sp-menu></sp-picker><button id="processBackgroundUseActive">用当前图层</button></div>
   <div id="processBlendHint" class="hint">请选择星点图层；匹配混合依据本会话记录或手动确认的分离关系。</div>
   <button id="processRelationOptions" class="disclosure" aria-expanded="false" aria-controls="processRelationSettings">高级混合与分离关系 ▾</button>
-  <div id="processRelationSettings" class="collapsed"><label>自定义星点混合模式</label><sp-picker id="processBlend"><sp-menu></sp-menu></sp-picker><label>分离关系（外来星点请手动确认）</label><sp-picker id="processRelation"><sp-menu><sp-menu-item>按本会话记录；外来图层手动确认</sp-menu-item><sp-menu-item>滤色星点（黑底）</sp-menu-item><sp-menu-item>相加星点（黑底 / 浮点差值）</sp-menu-item><sp-menu-item>灰底修正星点（8/16 位线性光）</sp-menu-item></sp-menu></sp-picker></div>
+  <div id="processRelationSettings" class="collapsed"><label>自定义星点混合模式</label><sp-picker id="processBlend"><sp-menu></sp-menu></sp-picker><label>分离关系（外来星点请手动确认）</label><sp-picker id="processRelation"><sp-menu><sp-menu-item>按本会话记录；外来图层手动确认</sp-menu-item><sp-menu-item>滤色星点（黑底）</sp-menu-item><sp-menu-item>相加星点（黑底 / 浮点差值）</sp-menu-item><sp-menu-item>灰底修正星点（8/16 位线性光）</sp-menu-item></sp-menu></sp-picker>
+    <div id="processPairHint" class="hint">手动选择星点与可选背景；快捷操作只使用本会话记录的图层 ID。</div>
+    <div class="hint">选背景时创建独立合成组。输入及本会话关联的旧结果保留在不透明度为 0 的分组中，避免重复叠星并支持一次撤销；原层不合并。未选背景只输出星点。其他图层保留，透明区域仍可见下方内容。</div>
+  </div>
   <div id="processEncodingHint" class="hint"></div>
-  <div class="hint">选择图层后自动在 Photoshop 新标签页中显示全分辨率预览。加工后创建新的星点图层并保留所选混合模式。</div>
-  <div class="hint">选背景时创建独立合成组。输入及本会话关联的旧结果保留在不透明度为 0 的分组中，避免重复叠星并支持一次撤销；原层不合并。未选背景只输出星点。其他图层保留，透明区域仍可见下方内容。</div>
   <div class="row"><button id="processNatural">自然控星</button><button id="processSoft">柔和亮星</button><button id="processReset">重置参数</button></div>
-  <div class="muted">预设会替换当前加工参数；自然控星只启用缩星，柔和亮星只启用辉光。可继续调整，重置恢复原效果。</div>
+  <div class="muted">预设会替换当前参数。联合调整时请直接勾选两个效果。</div>
   <div id="processSettingsHint" class="hint"></div>
   <div id="processTools"></div>
   <label class="processCompare"><input id="processOriginal" type="checkbox"> <span id="processCompareLabel">查看原星点</span></label>
@@ -215,36 +219,11 @@
   </div>
 </section>
 <section id="stackPage" class="page active" role="tabpanel">
-  <button id="frameOptions" class="disclosure" aria-expanded="false">天地构图 · 当前文档 ▾</button>
-  <div id="frameSettings" class="collapsed">
-    <div class="row"><label>天空</label><sp-picker id="frameSky"><sp-menu></sp-menu></sp-picker></div>
-    <div class="row"><label>地景</label><sp-picker id="frameLand"><sp-menu></sp-menu></sp-picker></div>
-    <div class="row"><label>画幅</label><sp-picker id="frameRatio"><sp-menu>
-      <sp-menu-item>自由画幅</sp-menu-item><sp-menu-item>3 : 2</sp-menu-item><sp-menu-item>2 : 3</sp-menu-item>
-      <sp-menu-item>4 : 3</sp-menu-item><sp-menu-item>4 : 5</sp-menu-item><sp-menu-item>16 : 9</sp-menu-item><sp-menu-item>1 : 1</sp-menu-item>
-    </sp-menu></sp-picker></div>
-    <label class="processCompare"><input id="frameExpand" type="checkbox" checked>扩展画布保留完整天空</label>
-    <label class="processCompare"><input id="frameFit" type="checkbox" checked>等比放大地景以适应宽度</label>
-    <div id="frameControls"></div>
-    <button id="frameMore" class="disclosure" aria-expanded="false">地景位置与缩放 ▾</button>
-    <div id="frameLandControls" class="collapsed"></div>
-    <div class="row"><button id="framePreview">打开构图副本</button><button id="frameReset">重置</button></div>
-    <label class="processCompare"><input id="frameSolo" type="checkbox">查看完整天空边界</label>
-    <label class="processCompare"><input id="frameGhost" type="checkbox" checked>半透明地景检查遮挡</label>
-    <div id="frameHint" class="hint">选两个顶层图层或组。构图副本只显示这两层，其余层保留并隐藏。原工程不变。</div>
-    <div class="row"><button id="frameKeep" class="primary">保留构图副本</button><button id="frameCancel">取消</button></div>
-  </div>
   <div class="row"><label>处理对象</label><sp-picker id="stackTarget"><sp-menu>
     <sp-menu-item>天空</sp-menu-item><sp-menu-item>地景降噪</sp-menu-item><sp-menu-item>天空与地景分别堆栈</sp-menu-item>
   </sp-menu></sp-picker></div>
   <div class="row"><button id="stackFiles">选择照片…</button><button id="stackFolder">选择文件夹…</button></div>
   <div id="stackSummary" class="hint">支持 RAW、TIFF、PNG、JPEG；无需打开原始素材。</div>
-  <div id="stackNames" class="muted"></div>
-  <div class="row"><label>基准帧</label><sp-picker id="stackReferenceChoice"><sp-menu></sp-menu></sp-picker></div>
-  <div class="hint">默认选中间帧；更换基准会重新读取预览并清除旧画笔。</div>
-  <div id="stackFailedHint" class="hint"></div>
-  <div class="row"><button id="stackExcludeFailed" disabled>排除失败帧并重新读取</button><button id="stackRestoreFrames" disabled>撤回全部排除</button></div>
-  <div id="stackExcludedHint" class="muted"></div>
   <div id="groundSettings" class="collapsed">
     <div id="groundSeparate" class="groundSection">
       <div class="row"><button id="groundFiles">另选地景…</button><button id="groundFolder">地景文件夹…</button><button id="groundReset">同组</button></div>
@@ -275,6 +254,14 @@
   <label id="stackPurposeLabel">堆栈目的</label><div class="row"><button id="stackMeanIntent" class="purposeChoice">普通降噪</button><button id="stackRejectIntent" class="purposeChoice">排除偶发亮线 / 异常像素</button></div>
   <div id="skyScene"><label>对齐场景</label><sp-picker id="stackScene"><sp-menu><sp-menu-item>纯星空</sp-menu-item><sp-menu-item>仅对齐天空（排除固定地景特征）</sp-menu-item></sp-menu></sp-picker></div>
   <div id="stackModeHint" class="hint">实际模式：均值。逐张累积，用于普通降噪。</div>
+  <button id="stackViewOptions" class="disclosure" aria-expanded="false" aria-controls="stackViewSettings">基准帧与蒙版 ▾</button>
+  <div id="stackViewSettings" class="collapsed">
+  <div id="stackNames" class="muted"></div>
+  <div class="row"><label>基准帧</label><sp-picker id="stackReferenceChoice"><sp-menu></sp-menu></sp-picker></div>
+  <div class="hint">默认选中间帧；更换基准会重新读取预览并清除旧画笔。</div>
+  <div id="stackFailedHint" class="hint"></div>
+  <div class="row"><button id="stackExcludeFailed" disabled>排除失败帧并重新读取</button><button id="stackRestoreFrames" disabled>撤回全部排除</button></div>
+  <div id="stackExcludedHint" class="muted"></div>
   <div id="stackMaskEditor"><img id="stackReference"><img id="stackMask"></div>
   <div id="skyMaskTools">
     <div class="row brushControls"><label><input type="checkbox" id="stackPaint"> 画笔排除对齐区域</label><span>笔刷</span><input id="stackBrush" type="range" min="10" max="160" value="60"><button id="stackClearMask">清除蒙版</button></div>
@@ -284,7 +271,8 @@
   <label class="processCompare"><input id="stackReferenceGround" type="checkbox"> 另留单帧参考地景</label>
   <div id="stackReferenceGroundHint" class="hint">可选保留中间单帧供PS蒙版融合；参考地景没有多帧降噪，也不会自动融合地平线。</div>
   </div>
-  <label>堆栈后下一步</label><div class="row"><button id="stackRawGoal" class="purposeChoice">Camera Raw 显影</button><button id="stackPluginGoal" class="purposeChoice">插件继续处理</button><button id="stackAstroGoal" class="purposeChoice">Siril / 天文软件</button></div>
+  </div>
+  <label>堆栈后下一步</label><div class="row"><button id="stackRawGoal" class="purposeChoice">Camera Raw</button><button id="stackPluginGoal" class="purposeChoice">插件处理</button><button id="stackAstroGoal" class="purposeChoice">Siril / FITS</button></div>
   <div id="stackFormatHint" class="hint">DNG 保留 32 位浮点；Photoshop 打开位深由 Camera Raw 设置决定。</div>
   <button id="stackAdvancedOptions" class="disclosure">高级模式与格式 ▾</button>
   <div id="stackAdvancedSettings" class="collapsed">
@@ -304,6 +292,37 @@
     <button id="stackCropSave" disabled>另存裁剪副本…</button>
     <div id="stackCropHint" class="hint"></div><div id="stackCropSaved" class="hint"></div>
   </div>
+  <button id="frameOptions" class="disclosure" aria-expanded="false">天地构图 · 当前文档 ▾</button>
+  <div id="frameSettings" class="collapsed">
+    <div class="row"><label>天空</label><sp-picker id="frameSky"><sp-menu></sp-menu></sp-picker></div>
+    <div class="row"><label>地景</label><sp-picker id="frameLand"><sp-menu></sp-menu></sp-picker></div>
+    <div class="row"><label>画幅</label><sp-picker id="frameRatio"><sp-menu>
+      <sp-menu-item>自由画幅</sp-menu-item><sp-menu-item>3 : 2</sp-menu-item><sp-menu-item>2 : 3</sp-menu-item>
+      <sp-menu-item>4 : 3</sp-menu-item><sp-menu-item>4 : 5</sp-menu-item><sp-menu-item>16 : 9</sp-menu-item><sp-menu-item>1 : 1</sp-menu-item>
+    </sp-menu></sp-picker></div>
+    <label class="processCompare"><input id="frameExpand" type="checkbox" checked>扩展画布保留完整天空</label>
+    <label class="processCompare"><input id="frameFit" type="checkbox" checked>等比放大地景以适应宽度</label>
+    <div id="frameControls"></div>
+    <button id="frameMore" class="disclosure" aria-expanded="false">地景位置与缩放 ▾</button>
+    <div id="frameLandControls" class="collapsed"></div>
+    <div class="row"><button id="framePreview">打开构图副本</button><button id="frameReset">重置</button></div>
+    <label class="processCompare"><input id="frameSolo" type="checkbox">查看完整天空边界</label>
+    <label class="processCompare"><input id="frameGhost" type="checkbox" checked>半透明地景检查遮挡</label>
+    <div id="frameHint" class="hint">选两个顶层图层或组。构图副本只显示这两层，其余层保留并隐藏。原工程不变。</div>
+    <div class="row"><button id="frameKeep" class="primary">保留构图副本</button><button id="frameCancel">取消</button></div>
+  </div>
+  <button id="linearOptions" class="disclosure" aria-expanded="false" aria-controls="linearSettings">线性母版工具 ▾</button>
+  <div id="linearSettings" class="collapsed">
+    <div class="row"><button id="prepareTab">母版准备 / FITS</button><button id="stretchTab">线性提亮</button></div>
+  </div>
 </section>
+<button id="startOptions" class="disclosure" aria-expanded="false" aria-controls="startSettings">照片信息与使用提示 ▾</button>
+<div id="startSettings" class="collapsed">
+  <div class="row"><button id="startCurrent" class="primary">处理当前照片</button><button id="startStack">从多张原片开始</button></div>
+  <div id="inputHint" class="hint">打开一张照片，或从多张原片堆栈开始。</div>
+  <div class="hint">阶段由你确认，不按位深猜测，也不会修改像素。去星前请先将线性母版显影为独立副本。</div>
+  <div class="row"><label>拍摄场景</label><sp-picker id="photoScene"><sp-menu><sp-menu-item>银河 / 带地景</sp-menu-item><sp-menu-item>深空</sp-menu-item></sp-menu></sp-picker></div>
+  <div id="sceneHint" class="muted"></div>
+</div>
 <script src="main.js"></script>
 </body></html>

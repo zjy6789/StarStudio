@@ -266,17 +266,23 @@ async function ensureService() {
 }
 function showPage(page) {
   currentPage=page;
+  const linear=page==='prepare' || page==='stretch';
   for(const name of ['stack','prepare','stretch','background','separate','process']) {
     $(name+'Page').classList.toggle('active',name===page);
-    $(name+'Tab').classList.toggle('selected',name===page);
-    $(name+'Tab').setAttribute('aria-selected',String(name===page));
+    if(name==='prepare' || name==='stretch') continue;
+    const selected=name===page || (name==='stack' && linear);
+    $(name+'Tab').classList.toggle('selected',selected);
+    $(name+'Tab').setAttribute('aria-selected',String(selected));
   }
+  $('photoStageRow').classList.toggle('expanded',page==='separate' || page==='background');
+  document.body?.scrollTo?.(0,0);
   syncLayers();
   if(page==='stack') status('选择一批照片或文件夹；无需在 Photoshop 中打开素材。');
   if(page==='prepare') status('选择未拉伸的 Star Studio 32位线性TIFF母版，先检查范围，再创建独立副本。');
   if(page==='stretch') status('选择原线性TIFF母版或T4副本，建议参数后仅预览；保存并应用是独立操作。');
-  if(page==='process') status('选择星点图层和可选背景，自动在 Photoshop 中预览。');
-  if(page==='background') status('选择已显影照片或无星背景，生成建议并检查主体保护。');
+  if(page==='separate') status('选择已显影的源图层，分离星点与背景。');
+  if(page==='process') status('选择星点和可选背景，在 Photoshop 中自动预览。');
+  if(page==='background') status('选择可见的无星底图，预览后再应用。');
   processUI?.pageChanged();
 }
 async function restoreModelSettings() {
@@ -372,7 +378,6 @@ async function extract(expectedDoc=docID,expectedLayer=value('source')) {
     throw Error('分离来源已变化，请确认当前文档与图层后重新执行。');
   const stage=photoStages.get(doc.id) || 'unknown';
   if(stage!=='developed') {
-    $('startSettings').classList.add('expanded');
     throw new Error(stage==='linear'
       ? '当前是线性堆栈母版。请保留母版，在 Camera Raw / Photoshop 的副本中完成显影后，确认「已显影照片」再去星。'
       : '请先在「照片阶段」确认这是已显影照片。不能仅凭 16/32 位判断线性；确认不会修改照片像素。');
@@ -465,14 +470,16 @@ $('viewStarless').addEventListener('click',()=>run(async()=>{
   await processUI.viewBackground(doc,items.find(l=>l.id===pair.backgroundID).layer,items.find(l=>l.id===pair.starID).layer);
   status('正在查看无星背景；其他未选择的图层保留原可见性。');
 }));
-$('startOptions').addEventListener('click',()=>{
-  const expanded=!$('startSettings').classList.contains('expanded');
-  $('startSettings').classList.toggle('expanded',expanded);
-  $('startOptions').setAttribute('aria-expanded',String(expanded));
-  $('startOptions').textContent='开始与照片状态 '+(expanded?'▴':'▾');
-});
+for(const [key,label] of [['start','照片信息与使用提示'],['linear','线性母版工具'],['backgroundAdvanced','背景渐变校正']]) {
+  $(key+'Options').addEventListener('click',()=>{
+    const expanded=!$(key+'Settings').classList.contains('expanded');
+    $(key+'Settings').classList.toggle('expanded',expanded);
+    $(key+'Options').setAttribute('aria-expanded',String(expanded));
+    $(key+'Options').textContent=label+' '+(expanded?'▴':'▾');
+  });
+}
+for(const id of ['prepareBack','stretchBack','startStack']) $(id).addEventListener('click',()=>showPage('stack'));
 $('startCurrent').addEventListener('click',()=>showPage('separate'));
-$('startStack').addEventListener('click',()=>showPage('stack'));
 $('photoStage').addEventListener('change',()=>{
   if(docID!=null) photoStages.set(docID,stages[$('photoStage').selectedIndex] || 'unknown');
   inputState();
@@ -534,6 +541,6 @@ setInterval(()=>{if(panelVisible && serviceReady && !busy) api('/health').catch(
 run(async()=>{
   const userPath=await restoreModelSettings();inputState();await checkModel();
   if(!userPath && modelInfo?.installation?.ready!==true)try{await findModel(true);}catch(error){modelState(error.message);}
-  status('处理当前照片，或从多张原片开始；也可直接使用页签。');
+  status('选择照片开始堆栈，或切换到其他工具。');
 });
 module.exports={api,extract,refresh};

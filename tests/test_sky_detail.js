@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const setup=require('./star_canvas_host.js');
 
-function harness() {
+function harness(external=true) {
   const h=setup(),nodes=new Map(),requests=[],deleted=[],messages=[];
   h.source.mode='rgb';h.constants.DocumentMode={RGB:'rgb'};
   h.original.visible=true;h.original.opacity=h.original.fillOpacity=100;
@@ -47,9 +47,17 @@ function harness() {
     isBusy:()=>busy,selectedLayer:()=>({doc:h.source,layer:selected})
   });
   Object.assign(h,{ui,get,requests,deleted,messages,send:(id,event='click')=>get(id).events[event]()});
+  if(external){get('detailMode').selectedIndex=0;get('detailMode').events.change();}
   ui.updateActions();
   return h;
 }
+
+test('cloud page starts with local Milky Way processing without a TIFF picker',async()=>{
+  const h=harness(false);
+  assert.equal(h.get('detailChoose').textContent,'生成增强预览');
+  await h.send('detailChoose');
+  assert.equal(h.requests[0].mode,'milkyway');assert.ok(!h.opened);
+});
 
 test('Siril import uses an independent PS preview, changes only opacity, then commits one separate layer',async()=>{
   const h=harness();

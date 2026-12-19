@@ -254,6 +254,9 @@ test('independent ground skips star mask and never requests the legacy reference
   h.get('stackReferenceGround').checked=true;
   h.get('stackScene').selectedIndex=1;h.get('stackPaint').checked=true;
   h.get('groundAlign').checked=true;h.emit('groundAlign','change');
+  assert.equal(h.get('stackViewSettings').classList.contains('expanded'),true);
+  h.emit('stackViewOptions');assert.equal(h.get('stackViewSettings').classList.contains('expanded'),false);
+  h.emit('groundStart','input');assert.equal(h.get('stackViewSettings').classList.contains('expanded'),true);
   h.get('groundStart').value='78';h.emit('groundStart','input');
   assert.match(Buffer.from(h.get('stackMask').src.split(',')[1],'base64').toString(),/y="390"/);
   h.result={target:'ground',resampling:'none'};
@@ -406,6 +409,7 @@ test('failed frame is removed only after explicit action, retains the reference 
   h.failure=Object.assign(new Error('matching failed'),{failedFile:h.inspected.paths[0],alignment:[]});
   await assert.rejects(h.execute(),/matching failed/);
   assert.match(h.get('stackFailedHint').textContent,/a.NEF.*未自动丢帧/);
+  assert.equal(h.get('stackViewSettings').classList.contains('expanded'),true);
   assert.equal(h.get('stackExcludeFailed').disabled,false);
   await h.emit('stackExcludeFailed');assert.deepEqual(h.calls.jobs.at(-1).paths,h.inspected.paths.slice(1));
   assert.equal(h.calls.jobs.at(-1).reference,h.inspected.paths[1]);assert.match(h.get('stackExcludedHint').textContent,/已排除 1 张.*原文件保留/);

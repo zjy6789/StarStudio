@@ -140,13 +140,33 @@ test('the full panel starts on stack, restores model settings, and leaves star/b
   assert.equal(h.calls.pause,h.calls.resume);assert.equal(h.calls.requests[0].options.headers['X-Star-Token'],'test-token');
   for(const page of ['separate','process','prepare','stack']) {
     await h.emit(page+'Tab');
-    for(const name of ['stack','prepare','separate','process']) {
+    for(const name of ['stack','prepare','separate','process','background']) {
       assert.equal(h.get(name+'Page').classList.contains('active'),name===page);
-      assert.equal(h.get(name+'Tab').attributes.get('aria-selected'),String(name===page));
+      if(name!=='prepare')assert.equal(h.get(name+'Tab').attributes.get('aria-selected'),String(name===(page==='prepare'?'stack':page)));
     }
   }
   assert.equal(h.calls.pages,4);
   assert.ok(h.calls.requests.every(request=>['/health','/starnet-info'].includes(request.route)));
+});
+
+test('four main tabs retain secondary tools and keep the stage selector near developed inputs',async()=>{
+  const h=panel();await h.settle();
+  const html=fs.readFileSync('plugin/index.html','utf8');
+  assert.deepEqual([...html.matchAll(/<button id="(\w+)"[^>]*role="tab"/g)].map(m=>m[1]),
+    ['stackTab','separateTab','processTab','backgroundTab']);
+  const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);assert.equal(ids.length,new Set(ids).size);
+  const open=id=>h.get(id).classList.contains('expanded');
+  assert.ok(!open('photoStageRow') && !open('linearSettings') && !open('startSettings'));
+  await h.emit('linearOptions');assert.ok(open('linearSettings'));
+  for(const page of ['prepare','stretch']){
+    await h.emit(page+'Tab');assert.ok(h.get(page+'Page').classList.contains('active'));
+    await h.emit(page+'Back');assert.ok(h.get('stackPage').classList.contains('active'));
+  }
+  await h.emit('backgroundTab');assert.ok(open('photoStageRow') && open('detailSettings'));
+  assert.ok(!open('backgroundAdvancedSettings'));
+  await h.emit('backgroundAdvancedOptions');assert.ok(open('backgroundAdvancedSettings'));
+  await h.emit('processTab');assert.ok(!open('photoStageRow'));
+  await h.emit('separateTab');assert.ok(open('photoStageRow'));
 });
 
 test('background preview remains associated with its source and an applied copy is marked developed',async()=>{
@@ -194,8 +214,8 @@ test('start guidance offers a current-photo path without forcing a stack and wor
   assert.equal(h.get('startCurrent').disabled,false);await h.emit('startCurrent');
   assert.equal(h.get('separatePage').classList.contains('active'),true);
   assert.equal(h.get('photoStage').selectedIndex,0);
-  await h.emit('startOptions');assert.equal(h.get('startSettings').classList.contains('expanded'),false);
   await h.emit('startOptions');assert.equal(h.get('startSettings').classList.contains('expanded'),true);
+  await h.emit('startOptions');assert.equal(h.get('startSettings').classList.contains('expanded'),false);
 });
 
 test('linear preparation has a file workflow without a document and successful copies retain the linear stage',async()=>{

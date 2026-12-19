@@ -15,6 +15,13 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   const target=()=>['sky','ground','both'][$('stackTarget').selectedIndex];
   const adjusting=()=>target()!=='sky' && $('groundAlign').checked;
   const showGround=()=>target()==='ground' || (target()==='both' && adjusting() && groundView);
+  function showReference(open) {
+    $('stackViewSettings').classList.toggle('expanded',open);
+    $('stackViewOptions').setAttribute('aria-expanded',String(open));
+    $('stackViewOptions').textContent='基准帧与蒙版 '+(open?'▴':'▾');
+    if(!open)drawing=null;
+  }
+  $('stackViewOptions').addEventListener('click',()=>showReference(!$('stackViewSettings').classList.contains('expanded')));
   function showTarget() {
     const both=target()==='both',terrain=target()==='ground';
     drawing=null;
@@ -33,12 +40,14 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     $('skyMaskTools').classList.toggle('stackHidden',showGround());
     $('referenceGroundOptions').classList.toggle('stackHidden',both || terrain);
     if(selection)$('stackReference').src=(both && showGround() && groundSelection || selection).preview;
+    if(adjusting() && showGround())showReference(true);
     overlay();modeHint();
   }
   $('stackTarget').addEventListener('change',()=>{groundView=adjusting();showTarget();});
   $('groundAlign').addEventListener('change',()=>{groundView=adjusting();showTarget();});
-  $('groundView').addEventListener('click',()=>{groundView=!groundView;showTarget();});
+  $('groundView').addEventListener('click',()=>{groundView=!groundView;showTarget();showReference(true);});
   $('groundStart').addEventListener('input',()=>{
+    showReference(true);
     $('groundStartValue').textContent=$('groundStart').value+'%';
     if(!showGround()){groundView=true;showTarget();}else overlay();
   });
@@ -343,6 +352,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     } catch(error) {
       if(error.failedFile && selection.paths.includes(error.failedFile)) {
         failedFile=error.failedFile;
+        showReference(true);
         $('stackFailedHint').textContent='失败：'+failedFile.split(/[\\/]/).pop()+'。未自动丢帧；可更换基准或显式排除后重试。'+(selection.paths.length<3?' 当前仅剩两张，不能继续排除。':'');
         $('stackQualitySummary').textContent='本次堆栈未完成。以下仅是失败前已完成的配准记录，不是堆栈结果。';
         $('stackQualityRows').textContent=records(error.alignment);
