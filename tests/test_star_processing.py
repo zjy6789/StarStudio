@@ -512,7 +512,7 @@ def test_dense_glow_selection_does_not_keep_a_second_image(tmp_path):
     image[..., 3] = 1
     cache = {}
     process_stars(image, dict(glow=dict(enabled=True, radius=1)), tmp_path, cache=cache)
-    assert not cache['glow'].get('selected')
+    assert 'glow_selection' not in cache
 
 
 def test_interrupted_sparse_restore_discards_the_partial_glow(tmp_path, monkeypatch):
@@ -531,10 +531,13 @@ def test_interrupted_sparse_restore_discards_the_partial_glow(tmp_path, monkeypa
         checks = iter([False, True])
         return restore(rgb, blocks, lambda: next(checks))
 
-    monkeypatch.setattr(stars, '_restore_glow_source', interrupt)
-    with pytest.raises(InterruptedError):
-        process_stars(image, settings, tmp_path, cache=cache)
+    selection = cache['glow_selection']
+    with monkeypatch.context() as m:
+        m.setattr(stars, '_restore_glow_source', interrupt)
+        with pytest.raises(InterruptedError):
+            process_stars(image, settings, tmp_path, cache=cache)
     assert 'glow' not in cache
+    assert cache['glow_selection'] is selection
     np.testing.assert_array_equal(process_stars(image, settings, tmp_path, cache=cache)[0],
                                   process_stars(image, settings, tmp_path)[0])
 
@@ -561,7 +564,7 @@ def test_glow_cache_reuses_strength_and_invalidates_upstream(tmp_path, monkeypat
     process_stars(image, settings, tmp_path, cache=cache)
     assert cache['glow']['halo'] is not halo
     assert calls == [12, 36]*3
-    assert set(cache) == {'glow'}
+    assert set(cache) == {'glow', 'glow_selection'}
 
 
 @pytest.mark.skipif(not SIRIL.is_file(), reason='Requires installed Siril 1.4+')

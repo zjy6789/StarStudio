@@ -747,7 +747,7 @@ def _selection_preview(image, box, bounds, key, cache, canceled):
         view.pop('glow', None)
         if cosine:
             bounds = _display_bounds(image.shape, bounds, limit)
-        source = _selected_tile(cache['glow']['selected'], image.shape[1], bounds, canceled)
+        source = _selected_tile(cache['glow_selection']['blocks'], image.shape[1], bounds, canceled)
         padded = _diffuse(source, radius, spread, canceled, True)
         check_cancel(canceled)
         left, top, r, b = box
@@ -784,12 +784,12 @@ def preview_region(image, box, settings, workdir, cache, canceled):
         if stage['key'] == (active['reduction']['radius'], None):
             sliced['reduction'] = dict(key=stage['key'], lum=stage['lum'][area], eroded=stage['eroded'][area])
     display = False
-    if 'glow' in active and 'glow' in cache and ('reduction' not in active or 'reduction' in sliced):
-        stage = cache['glow']
+    if 'glow' in active and ('reduction' not in active or 'reduction' in sliced):
+        stage = cache.get('glow')
         key = _glow_key(active)
-        if stage['key'] == key:
+        if stage and stage['key'] == key:
             sliced['glow'] = dict(key=key, halo=stage['halo'][area])
-        elif stage.get('selected') and stage['key'][0] == key[0]:
+        elif cache.get('glow_selection', {}).get('key') == key[0]:
             sliced['glow'] = _selection_preview(image, box, bounds, key, cache, canceled)
             if sliced['glow'] is None:
                 return None
@@ -910,24 +910,28 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         else:
             if cache is not None:
                 cache.pop('glow', None)
-            # Only diffusion changes can reuse the pre-blur RGB samples.
-            # Independent blocks keep at most 4% of 25M pixels, 16 bytes each.
-            selected = cached.get('selected') if cached and not _display and cached['key'][0] == key[0] else None
             cached = None
-            if selected:
-                source = _restore_glow_source(rgb, selected, canceled)
+            # A canceled blur invalidates the halo, not the completed selection.
+            # Independent blocks keep at most 4% of 25M pixels, 16 bytes each.
+            selection = cache.get('glow_selection') if cache is not None and not _display else None
+            if selection and selection['key'] == key[0]:
+                source = _restore_glow_source(rgb, selection['blocks'], canceled)
             else:
+                selected = None
                 if cache is not None and not _display and rgba and rgb.shape[0]*rgb.shape[1] <= 25_000_000:
+                    cache.pop('glow_selection', None)
+                    selection = None
                     selected = {}
                 source = glow_source(rgb, lower, upper, softness, None if opaque else alpha, canceled,
                                      selected_blocks=selected)
-                if selected and any(value is None for value in selected.values()):
-                    selected = None
+                if selected and all(value is not None for value in selected.values()):
+                    cache['glow_selection'] = dict(key=key[0], blocks=selected)
+                del selected
             halo = _diffuse(source, radius, spread, canceled, _display)
             del source
             check_cancel(canceled)
             if cache is not None:
-                cache['glow'] = {'key': key, 'halo': halo, 'selected': selected}
+                cache['glow'] = {'key': key, 'halo': halo}
         apply_glow(rgb, halo, strength, canceled)
     progress(.95)
     check_cancel(canceled)

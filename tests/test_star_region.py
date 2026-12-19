@@ -372,7 +372,8 @@ def test_diffusion_edit_reuses_full_selection_including_stars_outside_view(tmp_p
     cache = processing_source({}, 'starfield')
     process_stars(image, opts, tmp_path, cache=cache)
     light = cache['glow']
-    assert light['selected'] and len(light['selected']) > 1
+    selection = cache['glow_selection']
+    assert selection['key'] == light['key'][0] and len(selection['blocks']) > 1
     opts['glow'].update(radius=radius, spread=spread, strength=1.3)
     boxes = [[0, 0, 219, 183], [301, 211, 602, 397], [850, 583, 1087, 799]]
     controls = [preview_region(image, box, opts, tmp_path, processing_source({}, 'ref'), lambda: False)
@@ -398,6 +399,37 @@ def test_diffusion_edit_reuses_full_selection_including_stars_outside_view(tmp_p
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize('stage', ['restore', 'blur'])
+def test_canceling_a_full_radius_edit_keeps_the_complete_selection_for_preview_and_apply(tmp_path, monkeypatch, stage):
+    from backend import star_processing as stars
+    image = np.zeros((670, 779, 4), np.float32)
+    image[..., 3] = 1
+    image[1::9, ::9, :3] = [.92, .52, .27]
+    settings = dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=2))
+    cache = processing_source({}, 'same')
+    requested = [165, 115, 353, 266]
+    process_stars(image, settings, tmp_path, cache=cache)
+    settings['glow']['radius'] = 4
+    def canceled(*args, **kwargs):
+        raise InterruptedError()
+    with monkeypatch.context() as m:
+        m.setattr(stars, '_restore_glow_source' if stage == 'restore' else '_diffuse', canceled)
+        with pytest.raises(InterruptedError):
+            process_stars(image, settings, tmp_path, cache=cache)
+    assert 'glow' not in cache
+    settings['glow']['radius'] = 6
+    reference = process_stars(image, settings, tmp_path)[0]
+    def repeated(*args, **kwargs):
+        pytest.fail('unchanged selection recomputed')
+    with monkeypatch.context() as m:
+        m.setattr(stars, 'glow_source', repeated)
+        patch = preview_region(image, requested, settings, tmp_path, cache, lambda: False)
+        assert patch is not None and 'glow' not in cache
+        exact = process_stars(image, settings, tmp_path, cache=cache)[0]
+    np.testing.assert_array_equal(exact, reference)
+    np.testing.assert_allclose(patch[32:-32, 32:-32], stars.encode16(reference[147:234, 197:321]), atol=1, rtol=0)
+
+
 def test_only_cached_sparse_light_gets_a_wider_transform_and_keeps_just_the_view(tmp_path, monkeypatch):
     from backend import star_processing as stars
     from scipy import fft  # warm FFT path
@@ -407,7 +439,7 @@ def test_only_cached_sparse_light_gets_a_wider_transform_and_keeps_just_the_view
     opts = dict(glow=dict(enabled=True, radius=12))
     key = stars._glow_key(stars.normalize_settings(opts))
     indices = np.array([width*16+2000], np.int32)
-    cache['glow'] = dict(key=key, selected={1850: (indices, np.ones((1, 3), np.float32))})
+    cache['glow_selection'] = dict(key=key[0], blocks={1850: (indices, np.ones((1, 3), np.float32))})
     box = [1800, 1290, 3919, 2649]
     sizes = []
     def record(src, radius, spread, canceled, *, overwrite=False):
@@ -425,7 +457,7 @@ def test_only_cached_sparse_light_gets_a_wider_transform_and_keeps_just_the_view
     opts['glow'].update(radius=24, lower=.6)
     assert preview_region(image, box, opts, tmp_path, cache, lambda: False) is None
     opts['glow']['lower'] = .2
-    cache['glow']['selected'] = None
+    del cache['glow_selection']
     assert preview_region(image, box, opts, tmp_path, cache, lambda: False) is None
     assert len(sizes) == 1
 
