@@ -37,9 +37,17 @@ function starRelation(doc,layer) {
   const encoding=host.starEncoding(doc,layer);
   return {encoding,mode:encoding==='gray'?'linearLight':doc.bitsPerChannel===host.constants.BitsPerChannelType.THIRTYTWO?'linearDodge':'screen',known:false};
 }
-async function useSeparation() {
-  const doc=workingDocument(),pair=separationPair(doc);
-  if(!pair) throw new Error('刚分离的图层已删除、文档已变化或本会话没有记录，请手动选择。');
+function separationShortcut(action) {
+  const expected=docID;
+  return run(()=>{
+    const doc=workingDocument();
+    if(doc.id!==expected) throw new Error('当前文档已切换，请在源照片上重新操作。');
+    const pair=separationPair(doc);
+    if(!pair) throw new Error('刚分离的图层已删除、文档已变化或本会话没有记录，请手动选择。');
+    return action(doc,pair);
+  },false,true);
+}
+function useSeparation(doc,pair) {
   refresh();
   for(const [id,layerID] of [['processSource',pair.starID],['processBackground',pair.backgroundID]])
     $(id).selectedIndex=pickerValues[id].findIndex(item=>item.value===layerID);
@@ -476,8 +484,8 @@ $('processRelationOptions').addEventListener('click',()=>{
   $('processRelationOptions').setAttribute('aria-expanded',String(opened));
   $('processRelationOptions').textContent='高级混合与分离关系 '+(opened?'▴':'▾');
 });
-$('useSeparation').addEventListener('click',()=>run(useSeparation));
-$('useLastSeparation').addEventListener('click',()=>run(useSeparation));
+$('useSeparation').addEventListener('click',()=>separationShortcut(useSeparation));
+$('useLastSeparation').addEventListener('click',()=>separationShortcut(useSeparation));
 $('restoreMatchedBlend').addEventListener('click',()=>{
   try {
     const {doc,layer}=selectedLayer('processSource');
@@ -488,9 +496,7 @@ $('restoreMatchedBlend').addEventListener('click',()=>{
 $('processRelation').addEventListener('change',()=>{
   try {refreshBlendModes(workingDocument(),true);processUI.pageChanged();} catch(e) {status(e.message,true);}
 });
-$('viewStarless').addEventListener('click',()=>run(async()=>{
-  const doc=workingDocument(),pair=separationPair(doc);
-  if(!pair) throw new Error('图层关联已失效，请手动选择无星背景。');
+$('viewStarless').addEventListener('click',()=>separationShortcut(async(doc,pair)=>{
   const items=host.layers(doc);
   await processUI.viewBackground(doc,items.find(l=>l.id===pair.backgroundID).layer,items.find(l=>l.id===pair.starID).layer);
   status('正在查看无星背景；其他未选择的图层保留原可见性。');

@@ -1733,6 +1733,20 @@ test('the new preview tab is never selected as the source while native creation 
   assert.equal(vm.runInNewContext('snapshot()',context),null);
 });
 
+test('viewing the background rechecks the photo before creating or archiving any layer',async()=>{
+  for(const change of ['photo','history']) {
+    const h=processingHarness();
+    h.host.app.activeDocument=h.doc;
+    let copies=0;
+    h.host.copySky=async()=>{copies++;};
+    const pending=h.ui.viewBackground(h.doc,h.layers.get(12),h.layers.get(11));
+    if(change==='photo') h.host.app.activeDocument={id:8};
+    else h.doc.activeHistoryState.id++;
+    await assert.rejects(pending,/当前文档或来源已变化/);
+    assert.equal(copies,0);
+  }
+});
+
 test('repeated applications replace their own earlier results even after switching background or selecting an earlier output',async()=>{
   const h=processingHarness();await h.enableGlow();h.finish('job1');await h.tick(150);
   await h.emit('processExecute','click');await h.flush();

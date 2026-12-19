@@ -37,6 +37,7 @@ function panel(options={}) {
   const storage={getDataFolder:async()=>({getEntries:async()=>options.fresh?[]:[settings],createFile:async()=>settings}),
     getFileForOpening:async()=>{if(h.fileGate)await h.fileGate;return h.chosenFile;}};
   const processUI={updateActions(){},serviceSession:id=>{h.session=id;},pause:async()=>{calls.pause++;},resume:()=>{calls.resume++;},
+    viewBackground:async doc=>{h.viewed=doc.id;},
     isModalBusy:()=>h.modalBusy,previewDocumentID:()=>h.previewID,pageChanged:()=>{calls.pages++;},
     forgetClosedPreview(){h.previewChecks=(h.previewChecks||0)+1;},
     sync:(next,old)=>calls.sync.push({next:plain(next),old:plain(old)})};
@@ -425,6 +426,29 @@ test('switching developed documents during startup cannot redirect extraction',a
   }
   const pending=h.emit('extract');h.host.app.activeDocument=other;await pending;
   assert.equal(h.calls.uploads,0);assert.match(h.get('status').textContent,/分离来源/);
+});
+
+test('separation shortcuts stay local and never use another photo with its own valid pair',async()=>{
+  const h=panel({saved:{executable:'D:\\engine\\starnet2.exe',acceptedLicenses:['revision-1']}});await h.settle();
+  const other={...h.doc,id:8,title:'Night two',layers:h.doc.layers.slice(),activeHistoryState:{id:1}};
+  h.host.app.documents.push(other);
+  for(const doc of [other,h.doc]) {
+    h.host.app.activeDocument=doc;await h.tick(800);
+    h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');await h.emit('extract');
+    assert.equal(h.get('viewStarless').disabled,false);
+  }
+  const requests=h.calls.requests.length;
+  for(const shortcut of ['viewStarless','useSeparation','useLastSeparation']) {
+    const pending=h.emit(shortcut);h.host.app.activeDocument=other;await pending;
+    assert.equal(h.viewed,undefined);
+    assert.equal(h.processOptions.value('processSource'),null);
+    assert.match(h.get('status').textContent,/文档已切换/);
+    h.host.app.activeDocument=h.doc;await h.tick(800);
+  }
+  await h.emit('viewStarless');assert.equal(h.viewed,h.doc.id);
+  await h.emit('useSeparation');
+  assert.equal(h.processOptions.value('processSource'),h.doc.layers[0].id);
+  assert.equal(h.calls.requests.length,requests);
 });
 
 for(const done of [false,true])test('cancel extraction before Photoshop writes even if engine '+(done?'just finished':'is running'),async()=>{

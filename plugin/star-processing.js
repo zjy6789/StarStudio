@@ -819,7 +819,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     },
     async viewBackground(doc,backdrop,stars) {
       const family=related(doc,stars);
+      const active=host.app.activeDocument?.id,history=doc.activeHistoryState.id;
       const root=await native(()=>host.transaction(doc,'查看无星背景',async()=>{
+        if(host.app.activeDocument?.id!==active || doc.activeHistoryState.id!==history)
+          throw new Error('当前文档或来源已变化，请在源照片上重新查看无星背景。');
         const copy=await host.copySky(doc,backdrop,doc,'无星背景 · 查看副本');
         await host.archiveLayer(doc,stars);await host.archiveLayer(doc,backdrop,host.skyLayers(doc,backdrop));
         for(const record of family.records) {const old=host.findLayer(doc,record.rootID);if(old) await host.archiveLayer(doc,old);}
