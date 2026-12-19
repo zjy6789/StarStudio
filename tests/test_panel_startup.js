@@ -800,6 +800,42 @@ test('layer recall reports missing inputs and does not call an incomplete pair r
   assert.equal(h.processOptions.value('backgroundSource'),null);
 });
 
+for(const [field,value] of [['bitsPerChannel',32],['width',4096],['mode','gray']])
+  test('a change of '+field+' in the active document invalidates the old star relation and sky inputs',async()=>{
+    const h=panel({livePages:true});await h.settle();
+    h.host.constants.DocumentMode={RGB:'rgb'};h.doc.mode='rgb';
+    h.doc.layers.push({id:12,name:'背景副本',visible:true});h.doc.activeHistoryState.id++;
+    await h.tick(800);await h.emit('processTab');
+    h.get('processSource').selectedIndex=1;await h.emit('processSource','change');
+    h.get('processRelation').selectedIndex=3;await h.emit('processRelation','change');
+    h.get('processBackground').selectedIndex=2;await h.emit('processBackground','change');
+    h.get('backgroundSource').selectedIndex=2;
+    assert.equal(h.processOptions.value('processBlend'),'linearLight');
+    const count=h.calls.requests.length;
+    h.doc[field]=value;
+    assert.throws(()=>h.processOptions.selectedLayer('processSource'),/尺寸|位深|格式/);
+    h.doc.activeHistoryState.id++;await h.tick(800);
+    for(const id of ['processSource','processBackground','backgroundSource'])
+      assert.equal(h.processOptions.value(id),null);
+    assert.equal(h.get('processRelation').selectedIndex,0);
+    assert.equal(h.get('processStart').disabled,true);
+    assert.equal(h.get('processExecute').disabled,true);
+    assert.match(h.get('status').textContent,/核对|重选|重新选择/);
+    assert.equal(h.calls.requests.length,count);assert.equal(h.calls.uploads,0);
+  });
+
+test('an RGB separation suggestion cannot automatically come back on a grayscale conversion',async()=>{
+  const h=panel({saved:{executable:'engine.exe',acceptedLicenses:['revision-1'],stride:0,decomposition:0}});
+  await h.settle();h.doc.mode='rgb';await h.tick(800);
+  h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');
+  await h.emit('extract');await h.emit('processTab');
+  assert.ok(h.processOptions.value('processSource'));
+  h.doc.mode='gray';h.doc.activeHistoryState.id++;await h.tick(800);
+  assert.equal(h.processOptions.value('processSource'),null);
+  await h.emit('separateTab');await h.emit('processTab');
+  assert.equal(h.processOptions.value('processBackground'),null);
+});
+
 test('a stale panel click cannot use matching IDs from another photo before the layer tick',async()=>{
   const h=panel();await h.settle();
   const second={...h.doc,id:8,layers:h.doc.layers.map(l=>({...l}))};

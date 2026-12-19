@@ -25,7 +25,7 @@ let photoFormat=null;
 function separationPair(doc,starID) {
   const pairs=layerPairs.get(doc.id) || [];
   const pair=starID==null?pairs[pairs.length-1]:pairs.find(p=>p.starID===starID);
-  if(!pair || pair.width!==doc.width || pair.height!==doc.height || pair.depth!==doc.bitsPerChannel) return null;
+  if(!pair || pair.format!==formatOf(doc)) return null;
   const items=host.layers(doc);
   // Losing the background invalidates pre-fill, not the surviving star encoding.
   return items.some(l=>l.id===pair.starID)&&(starID!=null || items.some(l=>l.id===pair.backgroundID))?pair:null;
@@ -155,8 +155,10 @@ function choose(id, values, selected) {
 function value(id) { const values=pickerValues[id]; return values?values[$(id).selectedIndex]?.value:$(id).selectedIndex; }
 function selectedLayer(id) {
   const doc=workingDocument();
-  if(doc.id!==docID && ['processSource','processBackground','backgroundSource'].includes(id))
-    throw Error('当前文档已切换，请核对图层后再操作。');
+  if(['processSource','processBackground','backgroundSource'].includes(id)) {
+    if(doc.id!==docID) throw Error('当前文档已切换，请核对图层后再操作。');
+    if(formatOf(doc)!==photoFormat) throw Error('照片格式已变化，请重新选择图层。');
+  }
   if (doc.id!==docID) refresh();
   const layer=host.layers(doc).find(x=>x.id===value(id));
   if (!layer) throw new Error('请选择一个像素图层或智能对象。');
@@ -234,7 +236,7 @@ function layerOptions(items) {
 }
 function refresh(followActive=false) {
   const doc=workingDocument();
-  const previous=doc.id===docID;
+  const previous=doc.id===docID && formatOf(doc)===photoFormat;
   const saved=previous?null:changePhoto(doc);
   const oldLayers=previous?layerList:null;
   layerList=host.layers(doc); docID=doc.id;
@@ -319,7 +321,7 @@ function snapshot() {
   const trackFront=currentPage==='process' || (currentPage==='background' && detailUI?.previewDocumentID()!=null);
   return {id:doc.id, title:doc.title, front:trackFront?host.app.activeDocument?.id:null, history:doc.activeHistoryState.id,
     layers:JSON.stringify(items.map(x=>[x.id,x.name])),sky:sky?host.skyVisibility(doc,sky):null,
-    active:doc.activeLayers.map(x=>x.id).join(','), width:doc.width, height:doc.height};
+    active:doc.activeLayers.map(x=>x.id).join(','),format:formatOf(doc)};
 }
 function updateActions() {
   inputState();
@@ -386,6 +388,8 @@ function syncLayers() {
     const changed=!old || old.id!==next.id;
     const saved=refresh(changed || old.active!==next.active);
     if (changed && !['stack','prepare','stretch'].includes(currentPage)) status(photoHint(saved));
+    else if(!changed && next.format!==old.format && ['process','background'].includes(currentPage))
+      status('照片尺寸、位深或模式已变化，请重新核对来源图层。');
     if(processUI) processUI.sync(next,old);
     if(backgroundUI) backgroundUI.sync(next,old);
     if(maskUI) maskUI.sync(next,old);
@@ -657,7 +661,7 @@ async function extract(expectedDoc=docID,expectedLayer=value('source')) {
   const pairs=layerPairs.get(doc.id) || [];
   pairs.push({docID:doc.id,sourceID:layer.id,starID:stars.id,backgroundID:bg.id,mode,
     encoding:preserveModelBackground?starEncoding:meta.size===32?'signed':'black',
-    width:doc.width,height:doc.height,depth:doc.bitsPerChannel});
+    format:formatOf(doc)});
   layerPairs.set(doc.id,pairs);updateActions();
   documentSnapshot=snapshot();
   const timings=result.timings || {};
