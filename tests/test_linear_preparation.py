@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import time
 
 import numpy as np
@@ -123,7 +124,11 @@ def test_confirmation_changed_source_and_source_output_are_guarded(tmp_path):
     link.hardlink_to(path)
     with pytest.raises(ValueError, match='母版'):
         prepare_master(dict(req, output=str(link)))
+    # A fast atomic replacement can have the same size and timestamp on Windows.
+    before = path.stat()
     write_result(path, image*.9, {'space': 'prophoto'}, 'tiff32')
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert path.stat().st_size == before.st_size and not path.samefile(link)
     with pytest.raises(ValueError, match='变化|重新检查'):
         prepare_master(req)
     assert not output.exists()

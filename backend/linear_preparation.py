@@ -27,8 +27,10 @@ def checkpoint(canceled):
 
 def fingerprint(path):
     stat = path.stat()
-    # Nanosecond timestamps exceed JavaScript's exact integer range.
-    return {'bytes': stat.st_size, 'mtimeNs': str(stat.st_mtime_ns)}
+    # Atomic replacements may share both size and mtime. Keep large identifiers
+    # out of JS numbers and raw volume identifiers out of exported TIFF metadata.
+    identity = hashlib.sha256(f'{stat.st_dev}:{stat.st_ino}'.encode('ascii')).hexdigest()
+    return {'bytes': stat.st_size, 'mtimeNs': str(stat.st_mtime_ns), 'fileID': identity}
 
 
 @contextmanager
