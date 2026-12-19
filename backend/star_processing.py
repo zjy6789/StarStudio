@@ -246,13 +246,13 @@ def _reduction_gain(lum, eroded, amount, threshold, protect):
     return np.divide(target, lum, out=np.ones_like(lum), where=lum > 1e-12)
 
 
-def _pixel_blocks(shape, block_pixels, block, canceled):
+def _pixel_blocks(shape, block_pixels, block, canceled, *, parallel_at=1_000_000):
     """Disjoint rows bound the temporary arrays and cancellation latency."""
     height, width = shape[:2]
     step = max(1, block_pixels//width)
     starts = range(0, height, step)
     workers = min(4, os.cpu_count() or 1)
-    if height*width < 1_000_000 or workers == 1:
+    if height*width < parallel_at or workers == 1:
         for y in starts:
             check_cancel(canceled)
             block(slice(y, y+step))
@@ -756,6 +756,21 @@ def _selection_preview(image, box, bounds, key, cache, canceled):
     return view['glow']
 
 
+def _pack_region(pixels, box, shape, row=0):
+    """Fade only the patch perimeter, including strips split across blocks."""
+    left, top, right, bottom = box
+    for axis, begin, end, offset in [(0, top, bottom, row), (1, left, right, 0)]:
+        alpha = np.moveaxis(pixels[..., 3], axis, 0)
+        t = np.arange(min(32, end-begin), dtype=np.float32)[:, None]/32
+        fade = t*t*(3-2*t)
+        if begin > 0 and offset < len(t):
+            alpha[:len(t)-offset] *= fade[offset:offset+len(alpha)]
+        tail = end-begin-offset-len(alpha)
+        if end < shape[axis] and tail < len(t):
+            alpha[tail-len(t):] *= fade[tail:tail+len(alpha)][::-1]
+    return encode16(pixels)
+
+
 def preview_region(image, box, settings, workdir, cache, canceled):
     """Transient PS16 overlay. Its inner rectangle is at native scale.
 
@@ -799,23 +814,32 @@ def preview_region(image, box, settings, workdir, cache, canceled):
                 return None
             display = True
     if active.keys() == sliced.keys():
-        # Only this read-only slice of the verified upload inherits the proof.
         if verified:
-            sliced['opaque16'] = tile
+            # All spatial operations are finished. Composite and pack each
+            # stripe before starting another, without caching another image.
+            packed = np.empty(tile.shape, dtype='<u2')
+
+            def render(rows):
+                part = tile[rows]
+                stages = {'opaque16': part}
+                if 'reduction' in sliced:
+                    stage = sliced['reduction']
+                    stages['reduction'] = dict(key=stage['key'], lum=stage['lum'][rows], eroded=stage['eroded'][rows])
+                if 'glow' in sliced:
+                    stage = sliced['glow']
+                    stages['glow'] = dict(key=stage['key'], halo=stage['halo'][rows])
+                pixels, _ = process_stars(part, active, workdir, cache=stages, canceled=canceled, _display=display)
+                packed[rows] = _pack_region(pixels, box, image.shape, rows.start)
+
+            _pixel_blocks(tile.shape, 131072, render, canceled, parallel_at=500_000)
+            check_cancel(canceled)
+            return packed
         out, _ = process_stars(tile, active, workdir, cache=sliced, canceled=canceled, _display=display)
     elif (right-x)*(bottom-y) <= min(4_500_000, w*h//2):
         out = process_region(image, box, settings, workdir, cache=cache, canceled=canceled, _display=True)
     else:
         return None
-    for axis, begin, end, size in [(0, top, b, h), (1, left, r, w)]:
-        alpha = np.moveaxis(out[..., 3], axis, 0)
-        t = np.arange(min(32, len(alpha)), dtype=np.float32)[:, None]/32
-        fade = t*t*(3-2*t)
-        if begin > 0:
-            alpha[:len(t)] *= fade
-        if end < size:
-            alpha[-len(t):] *= fade[::-1]
-    return encode16(out)
+    return _pack_region(out, box, image.shape)
 
 
 def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, cache=None, encoding="black",

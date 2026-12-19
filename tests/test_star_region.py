@@ -399,6 +399,74 @@ def test_diffusion_edit_reuses_full_selection_including_stars_outside_view(tmp_p
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize('reduce,glow', [(True, True), (True, False), (False, True)])
+def test_opaque_preview_packs_bounded_rows_and_preserves_every_edge(tmp_path, monkeypatch, reduce, glow):
+    from backend import star_processing as stars
+    image = np.zeros((1147, 1509, 4), np.float32)
+    image[..., 3] = 1
+    image[::9, ::17, :3] = [.98, .66, .42]
+    image[-1, -1, :3] = 1
+    # Mix sparse and dense areas, including rows on candidate stripe edges.
+    image[92:397, 116:911, :3] = np.random.default_rng(1).random((305, 795, 3), dtype=np.float32)
+    image.flags.writeable = False
+    cache = processing_source({}, 'stars')
+    settings = dict(reduction=dict(enabled=reduce, strength=.65), glow=dict(enabled=glow, radius=2.5))
+    process_stars(image, settings, tmp_path, cache=cache)
+    boxes = [[0, 0, 907, 716], [147, 59, 1166, 849], [641, 351, 1509, 1147],
+             [640, 600, 641, 603], [0, 15, 5, 49]]
+    expected = [preview_region(image, box, settings, tmp_path, cache, lambda: False) for box in boxes]
+    cache['opaque16'] = image
+    shapes = []
+    def record(data):
+        shapes.append(data.shape)
+        return encode16(data)
+    monkeypatch.setattr(stars, 'encode16', record)
+    for box, ref in zip(boxes, expected):
+        shapes.clear()
+        actual = preview_region(image, box, settings, tmp_path, cache, lambda: False)
+        assert actual is not None and actual.flags.c_contiguous
+        assert all(h*w <= 131072 for h, w, _ in shapes)
+        np.testing.assert_array_equal(actual, ref)
+    assert cache['opaque16'] is image and not image.flags.writeable
+
+
+def test_patch_fade_uses_view_edges_even_when_both_edges_cross_stripes():
+    from backend.star_processing import _pack_region
+    pixels = np.ones((51, 27, 4), np.float32)
+    box = [4, 2, 31, 53]
+    alpha = np.ones(pixels.shape[:2], np.float32)
+    for axis in (0, 1):
+        view = np.moveaxis(alpha, axis, 0)
+        t = np.arange(min(32, len(view)), dtype=np.float32)[:, None]/32
+        ramp = t*t*(3-2*t)
+        view[:len(t)] *= ramp
+        view[-len(t):] *= ramp[::-1]
+    rows = [_pack_region(pixels[y:y+7], box, (80, 60, 4), y) for y in range(0, len(pixels), 7)]
+    np.testing.assert_array_equal(np.concatenate(rows)[..., 3], encode16(alpha))
+
+
+def test_opaque_region_interruption_does_not_publish_half_a_patch(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    image = np.ones((863, 1440, 4), np.float32)
+    image.flags.writeable = False
+    cache = processing_source({}, 'stars')
+    cache['opaque16'] = image
+    settings = dict(reduction=dict(enabled=True))
+    process_stars(image, settings, tmp_path, cache=cache)
+    box = [152, 70, 1053, 694]
+    base = cache['reduction']
+    def interrupt(pixels):
+        result = encode16(pixels)
+        packed.append(True)
+        return result
+    packed = []
+    monkeypatch.setattr(stars, 'encode16', interrupt)
+    with pytest.raises(InterruptedError):
+        preview_region(image, box, settings, tmp_path, cache, lambda: bool(packed))
+    assert cache['reduction'] is base
+    assert preview_region(image, box, settings, tmp_path, cache, lambda: False).shape == (624, 901, 4)
+
+
 def test_only_verified_immutable_uploads_can_skip_validation_in_an_exact_region(tmp_path, monkeypatch):
     from backend import star_processing as stars
     image = np.zeros((503, 607, 4), np.float32)
