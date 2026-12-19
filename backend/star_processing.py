@@ -366,7 +366,7 @@ def _peak_blur_bound(change, sigma):
 
 def _halo_reuse_limit(image, reduction, glow, stage, canceled):
     """Limit stale-light error, independently of the strength used to warm up."""
-    if not glow.get('strength'):
+    if not glow.get('strength') or glow.get('adaptive'):
         return 1.
     key = (reduction['threshold'], reduction['protect'], reduction['dim'], reduction['bright'], glow['lower'], glow['upper'],
            glow['softness'], glow['radius'], glow['spread'])
@@ -697,9 +697,11 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
     bounds = region_bounds(image.shape, box, settings)
     if bounds is None:
         raise ValueError('拉长星点修整需要全图分析，请使用全图精算。')
+    active = normalize_settings(settings)
+    if active.get('glow', {}).get('adaptive'):
+        raise ValueError('自适应辉光需要全图星表，请使用全图精算。')
     glow = None
     if _display:
-        active = normalize_settings(settings)
         glow = active.get('glow')
         size = bounds[3]-bounds[1], bounds[2]-bounds[0]
         if glow and _use_cosine(size, glow['radius'], glow['spread'], can_expand=True):
@@ -743,9 +745,31 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
 
 def _glow_key(settings, scale=1.):
     glow = settings['glow']
+    if glow['adaptive']:
+        # Never reclassify an original star because its edited core got dimmer.
+        return (('catalog', scale, glow['selection'], glow['color']), glow['radius']*scale, glow['spread'])
     upstream = json.dumps({name: settings.get(name, {}) for name in ('coma', 'reduction', 'curve', 'color')}, sort_keys=True)
     selection = (upstream, scale, glow['lower'], glow['upper'], glow['softness'])
     return (selection, glow['radius']*scale, glow['spread'])
+
+
+def _adaptive_selection(image, glow, key, cache, canceled):
+    from .star_catalog import detect, illuminate
+    def check():
+        check_cancel(canceled)
+    if 'catalog' not in cache:
+        cache['catalog'] = detect(image, color_count(image), check)
+    catalog = cache['catalog']
+    if catalog is None:
+        step = max(1, 262144//image.shape[1])
+        empty = (np.empty(0, 'i4'), np.empty((0, color_count(image)), 'f4'))
+        blocks = dict.fromkeys(range(0, image.shape[0], step), empty)
+        count = 0
+    else:
+        blocks, count = illuminate(catalog, glow['selection'], glow['color'], check)
+    selection = dict(key=key, blocks=blocks, count=count)
+    cache['glow_selection'] = selection
+    return selection
 
 
 def _selection_preview(image, box, bounds, key, cache, canceled):
@@ -823,6 +847,9 @@ def preview_region(image, box, settings, workdir, cache, canceled):
     if 'glow' in active and ('reduction' not in active or 'reduction' in sliced):
         stage = cache.get('glow')
         key = _glow_key(active)
+        if (active['glow']['adaptive'] and 'catalog' in cache and
+                cache.get('glow_selection', {}).get('key') != key[0]):
+            _adaptive_selection(image, active['glow'], key[0], cache, canceled)
         if stage and stage['key'] == key:
             sliced['glow'] = dict(key=key, halo=stage['halo'][area])
         elif cache.get('glow_selection', {}).get('key') == key[0]:
@@ -852,6 +879,8 @@ def preview_region(image, box, settings, workdir, cache, canceled):
             check_cancel(canceled)
             return packed
         out, _ = process_stars(tile, active, workdir, cache=sliced, canceled=canceled, _display=display)
+    elif active.get('glow', {}).get('adaptive'):
+        return None  # A tile cannot define the field's brightness distribution.
     elif (right-x)*(bottom-y) <= min(4_500_000, w*h//2):
         out = process_region(image, box, settings, workdir, cache=cache, canceled=canceled, _display=True)
     else:
@@ -964,6 +993,9 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             selection = cache.get('glow_selection') if cache is not None and not _display else None
             if selection and selection['key'] == key[0]:
                 source = _restore_glow_source(rgb, selection['blocks'], canceled)
+            elif glow['adaptive']:
+                selection = _adaptive_selection(image, glow, key[0], cache if cache is not None else {}, canceled)
+                source = _restore_glow_source(rgb, selection['blocks'], canceled)
             else:
                 selected = None
                 if cache is not None and not _display and rgba and rgb.shape[0]*rgb.shape[1] <= 25_000_000:
@@ -984,6 +1016,10 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             # The margin contributed to diffusion. Leave it out of the
             # pointwise blend and RGBA assembly, retaining the padded cache.
             rgb, halo = rgb[_blend_box].copy(), halo[_blend_box]
+        if glow['adaptive'] and cache is not None and 'catalog' in cache:
+            details['detectedStars'] = (cache['catalog'] or {}).get('count', 0)
+            if cache.get('glow_selection', {}).get('key') == key[0]:
+                details['selectedStars'] = cache['glow_selection']['count']
         apply_glow(rgb, halo, strength, canceled)
     progress(.95)
     check_cancel(canceled)

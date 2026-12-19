@@ -25,7 +25,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const result={};
     for(const [name,,,specs] of tools) {
       result[name]={enabled:$(name+'Enabled').checked};
-      for(const [key] of specs) result[name][key]=Number($('process_'+name+'_'+key).value);
+      for(const [key] of specs) {
+        const control=$('process_'+name+'_'+key);
+        result[name][key]=Number(key==='adaptive'?control.checked:control.value);
+      }
     }
     return result;
   }
@@ -255,6 +258,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if(displayed.quick) message='当前显示上次快速预览，正在更新。';
     else message=(failedKey===desired.key?'当前参数计算失败；':'正在计算新参数；')+(displayed.key?'当前显示上次完成结果。':'当前显示'+originalName+'。');
     const scope=desired && !selectionError?(value('processBackground')==null?'仅星点 · ':'仅星点与所选背景 · '):'';
+    if(last?.key===desired?.key && last?.result.selectedStars!=null && displayed?.key===desired.key && !$('processOriginal').checked)
+      message+=' 辉光选中约 '+last.result.selectedStars+' / '+last.result.detectedStars+' 颗。';
     $('processPreviewHint').textContent=scope+message;
   }
   function invalidateSelection(error) {
@@ -438,11 +443,20 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(!desired && (meta || last || previewState || worker)) timer=setTimeout(onSettled,settleMs);
     } catch(e) {invalidateSelection(e);}
   }
+  function glowMode() {
+    const adaptive=$('process_glow_adaptive').checked;
+    for(const key of ['selection','color','lower','upper','softness'])
+      $('rowGlow_'+key).classList.toggle('collapsed',['selection','color'].includes(key)!==adaptive);
+  }
   function defaults() {
     for(const [name,,,specs] of tools) {
       $(name+'Enabled').checked=false;
-      for(const [key,,,,,defaultValue] of specs) for(const suffix of ['', '_range']) $('process_'+name+'_'+key+suffix).value=defaultValue;
+      for(const [key,,,,,defaultValue] of specs) {
+        if(key==='adaptive') $('process_glow_adaptive').checked=!!defaultValue;
+        else for(const suffix of ['', '_range']) $('process_'+name+'_'+key+suffix).value=defaultValue;
+      }
     }
+    glowMode();
     curvePlot([0,1]);$('processOriginal').checked=false;
   }
   function reset() {defaults();schedule();}
@@ -475,11 +489,19 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const toggle=document.createElement('button');toggle.id=name+'AdvancedToggle';toggle.className='processAdvancedToggle';
     toggle.textContent='高级参数 ▾';toggle.setAttribute('aria-expanded','false');
     body.appendChild(basic);body.appendChild(toggle);body.appendChild(advanced);
-    const primary={curve:['exposure'],coma:['strength'],reduction:['strength','dim','bright'],glow:['strength','radius'],color:['saturation']}[name];
+    const primary={curve:['exposure'],coma:['strength'],reduction:['strength','dim','bright'],
+      glow:['selection','strength','radius','color'],color:['saturation']}[name];
     if(name==='curve') {const img=document.createElement('img');img.id='processCurve';advanced.appendChild(img);}
     for(const [key,label,min,max,step,defaultValue] of specs) {
       const id='process_'+name+'_'+key;
       const el=document.createElement('div');el.className='param';
+      if(name==='glow') el.id='rowGlow_'+key;
+      if(key==='adaptive') {
+        el.innerHTML='<label class="processCompare"><input type="checkbox" id="'+id+'">'+label+'</label>';
+        advanced.appendChild(el);
+        $(id).addEventListener('change',()=>{glowMode();parameterChanged();});
+        continue;
+      }
       el.innerHTML='<div class="row"><label>'+label+'</label><input id="'+id+'" type="number" class="numeric" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'"></div><input id="'+id+'_range" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'">';
       (primary.includes(key)?basic:advanced).appendChild(el);
       $(id).addEventListener('change',()=>{$(id+'_range').value=$(id).value;parameterChanged();});

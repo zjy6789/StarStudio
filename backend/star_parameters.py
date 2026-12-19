@@ -29,8 +29,11 @@ def normalize_tool(name, options):
                 or not math.isfinite(value)):
             raise ValueError(f"{name}.{key} 必须在 {p['min']}..{p['max']} 之间。")
         result[key] = float(value)
-    if name == 'glow' and result['lower'] >= result['upper']:
-        raise ValueError('辉光亮度下限必须小于上限。')
+    if name == 'glow':
+        if result['adaptive'] not in (0, 1):
+            raise ValueError('glow.adaptive 必须为 0 或 1。')
+        if not result['adaptive'] and result['lower'] >= result['upper']:
+            raise ValueError('辉光亮度下限必须小于上限。')
     if name == 'curve' and not result['shadows'] <= result['midtones'] <= result['highlights']:
         raise ValueError('亮度曲线需满足：暗部 ≤ 中间调 ≤ 亮部。')
     return result

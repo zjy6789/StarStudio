@@ -42,11 +42,14 @@
       }
     },
     "glow": {
-      "title": "辉光 / 柔焦",
-      "hint": "先调整强度与大小，高级选项控制哪些亮星发光。半径为原图像素，按实际星点尺度调整；这是默认关闭的风格效果。",
+      "title": "亮星辉光",
+      "hint": "向右筛选更显著的亮星。色彩 0 为白光，1 为原星色，2 为浓郁星色。",
       "parameters": {
-        "strength": {"label":"发光强度","min":0,"max":5,"step":0.05,"default":1,"unit":"factor"},
-        "radius": {"label":"光晕半径（原图像素）","min":0.5,"max":120,"step":0.5,"default":12,"unit":"px"},
+        "selection": {"label":"星点筛选","min":0,"max":1,"step":0.01,"default":0.78,"unit":"ratio"},
+        "strength": {"label":"辉光强度","min":0,"max":5,"step":0.05,"default":1,"unit":"factor"},
+        "radius": {"label":"辉光范围（像素）","min":0.5,"max":120,"step":0.5,"default":12,"unit":"px"},
+        "color": {"label":"辉光色彩","min":0,"max":2,"step":0.01,"default":1,"unit":"factor"},
+        "adaptive": {"label":"按原始星点分布筛选","min":0,"max":1,"step":1,"default":0,"initial":1,"unit":"switch"},
         "lower": {"label":"发光亮度下限","min":0,"max":1,"step":0.01,"default":0.2,"unit":"ratio"},
         "upper": {"label":"发光亮度上限","min":0,"max":1,"step":0.01,"default":1,"unit":"ratio"},
         "softness": {"label":"阈值过渡宽度","min":0.001,"max":0.5,"step":0.001,"default":0.1,"unit":"ratio"},

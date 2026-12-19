@@ -28,9 +28,10 @@ test('initialization and reset restore valid, neutral star-processing defaults',
   const defaults={curve:{exposure:0,shadows:.25,midtones:.5,highlights:.75},
     coma:{strength:.5,sigma:2,radius:8,roundness:.9},
     reduction:{strength:.35,dim:.6,bright:.75,radius:1,threshold:.01,protect:.8},
-    glow:{strength:1,radius:12,lower:.2,upper:1,softness:.1,spread:.35},
+    glow:{selection:.78,strength:1,radius:12,color:1,lower:.2,upper:1,softness:.1,spread:.35},
     color:{saturation:1,protect:.85}};
   function check() {
+    assert.equal(elements.get('process_glow_adaptive').checked,true);
     for(const [name,params] of Object.entries(defaults)) {
       assert.equal(elements.get(name+'Enabled').checked,false);
       for(const [key,expected] of Object.entries(params))for(const suffix of ['', '_range'])
@@ -811,6 +812,31 @@ test('uncertain views and warm opacity changes keep the ordinary quiet interval'
       assert.equal(h.calls.jobs.length,2,mode);
     }
   }
+});
+
+test('adaptive star selection follows the source and applies the exact color and protection settings',async()=>{
+  const h=await reductionHarness({glow:true});
+  const initial=h.jobs.get('job1').request.settings;
+  assert.equal(initial.glow.adaptive,1);
+  assert.equal(initial.glow.selection,.78);
+  assert.equal(initial.reduction.dim,.6);
+  assert.equal(initial.reduction.bright,.75);
+  assert.ok(h.elements.get('rowGlow_lower').classList.contains('collapsed'));
+  h.emit('process_glow_selection_range','input',.91);
+  h.emit('process_glow_color','change',1.7);
+  await h.tick(180);
+  const request=h.jobs.get('job2').request;
+  assert.equal(request.settings.glow.selection,.91);
+  assert.equal(request.settings.glow.color,1.7);
+  assert.equal(h.calls.uploads.length,1);
+  await h.complete('job2');
+  await h.emit('processExecute','click');
+  assert.equal(h.calls.outputs.length,1);
+  assert.equal(h.calls.jobs.length,2);
+  h.elements.get('process_glow_adaptive').checked=false;
+  h.emit('process_glow_adaptive','change');
+  assert.ok(!h.elements.get('rowGlow_lower').classList.contains('collapsed'));
+  assert.ok(h.elements.get('rowGlow_color').classList.contains('collapsed'));
 });
 
 test('a delayed view lookup never releases the timer for a newer edit',async()=>{
