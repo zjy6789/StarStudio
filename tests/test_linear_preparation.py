@@ -134,6 +134,18 @@ def test_confirmation_changed_source_and_source_output_are_guarded(tmp_path):
     assert not output.exists()
 
 
+def test_prepare_never_replaces_a_file_created_while_computing(tmp_path):
+    path, _ = master(tmp_path)
+    output = tmp_path/'prepared.tif'
+    def progress(value):
+        if value == .95:
+            output.write_bytes(b'other photo')
+    with pytest.raises(ValueError, match='已存在'):
+        prepare_master(request(path, output), progress)
+    assert output.read_bytes() == b'other photo'
+    assert not list(tmp_path.glob('.starstudio-prepare-*'))
+
+
 def test_cancel_before_commit_preserves_existing_target_and_cleans_scratch(tmp_path):
     path, _ = master(tmp_path, np.full((256, 16, 3), 1.5, dtype=np.float32))
     output = tmp_path/'prepared.tif'

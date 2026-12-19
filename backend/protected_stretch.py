@@ -7,7 +7,7 @@ import tempfile
 import numpy as np
 import tifffile
 from .algorithms import stretch_curve, validate_image
-from .linear_preparation import KIND, PROFILE, checkpoint, fingerprint, master_data, inspect_master
+from .linear_preparation import KIND, PROFILE, checkpoint, fingerprint, master_data, inspect_master, publish_copy
 from .stack_io import linear_profile
 
 
@@ -201,7 +201,7 @@ def render_stretch(image, info, output, settings, progress=lambda x: None, cance
 
 def save_stretch(image, info, details, output, canceled=lambda: False):
     check_source(info)
-    output = Path(output).resolve()
+    output = Path(output).absolute()
     if output.suffix.lower() not in ('.tif', '.tiff'):
         raise ValueError('受保护拉伸副本仅保存32位TIFF。')
     master = info.get('inputKind') == 'linear-master'
@@ -230,5 +230,5 @@ def save_stretch(image, info, details, output, canceled=lambda: False):
                          bigtiff=image.nbytes > 3_500_000_000)
         checkpoint(canceled)
         check_source(info)
-        temporary.replace(output)
+        publish_copy(temporary, output)
     return dict(path=str(output), metadata=record)

@@ -172,6 +172,18 @@ def test_invalid_pixels_do_not_get_clipped(bad, tmp_path):
         inspect_prepared(path, True)
 
 
+def test_stretch_preserves_unrelated_existing_tiff(tmp_path):
+    _, path, image = prepared(tmp_path)
+    info = inspect_prepared(path, True)
+    result, details = render(image, info, dict(amount=4))
+    target = tmp_path/'other.tif'
+    target.write_bytes(b'other photo')
+    with pytest.raises(ValueError, match='已存在'):
+        save_stretch(result, info, details, target)
+    assert target.read_bytes() == b'other photo'
+    assert not list(tmp_path.glob('.starstudio-stretch-*'))
+
+
 def test_source_change_original_paths_hardlink_and_cancellation(tmp_path):
     master, path, image = prepared(tmp_path)
     info = inspect_prepared(path, True)

@@ -92,7 +92,10 @@ def test_three_plane_rgb_preserves_plane_order_and_linear_srgb_conversion(tmp_pa
     result = import_fits(req)
     assert np.array_equal(tifffile.imread(result['path']), np.moveaxis(rgb, 0, -1))
     req, _ = inspected(path, tmp_path, 'srgb')
-    result = import_fits(req)
+    with pytest.raises(ValueError, match='已存在'):
+        import_fits(req)
+    result = import_fits(dict(req, output=str(tmp_path/'srgb.tif')))
+    assert np.array_equal(tifffile.imread(req['output']), np.moveaxis(rgb, 0, -1))
     truth = np.moveaxis(rgb, 0, -1).astype(np.float64) @ (np.linalg.inv(PROPHOTO_XYZ) @ SRGB_XYZ).T
     assert np.array_equal(tifffile.imread(result['path']), truth.astype(np.float32))
     assert np.min(tifffile.imread(result['path'])) < 0 and np.max(tifffile.imread(result['path'])) > 1
@@ -159,6 +162,19 @@ def test_confirmation_source_changes_overwrite_and_cancellation_preserve_files(t
     with pytest.raises(ValueError, match='重新检查'):
         import_fits(req)
     assert output.read_bytes() == b'previous target'
+
+
+def test_fits_import_keeps_another_programs_late_output(tmp_path):
+    path = source(tmp_path, np.ones((8, 8), dtype='f4'))
+    req, _ = inspected(path, tmp_path)
+    output = tmp_path/'import.tif'
+    def progress(value):
+        if value == .95:
+            output.write_bytes(b'other photo')
+    with pytest.raises(ValueError, match='已存在'):
+        import_fits(req, progress)
+    assert output.read_bytes() == b'other photo'
+    assert not list(tmp_path.glob('.starstudio-fits-*'))
 
 
 def test_source_changed_during_write_does_not_commit(tmp_path):

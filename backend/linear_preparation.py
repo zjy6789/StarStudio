@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import tempfile
 
@@ -31,6 +32,17 @@ def fingerprint(path):
     # out of JS numbers and raw volume identifiers out of exported TIFF metadata.
     identity = hashlib.sha256(f'{stat.st_dev}:{stat.st_ino}'.encode('ascii')).hexdigest()
     return {'bytes': stat.st_size, 'mtimeNs': str(stat.st_mtime_ns), 'fileID': identity}
+
+
+def publish_copy(staged, output):
+    """Publish a finished TIFF without replacing even a late, competing save."""
+    try:
+        if os.name == 'nt':
+            staged.rename(output)  # Windows refuses to replace an existing entry.
+        else:
+            os.link(staged, output)  # The private staging directory removes its link.
+    except FileExistsError as exc:
+        raise ValueError('目标文件已存在，未覆盖。请为 TIFF 副本选择新文件名。') from exc
 
 
 @contextmanager
@@ -100,7 +112,7 @@ def inspect_master(path, progress=lambda x: None, canceled=lambda: False):
 def prepare_master(request, progress=lambda x: None, canceled=lambda: False):
     if request.get('confirmedLinear') is not True:
         raise ValueError('请明确确认这是未拉伸的 Star Studio 线性母版。')
-    source, output = Path(request['path']).resolve(), Path(request['output']).resolve()
+    source, output = Path(request['path']).resolve(), Path(request['output']).absolute()
     if source == output or (output.exists() and output.samefile(source)):
         raise ValueError('不能覆盖原母版；请选择另一个文件保存后期副本。')
     if output.suffix.lower() not in ('.tif', '.tiff'):
@@ -152,7 +164,7 @@ def prepare_master(request, progress=lambda x: None, canceled=lambda: False):
             checkpoint(canceled)
             if fingerprint(source) != info['fingerprint']:
                 raise ValueError('处理期间母版发生变化，未提交副本；请重新检查。')
-            target.replace(output)
+            publish_copy(target, output)
             progress(1)
             return {'path': str(output), 'metadata': record, 'width': width, 'height': height, 'profile': PROFILE}
         finally:

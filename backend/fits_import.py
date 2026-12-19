@@ -10,7 +10,7 @@ from astropy.io import fits
 import numpy as np
 import tifffile
 
-from .linear_preparation import PROFILE, fingerprint
+from .linear_preparation import PROFILE, fingerprint, publish_copy
 from .stack_io import PROPHOTO_XYZ, SRGB_XYZ, linear_profile
 
 KIND = 'starstudio-fits-import'
@@ -124,7 +124,7 @@ def inspect_fits(request, progress=lambda x: None, canceled=lambda: False):
 def import_fits(request, progress=lambda x: None, canceled=lambda: False):
     if request.get('confirmedLinear') is not True:
         raise ValueError('请确认未拉伸，并确认RGB工作空间解释。')
-    source, output = Path(request['path']).resolve(), Path(request['output']).resolve()
+    source, output = Path(request['path']).resolve(), Path(request['output']).absolute()
     if source == output or (output.exists() and output.samefile(source)):
         raise ValueError('不能覆盖原FITS；请选择独立TIFF。')
     if output.suffix.lower() not in ('.tif', '.tiff'):
@@ -160,7 +160,7 @@ def import_fits(request, progress=lambda x: None, canceled=lambda: False):
             if dict(fingerprint(source), sha256=digest(source, canceled)) != info['fingerprint']:
                 raise ValueError('FITS处理期间发生变化；未提交副本，请重新检查。')
             checkpoint(canceled)
-            target.replace(output)
+            publish_copy(target, output)
             progress(1)
             return dict(path=str(output), width=info['width'], height=info['height'], profile=PROFILE, metadata=record)
         finally:

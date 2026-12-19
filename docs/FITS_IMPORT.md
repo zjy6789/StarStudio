@@ -9,7 +9,7 @@
 - 使用已安装的Astropy读取原存储值，显式以float64计算 `BZERO + BSCALE × storage`；避免自动解码时提前量化到float32。逐块转为32位浮点TIFF，报告输出范围、舍入通道数与最大误差。不裁切负值或超1值，不以全局归一化掩盖范围问题。
 - NaN/Inf、整数BLANK、float32无法表示的范围和不能精确进入float64的64位整数明确拒绝；不自动填零、裁剪、去拜耳或降低精度。存在float32舍入时须用户接受后才保存。
 - 外来 FITS 保留原数组行顺序。仅对本插件写出的 `ORIGIN=Star Studio` 且 `ROWORDER=BOTTOM-UP` 的 Siril 母版恢复自上而下行序。相机原生 RGB 仍需先转换到已知的线性工作空间。HDU 头卡片与原文件哈希归档在 TIFF 描述中。WCS 仅存档，后续几何变换不能据此沿用原解析状态。
-- 原文件只读；检查和保存核对来源指纹，禁止同路径/硬链接覆盖。临时目录内完成并检查取消后原子替换目标；失败不破坏既有目标。
+- 原文件只读，检查和保存时都核对来源指纹。临时目录内写完并确认任务未取消后，以新文件名保存。已有同名文件、硬链接或处理期间产生的同名文件会保留。
 - 保存为带项目线性ICC的独立RGB TIFF，仍未拉伸。可显式打开，也可通过“使用刚保存的32位母版”进入原有范围准备；没有把浮点外来数据送入旧0..1去星入口。
 
 依据：[Astropy图像及缩放](https://docs.astropy.org/en/stable/io/fits/usage/image.html)、[Astropy大图读取与缩放FAQ](https://docs.astropy.org/en/stable/io/fits/appendix/faq.html)。Context7核对了官方文档，实际调用以项目独立环境Astropy 8.0.1源码为准。本阶段不新增外部引擎或依赖。
