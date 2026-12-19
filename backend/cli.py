@@ -84,6 +84,7 @@ def parser():
             p.add_argument('--strength', type=float, default=.35, help='增强强度 0..1，默认 0.35')
             p.add_argument('--aligned-only', action='store_true', help='只核对现有对齐，禁止自动重采样参考图')
             p.add_argument('--layers', action='store_true', help='另存灰底线性光 RGB16 分层，组不透明度使用增强强度')
+            p.add_argument('--protect-mask', type=Path, help='同尺寸灰度 TIFF 保护地景。白色保护，黑色允许增强，灰色渐变。支持 8/16 位或 0..1 浮点 32 位')
         if cmd == 'process':
             p.add_argument('--split-glow', action='store_true', help='将辉光单独输出为 glow.tif，需要 --glow')
             p.add_argument('--strength', type=float, help='缩星强度 0..1，默认 0.35，只做辉光时指定 0')
@@ -198,7 +199,9 @@ def execute(args, result):
                                       encodings=['black','gray'], defaultEncoding='black')
             result['enhance'] = dict(strength=dict(min=0, max=1, default=.35, unit='ratio'),
                                      autoAlign=True, format='RGB16 TIFF', source='starless',
-                                     modes=ENHANCE_MODES, defaultMode='siril', layers='linearLight')
+                                     modes=ENHANCE_MODES, defaultMode='siril', layers='linearLight',
+                                     protectMask=dict(format='grayscale TIFF', dtype=['uint8','uint16','float32'],
+                                                      whiteMeans='protect'))
     elif args.command == 'doctor':
         result.update(doctor())
         if args.photoshop:

@@ -18,6 +18,7 @@
 - variants 由 1 至 12 个对象组成。每组可含 stars 和 sky 两个独立分支，至少指定其一。省略的分支直接用原始输入。各组均从原始输入开始，互不叠加。拒绝未知字段和重复键。
 - stars 沿用 process 的数值与单位，见 [命令参考](CLI_REFERENCE.md)。可用 strength、dim、bright、radius、threshold、protect。提供 glow 才开启辉光，此时可用 selection、glowRadius、glowColor 和布尔值 splitGlow。只做辉光需明确设置 strength 为 0。
 - sky 支持 mode 和 strength（0 到 1）。直接增强选 milkyway、nebula、airglow-green、airglow-red。Siril 参考图示例为 `{"mode":"siril","source":"starless_result.tif","alignedOnly":false,"strength":0.35}`。仅在实际处理时验证配准，失败会停止整个任务。
+- sky 可再加 `"protectMask":"地景保护.tif"` 和 `"layers":true`。保护蒙版以原底图坐标为准，白色保护，黑色允许增强。支持同尺寸的 8/16 位或 0 到 1 的 32 位浮点灰度 TIFF。改动蒙版后，只重算依赖它的分支。layers 会另存全强度的线性光灰底层，合成图仍按 strength 计算。
 
 ## 输出和恢复
 

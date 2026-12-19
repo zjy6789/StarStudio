@@ -52,7 +52,7 @@ def _branch(root, options, kind, encoding, allow, source, output):
     from .cli import parser
     stars = kind == 'stars'
     _keys(options, 'strength dim bright radius threshold protect glow glowRadius glowColor selection splitGlow'
-          if stars else 'mode strength source alignedOnly')
+          if stars else 'mode strength source alignedOnly protectMask layers')
     argv = ['process' if stars else 'enhance', str(source), '--output', str(output)]
     if allow:
         argv.append('--allow-untagged')
@@ -61,20 +61,24 @@ def _branch(root, options, kind, encoding, allow, source, output):
     inputs = [source]
     for name, value in options.items():
         flag = '--'+''.join('-'+c.lower() if c.isupper() else c for c in name)
-        if name in ('splitGlow', 'alignedOnly'):
+        if name in ('splitGlow', 'alignedOnly', 'layers'):
             if not isinstance(value, bool):
                 raise UsageError(name+' 必须为布尔值。')
             if value:
                 argv.append(flag)
-        elif name == 'source':
-            inputs.append(_path(root, value))
-            argv.extend([flag, str(inputs[-1])])
+        elif name in ('source','protectMask'):
+            continue
         elif name == 'mode' and isinstance(value, str):
             argv.append('--mode='+value)
         elif name != 'mode' and type(value) in (int, float) and math.isfinite(value):
             argv.append(flag+'='+str(value))
         else:
             raise UsageError(name+' 参数类型或数值无效。')
+    for name,flag in (('source','--source'),('protectMask','--protect-mask')):
+        if name in options:
+            inputs.append(_path(root, options[name]))
+            argv.extend([flag, str(inputs[-1])])
+            options[name] = _relative(inputs[-1], output)
     return parser().parse_args(argv), inputs
 
 
@@ -237,7 +241,7 @@ def run_workflow(args, report, progress):
             inputs_id = [identify(p) for p in inputs]
             key = [report['coreVersion'], report['starCoreSha256' if kind == 'stars' else 'skyCoreSha256'],
                    kind, encoding, inputs_id,
-                   {k: v for k, v in options.items() if k != 'source'}]
+                   {k: v for k, v in options.items() if k not in ('source','protectMask')}]
             branch = kind+'-'+sha256(json.dumps(key, sort_keys=True).encode('utf8')).hexdigest()[:20]
             if branch not in tasks:
                 tasks[branch] = (action, command, check['plannedOutputs'])
@@ -245,8 +249,6 @@ def run_workflow(args, report, progress):
             entry[kind] = branch+('/stars.tif' if kind == 'stars' else '/enhanced.tif')
             if 'glow.tif' in check['plannedOutputs']:
                 entry['glow'] = branch+'/glow.tif'
-            if 'source' in options:
-                options['source'] = _relative(inputs[-1], args.output)
         report['variants'].append(entry)
     report['inputHashes'] = {role: identify(path) for role, path in source.items()}
     copies = len(rows)*(3 if encoding == 'gray' else 1)

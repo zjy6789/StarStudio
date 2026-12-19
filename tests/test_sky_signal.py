@@ -140,6 +140,17 @@ def test_compact_colored_trail_does_not_create_rings_or_remove_diffuse_cloud(mod
     assert result[174,250,channel] > img[174,250,channel]+.001
 
 
+@pytest.mark.parametrize('mode', ['milkyway','nebula','airglow-green'])
+def test_protected_foreground_cannot_generate_a_band_in_the_sky(mode):
+    base = np.full((400,640,3),.34,'f4')
+    protect = np.zeros((400,640,1),'f4')
+    protect[287:] = 1.
+    base[287:303,:,1 if mode=='airglow-green' else 0] += .15
+    out, weights, _ = local_enhance(base,mode,1,protection=protect)
+    np.testing.assert_allclose(out,base,rtol=0,atol=1e-6)
+    assert not weights.any()
+
+
 def test_input_limits():
     v = field(0)
     for mode, strength in [('nebula', 1.1), ('green', .2), ('milkyway', True), ('nebula', float('nan'))]:
@@ -212,3 +223,51 @@ def test_direct_cli_and_bridge_offer_matching_weights_and_respect_selections(tmp
         store.delete(result['image'])
         assert result['weightImage'] not in store.images
     store.release_images()
+
+
+@pytest.mark.parametrize('dtype', ['uint8','uint16','float32'])
+def test_file_protection_matches_selection_and_reports_feathered_coverage(tmp_path, capsys, dtype):
+    raw = np.rint(field(0)*65535).astype('<u2')
+    file, mask, out = tmp_path/'底.tif', tmp_path/'保护 选区.tif', tmp_path/'增强'
+    tifffile.imwrite(file, raw, photometric='rgb', metadata=None)
+    weights = np.zeros(raw.shape[:2], 'f4')
+    weights[:, :240] = 1
+    weights[:, 240:260] = .5
+    scale = 1 if dtype=='float32' else np.iinfo(dtype).max
+    plane = (weights*scale).astype(dtype)
+    tifffile.imwrite(mask, plane, photometric='minisblack', metadata=None)
+    args = ['enhance',str(file),'--allow-untagged','--mode','nebula','--layers',
+            '--protect-mask',str(mask),'--output',str(out),'--json']
+    assert main([*args,'--dry-run'])==0 and not out.exists()
+    check = json.loads(capsys.readouterr().out)
+    assert check['protection']['whiteMeans']=='protect' and check['protection']['dtype']==dtype
+    assert main(args)==0
+    report = json.loads(capsys.readouterr().out)
+    assert report['protection']['coverage']==pytest.approx(np.mean(plane/scale), abs=1e-6)
+    assert report['signal']['protected'] and len(report['inputHashes'])==2
+    expected, scope, _ = local_enhance(raw.astype('f4')/65535,'nebula',.35,
+                                       protection=plane[...,None].astype('f4')/scale)
+    from backend.star_processing import encode16
+    np.testing.assert_array_equal(tifffile.imread(out/'enhanced.tif'), encode16(expected))
+    np.testing.assert_array_equal(tifffile.imread(out/'weights.tif'), encode16(scope))
+    assert np.all(tifffile.imread(out/'nebula.tif')[:,:240]==32768)
+    np.testing.assert_array_equal(tifffile.imread(mask),plane)
+
+
+@pytest.mark.parametrize('fault', ['dimensions','rgb','inverted','nan','over','rotate','multipage'])
+def test_bad_protection_never_creates_a_result(tmp_path,capsys,fault):
+    file, mask, out = tmp_path/'底.tif', tmp_path/'保护.tif', tmp_path/'增强'
+    raw = np.rint(field(0)*65535).astype('<u2')
+    tifffile.imwrite(file,raw,photometric='rgb',metadata=None)
+    data = np.zeros(raw.shape[:2], 'f4')
+    if fault=='dimensions': data = data.T
+    if fault=='rgb': data = raw
+    if fault=='nan': data[-1,0] = np.nan
+    if fault=='over': data[0,0] = 1.02
+    if fault=='multipage': data = np.stack((data,data))
+    tifffile.imwrite(mask,data,photometric={'rgb':'rgb','inverted':'miniswhite'}.get(fault,'minisblack'),
+                     extratags=[(274,'H',1,3,False)] if fault=='rotate' else None,metadata=None)
+    assert main(['enhance',str(file),'--allow-untagged','--mode','nebula','--protect-mask',str(mask),
+                 '--output',str(out),'--json','--dry-run'])==3
+    assert '保护' in json.loads(capsys.readouterr().out)['error']['message']
+    assert not out.exists()

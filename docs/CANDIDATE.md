@@ -75,6 +75,8 @@ $upia = Join-Path $env:CommonProgramFiles 'Adobe\Adobe Desktop Common\RemoteComp
 
 外部参考只融合多尺度明暗，不迁移参考图色彩。配准可信度不足时停止。直接增强仅根据已有局部对比工作。单张宽带 RGB 无法可靠判定信号来源，红绿灯光、偏色与噪声也可能入选。请检查作用范围，必要时用 Photoshop 蒙版限制范围。
 
+建议先用 35% 对比。Siril 细节偏弱时可试 50%～70%，看清暗带后停下。若同时抬高了颗粒，应用后单独降低「云气细纹理」的不透明度。增强地景上方的气辉前，先保护地景。批量处理可用 `--protect-mask` 复用同一构图的地景保护蒙版，详见 [命令参考](CLI_REFERENCE.md)。
+
 ## 不打开 Photoshop
 
 在解压目录打开 PowerShell。下面的 `process` 使用已分离的星点层，要求未压缩、无透明度的 16 位 RGB TIFF。含天空的照片可先用 `separate` 分离。输出目录必须还不存在。

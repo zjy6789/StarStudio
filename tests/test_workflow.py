@@ -122,3 +122,25 @@ def test_reject_bad_reference_without_partial_results(tmp_path, capsys):
     report = run(tmp_path/'job.json', spec, capsys, out, code=3)
     assert '配准' in report['error']['message']
     assert not out.exists() and not list(tmp_path.glob('.starstudio-*'))
+
+
+def test_protection_mask_changes_only_the_sky_cache_and_replays_relative_paths(tmp_path, capsys):
+    folder = tmp_path/'素材 1'
+    spec = pair(folder)
+    mask = folder/'地景.tif'
+    tifffile.imwrite(mask,np.full((270,384),255,'u1'),metadata=None)
+    for row in spec['variants']:
+        row['sky'].update(protectMask=mask.name,layers=True)
+    first = tmp_path/'第一轮'
+    done = run(folder/'流程.json',spec,capsys,first)
+    branch = first/done['variants'][0]['sky']
+    assert branch.with_name('nebula.tif').is_file()
+    np.testing.assert_array_equal(tifffile.imread(branch),tifffile.imread(folder/'底图.tif'))
+    obj = json.loads((first/'workflow.json').read_text(encoding='utf8'))
+    assert (first/obj['variants'][0]['sky']['protectMask']).resolve()==mask.resolve()
+    tifffile.imwrite(mask,np.zeros((270,384),'u1'),metadata=None)
+    second = tmp_path/'第二轮'
+    assert main(['run',str(first/'workflow.json'),'--reuse',str(first),'--output',str(second),'--json'])==0
+    again = json.loads(capsys.readouterr().out)
+    assert again['cache']=={'computed':1,'reused':2}
+    assert np.any(tifffile.imread(second/again['variants'][0]['sky'])!=tifffile.imread(branch))

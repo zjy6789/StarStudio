@@ -8,7 +8,7 @@ from .sky_detail import _smooth, validate_base
 from .star_processing import smooth
 
 
-def _bands(base, mode, check):
+def _bands(base, mode, check, protect):
     # Estimate structure on the same angular fraction of a frame. Work at a
     # bounded size to suppress single-pixel color noise, then edit original RGB.
     h, w = base.shape[:2]
@@ -18,6 +18,17 @@ def _bands(base, mode, check):
     r, g, b = cv2.split(low)[:3]
     luma = r*.2126+g*.7152+b*.0722
     valid = (smooth((luma-.018)/.08) * smooth((.92-np.maximum(np.maximum(r, g), b))/.19))
+    # Exclude foreground from neighborhood estimates, including mixed
+    # downsampled pixels. Apply feathering once at full resolution below.
+    off = None
+    if protect is not None:
+        off = cv2.resize((protect==1).astype('f4'), size, interpolation=cv2.INTER_AREA) > 0
+        valid[off] = 0
+    def noise_level(residual):
+        samples = residual[::3,::3]
+        if off is not None:
+            samples = samples[~off[::3,::3]]
+        return float(np.median(np.abs(samples))) if samples.size else 0.
     side = max(280, min(size))
     if mode == 'milkyway':
         small, medium, large = max(1.4, side*.002), max(5., side*.012), side*.075
@@ -29,7 +40,7 @@ def _bands(base, mode, check):
         # Estimate pixel noise robustly, then propagate its variance through
         # each difference of two normalized 2D Gaussian kernels. Gate local
         # energy, not single pixels, so a faint dust lane remains connected.
-        sigma = float(np.median(np.abs((luma-fine)[::3, ::3])))/.67449
+        sigma = noise_level(luma-fine)/.67449
         def limit(field, a, b, cap, gain):
             check()
             power = _smooth(field*field, max(4., 3*a), valid)
@@ -45,6 +56,8 @@ def _bands(base, mode, check):
     # Exclude unresolved, strongly colored flashes from BOTH filters. Masking
     # just the core after smoothing leaves a bright colored ring around it.
     chroma = target-np.maximum(a,b)
+    if off is not None:
+        chroma[off] = 0
     spot = cv2.GaussianBlur(chroma, (0,0), .8)
     spot -= cv2.GaussianBlur(chroma, (0,0), max(2., side*.0035))
     cutoff = max(.095, 9*float(np.median(np.abs(spot[::3,::3]))))
@@ -61,7 +74,7 @@ def _bands(base, mode, check):
         trend = _smooth(diff, side*wide, valid)
         check()
         residual = local-trend
-        noise = np.median(np.abs((diff-local)[::3, ::3]))
+        noise = noise_level(diff-local)
         floor = max(.004, float(noise)*.45)
         return residual*smooth((residual-floor)/max(.012, floor))
     signal = np.minimum(contrast(a), contrast(b))
@@ -81,7 +94,7 @@ def local_enhance(base, mode, strength, *, protection=None, layers=None, cancele
     h, w = base.shape[:2]
     protect = mask_data(protection, (h, w))
     progress(.1)
-    fields, valid = _bands(base, mode, check)
+    fields, valid = _bands(base, mode, check, protect)
     check()
     progress(.55)
     for key, signal in fields.items():

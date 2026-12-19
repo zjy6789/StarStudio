@@ -222,6 +222,33 @@ def test_editable_layers_match_rgb16_cli_and_release_all_children(tmp_path, caps
     store.release_images()
 
 
+def test_siril_workflow_keeps_reference_and_mask_independent_of_json_key_order(tmp_path,capsys):
+    from tests.test_workflow import pair, run
+    folder = tmp_path/'云气素材'
+    spec = pair(folder)
+    base, ref = field(shape=(270,384))
+    with tifffile.TiffFile(folder/'底图.tif') as t:
+        icc = t.pages[0].tags.valueof(34675)
+    raw = np.rint(base*65535).astype('u2')
+    tifffile.imwrite(folder/'底图.tif',raw,photometric='rgb',iccprofile=icc,metadata=None)
+    tifffile.imwrite(folder/'参考.tif',ref,photometric='rgb',metadata=None)
+    mask = np.zeros(raw.shape[:2],'u1')
+    mask[181:] = 255
+    tifffile.imwrite(folder/'地景.tif',mask,metadata=None)
+    sky = dict(mode='siril',strength=.4,protectMask='地景.tif',source='参考.tif',layers=True)
+    spec['variants'] = [dict(sky=sky),dict(sky=dict(reversed(list(sky.items()))))]
+    out = tmp_path/'含保护'
+    done = run(folder/'工作流.json',spec,capsys,out)
+    assert done['cache']['computed']==1
+    data = tifffile.imread(out/done['variants'][0]['sky'])
+    np.testing.assert_array_equal(data[181:],raw[181:])
+    assert np.any(data[:150]!=raw[:150])
+    replay = json.loads((out/'workflow.json').read_text(encoding='utf8'))
+    for row in replay['variants']:
+        for key in ('source','protectMask'):
+            assert (out/row['sky'][key]).resolve()==folder/sky[key]
+
+
 def test_failed_reference_writes_no_output_or_staging(tmp_path, capsys):
     src, ref, out = tmp_path/'base.tif', tmp_path/'ref.tif', tmp_path/'out'
     for name, seed in [(src, 2), (ref, 9)]:
