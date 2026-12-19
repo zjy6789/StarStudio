@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head>
 <body>
+<div id="panelLayout">
+<div id="panelScroll">
 <header><div id="documentName" class="muted">未打开照片</div><div id="status">正在准备…</div><progress id="progress" max="1" value="0"></progress></header>
 <div class="tabs" role="tablist">
   <button id="stackTab" class="tab selected" role="tab" aria-selected="true">堆栈</button>
@@ -181,9 +183,6 @@
   <div class="muted">预设会替换当前参数。联合调整时请直接勾选两个效果。</div>
   <div id="processSettingsHint" class="hint"></div>
   <div id="processTools"></div>
-  <label class="processCompare"><input id="processOriginal" type="checkbox"> <span id="processCompareLabel">查看原星点</span></label>
-  <div id="processPreviewHint" class="muted">可随时切换背景、星点和混合模式。大半径辉光或星形修复计算时保留上一帧预览。</div>
-  <button id="processExecute" class="primary execute">执行星点加工</button>
   <button id="residualOptions" class="disclosure">去星残留局部检查 ▾</button>
   <div id="residualSettings" class="collapsed">
     <label>分离前原图</label><sp-picker id="residualOriginal"><sp-menu></sp-menu></sp-picker>
@@ -324,6 +323,15 @@
   <div class="hint">阶段由你确认，不按位深猜测，也不会修改像素。去星前请先将线性母版显影为独立副本。</div>
   <div class="row"><label>拍摄场景</label><sp-picker id="photoScene"><sp-menu><sp-menu-item>银河 / 带地景</sp-menu-item><sp-menu-item>深空</sp-menu-item></sp-menu></sp-picker></div>
   <div id="sceneHint" class="muted"></div>
+</div>
+</div>
+<div id="processBar">
+  <div id="processPreviewHint">选择星点后自动预览。</div>
+  <div class="processActions">
+    <label><input id="processOriginal" type="checkbox"> <span id="processCompareLabel">查看原星点</span></label>
+    <button id="processExecute" class="primary">执行星点加工</button>
+  </div>
+</div>
 </div>
 <script src="main.js"></script>
 </body></html>

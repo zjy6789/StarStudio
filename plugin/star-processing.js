@@ -259,6 +259,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   function previewHint() {
     const originalName=value('processBackground')==null?'原星点':'原合成';
     $('processCompareLabel').textContent='查看'+originalName;
+    $('processCompareLabel').classList.toggle('comparing',$('processOriginal').checked);
     let message;
     if(selectionError) message='图层选择无效；'+(displayed?'当前仍为上次完成画面。':'尚未生成预览。')+selectionError;
     else if(!desired) message=value('processSource')==null?'选择星点后自动打开全分辨率预览。':'预览已关闭，调整参数可重新打开。';
@@ -280,7 +281,13 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const scope=desired && !selectionError && !desired.selectionOnly?(value('processBackground')==null?'仅星点 · ':'仅星点与所选背景 · '):'';
     if(last?.key===desired?.key && last?.result.selectedStars!=null && displayed?.key===desired.key && !$('processOriginal').checked)
       message+=' 辉光选中约 '+last.result.selectedStars+' / '+last.result.detectedStars+' 颗。';
-    $('processPreviewHint').textContent=scope+message;
+    const hint=$('processPreviewHint');
+    const issue=!!(selectionError || compositionError || (desired && failedKey===desired.key));
+    const ready=!!(!issue && desired?.enabled && !$('processOriginal').checked &&
+      displayed?.key===desired.key && displayed.composition===compositionKey);
+    hint.classList.toggle('ready',ready);
+    hint.classList.toggle('issue',issue);
+    hint.textContent=scope+message;
   }
   function showPreviewError(message) {
     previewErrorStatus=message;status(message,true);
@@ -606,6 +613,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     $('processSelection').disabled=busy || !selected || !$('glowEnabled').checked;
     $('processExecute').disabled=busy || !selected || !!selectionError || !!desired?.selectionOnly;
     $('processOriginal').disabled=busy || !selected || !!selectionError || !!desired?.selectionOnly;
+    $('processCompareLabel').classList.toggle('unavailable',$('processOriginal').disabled);
     $('processBlend').disabled=busy || desired?.info.starEncoding==='gray';
     forgetClosedPreview();
   }

@@ -75,6 +75,19 @@ footer { padding:5px; } progress { width:100%; height:8px; }
 .processCompare { margin-top:10px; }
 #processCurve { height:75px; width:100%; background:#111; }
 #processPage > .row { flex-shrink:0; }
+#panelLayout.withProcessBar { height:100%; display:flex; flex-direction:column; }
+.withProcessBar #panelScroll { flex:1; min-height:0; overflow:auto; }
+#processBar { display:none; }
+.withProcessBar #processBar { display:flex; flex-direction:column; flex-shrink:0; padding:6px 5px 0; border-top:1px solid #555; }
+#processPreviewHint { color:#ffcf84; min-height:30px; max-height:58px; overflow:auto; }
+#processPreviewHint.ready { color:#a0e7bc; }
+#processPreviewHint.issue { color:#ffa47a; }
+.processActions { display:flex; align-items:center; margin-top:4px; }
+.processActions label { display:flex; align-items:center; }
+#processCompareLabel { color:#f5f5f5; }
+#processCompareLabel.comparing { color:#8ed0ff; }
+#processCompareLabel.unavailable { color:#999; }
+#processExecute { flex:1; height:32px; margin-left:10px; }
 #prepareMapping, #prepareResult { white-space:pre-wrap; }
 #prepareExecute { flex:1; width:auto; }
 #backgroundSamples { width:100%; height:auto; max-height:320px; object-fit:contain; margin-top:8px; }

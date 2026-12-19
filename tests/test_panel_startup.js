@@ -171,7 +171,12 @@ test('four main tabs retain secondary tools and keep the stage selector near dev
   assert.ok(!open('backgroundAdvancedSettings'));
   await h.emit('backgroundAdvancedOptions');assert.ok(open('backgroundAdvancedSettings'));
   await h.emit('processTab');assert.ok(!open('photoStageRow'));
+  assert.ok(h.get('panelLayout').classList.contains('withProcessBar'));
+  const controls=html.slice(html.indexOf('id="processBar"'),html.indexOf('<script'));
+  for(const id of ['processPreviewHint','processOriginal','processExecute'])assert.ok(controls.includes('id="'+id+'"'));
+  assert.ok(html.indexOf('id="processBar"')>html.indexOf('id="startSettings"'));
   await h.emit('separateTab');assert.ok(open('photoStageRow'));
+  assert.ok(!h.get('panelLayout').classList.contains('withProcessBar'));
 });
 
 test('background preview remains associated with its source and an applied copy is marked developed',async()=>{

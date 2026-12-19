@@ -297,6 +297,7 @@ async function ensureService() {
 }
 function showPage(page) {
   currentPage=page;
+  $('panelLayout').classList.toggle('withProcessBar',page==='process');
   const linear=page==='prepare' || page==='stretch';
   for(const name of ['stack','prepare','stretch','background','separate','process']) {
     $(name+'Page').classList.toggle('active',name===page);
@@ -307,6 +308,7 @@ function showPage(page) {
   }
   $('photoStageRow').classList.toggle('expanded',page==='separate' || page==='background');
   document.body?.scrollTo?.(0,0);
+  $('panelScroll').scrollTo?.(0,0);
   syncLayers();
   if(page==='stack') status('选择一批照片或文件夹；无需在 Photoshop 中打开素材。');
   if(page==='prepare') status('选择未拉伸的 Star Studio 32位线性TIFF母版，先检查范围，再创建独立副本。');

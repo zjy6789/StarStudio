@@ -1874,6 +1874,28 @@ test('presets replace settings explicitly, expose their pixel radii and reset re
   assert.equal(h.elements.get('processOriginal').checked,false);
 });
 
+test('comparison stays legible and glow hue invalidates the ready indication before the next poll',async()=>{
+  const h=processingHarness(),label=h.elements.get('processCompareLabel');
+  assert.equal(label.classList.contains('unavailable'),true);
+  h.emit('processBackground','change',12);await h.enableGlow();h.finish('job1');await h.tick(150);
+  const hint=h.elements.get('processPreviewHint');
+  assert.equal(label.classList.contains('unavailable'),false);
+  assert.equal(hint.classList.contains('ready'),true);
+  for(const color of [2,0,1]) {
+    h.emit('process_glow_color_range','input',color);
+    assert.equal(hint.classList.contains('ready'),false);
+    assert.match(hint.textContent,/正在|更新中/);
+    await h.tick(180);h.finish(h.calls.jobs.at(-1).id);await h.tick(150);
+    assert.equal(hint.classList.contains('ready'),true);
+  }
+  h.elements.get('processOriginal').checked=true;h.emit('processOriginal','change');await h.flush();
+  assert.equal(hint.classList.contains('ready'),false);
+  assert.equal(label.classList.contains('comparing'),true);
+  h.emit('processBackground','change',11);
+  assert.equal(label.classList.contains('unavailable'),true);
+  assert.equal(hint.classList.contains('issue'),true);
+});
+
 test('comparison retains the same backdrop and blend, reuses pixels and labels a pending result honestly',async()=>{
   const h=processingHarness();h.emit('processBackground','change',12);await h.enableGlow();
   h.finish('job1');await h.tick(150);
