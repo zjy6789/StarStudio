@@ -691,6 +691,7 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
     bounds = region_bounds(image.shape, box, settings)
     if bounds is None:
         raise ValueError('拉长星点修整需要全图分析，请使用全图精算。')
+    glow = None
     if _display:
         active = normalize_settings(settings)
         glow = active.get('glow')
@@ -715,13 +716,23 @@ def process_region(image, box, settings, workdir, *, encoding='black', cache=Non
         if reduction and reduction['key'] == (radius, None):
             stages = dict(stages, reduction=dict(key=reduction['key'], lum=reduction['lum'][area],
                                                  eroded=reduction['eroded'][area]))
-    pixels, _ = process_stars(image[area], settings, workdir, encoding=encoding,
-                              cache=stages, canceled=canceled, _display=_display)
+    tile = image[area]
+    crop = np.s_[top-y:bottom-y, left-x:right-x]
+    verified = _display and encoding == 'black' and image.shape[2] == 4 and _verified_opaque(image, cache)
+    blend_box = crop if verified and glow else None
+    if verified:
+        stages['opaque16'] = tile
+    try:
+        pixels, _ = process_stars(tile, settings, workdir, encoding=encoding, cache=stages,
+                                  canceled=canceled, _display=_display, _blend_box=blend_box)
+    finally:
+        if verified:
+            stages.pop('opaque16', None)
     check_cancel(canceled)
     if stages is not stored and 'glow' in stages:
         stored.pop('reduction', None)
         stored['glow'] = stages['glow']
-    return pixels[top-y:bottom-y, left-x:right-x].copy()
+    return pixels if blend_box is not None else pixels[crop].copy()
 
 
 def _glow_key(settings, scale=1.):
@@ -843,7 +854,7 @@ def preview_region(image, box, settings, workdir, cache, canceled):
 
 
 def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, cache=None, encoding="black",
-                  canceled=lambda: False, *, _display=False):
+                  canceled=lambda: False, *, _display=False, _blend_box=None):
     check_cancel(canceled)
     settings = normalize_settings(settings)
     if encoding not in ('black', 'gray', 'signed'):
@@ -860,8 +871,8 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         correction = np.minimum(signed, 0)
         image = image.copy()
         image[..., :n] = np.maximum(signed, 0)
-    # The bridge verifies the exact immutable upload. Only preview_region
-    # can bind its own local slice. A client flag or matching shape cannot.
+    # Only internal region calls inherit the exact immutable upload's
+    # verification. A client flag or matching shape cannot substitute for it.
     verified = encoding == 'black' and _verified_opaque(image, cache)
     if not verified:
         validate_image(image)
@@ -963,6 +974,10 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             check_cancel(canceled)
             if cache is not None:
                 cache['glow'] = {'key': key, 'halo': halo}
+        if _blend_box is not None and _display and verified:
+            # The margin contributed to diffusion. Leave it out of the
+            # pointwise blend and RGBA assembly, retaining the padded cache.
+            rgb, halo = rgb[_blend_box].copy(), halo[_blend_box]
         apply_glow(rgb, halo, strength, canceled)
     progress(.95)
     check_cancel(canceled)

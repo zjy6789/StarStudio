@@ -496,6 +496,65 @@ def test_only_verified_immutable_uploads_can_skip_validation_in_an_exact_region(
     assert preview_region(image, box, settings, tmp_path, cache, lambda: False) is None
 
 
+@pytest.mark.parametrize('radius', [1, 2.5])
+def test_verified_glow_change_keeps_the_margin_only_until_blending(tmp_path, monkeypatch, radius):
+    from backend import star_processing as stars
+    image = np.zeros((709, 887, 4), np.float32)
+    image[..., 3] = 1
+    image[::27, ::19, :3] = [.54, .82, .93]
+    image[183:189, 142:148, :3] = 1  # outside the viewport, but its halo can enter
+    image.flags.writeable = False
+    cache = processing_source({}, 'source')
+    settings = dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=4))
+    process_stars(image, settings, tmp_path, cache=cache)
+    full = cache['glow']
+    settings['reduction']['radius'] = radius
+    settings['glow']['lower'] = .35
+    boxes = [[148, 100, 347, 281], [0, 0, 199, 181], [688, 528, 887, 709]]
+    expected = [preview_region(image, box, settings, tmp_path, cache, lambda: False) for box in boxes]
+    assert expected[0][85, 0, 0] > 0
+    cache['opaque16'] = image
+    shapes = []
+    blend = stars.apply_glow
+    def record(rgb, halo, *args):
+        shapes.append((rgb.shape, halo.shape))
+        return blend(rgb, halo, *args)
+    with monkeypatch.context() as m:
+        m.setattr(stars, 'validate_image', lambda *a: pytest.fail('rescanned a verified margin'))
+        m.setattr(stars, 'apply_glow', record)
+        for box, ref in zip(boxes, expected):
+            patch = preview_region(image, box, settings, tmp_path, cache, lambda: False)
+            np.testing.assert_array_equal(patch, ref)
+            assert cache['glow'] is full and 'opaque16' not in cache['region']
+            if radius == 1:
+                assert 'reduction' not in cache['region']
+    assert shapes == [((181, 199, 3), (181, 199, 3))]*len(boxes)
+    actual = process_stars(image, settings, tmp_path, cache=cache)[0]
+    np.testing.assert_array_equal(actual, process_stars(image, settings, tmp_path)[0])
+
+
+def test_interrupted_verified_margin_releases_slice_and_still_checks_other_uploads(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    image = np.ones((633, 709, 4), np.float32)
+    image.flags.writeable = False
+    cache = processing_source({}, 'readonly')
+    cache['opaque16'] = image
+    settings = dict(glow=dict(enabled=True, radius=5))
+    box = [101, 151, 316, 334]
+    def stop(*args):
+        raise InterruptedError()
+    with monkeypatch.context() as m:
+        m.setattr(stars, 'apply_glow', stop)
+        with pytest.raises(InterruptedError):
+            preview_region(image, box, settings, tmp_path, cache, lambda: False)
+    assert 'opaque16' not in cache['region'] and 'glow' not in cache
+    other = image.copy()
+    other[149, 100, 0] = np.nan
+    other.flags.writeable = False
+    with pytest.raises(ValueError, match='NaN'):
+        preview_region(other, box, settings, tmp_path, cache, lambda: False)
+
+
 @pytest.mark.parametrize('stage', ['restore', 'blur'])
 def test_canceling_a_full_radius_edit_keeps_the_complete_selection_for_preview_and_apply(tmp_path, monkeypatch, stage):
     from backend import star_processing as stars
