@@ -283,7 +283,9 @@ for(const size of [8,16,32]) test(`${size}-bit processed preview retains depth a
 
 test('background and blend switches reuse processed pixels and keep the active source tab',async()=>{
   const h=setup();
+  h.source.title='first-title.psd';
   let state=await h.host.canvasStarPreview(null,h.result,h.meta,h.background,'lighten',h.api,()=>{});
+  h.source.title='second-title.psd';
   const alternate=h.layer(h.source,'other background');h.source.layers.push(alternate);
   h.app.activeDocument=h.source;
   state=await h.host.canvasStarPreview(state,h.result,h.meta,{doc:h.source,layer:alternate,key:'history1'},'screen',h.api,()=>{});
@@ -291,6 +293,7 @@ test('background and blend switches reuse processed pixels and keep the active s
   assert.equal(h.reads(),1);assert.equal(h.writes.length,1);
   assert.equal(h.operations.filter(op=>op==='copyDocument').length,1);
   assert.equal(h.app.activeDocument,h.source);assert.equal(doc.layers.length,2);
+  assert.match(doc.name,/星点加工预览/);assert.doesNotMatch(doc.name,/first-title/);
   assert.equal(doc.layers[0].blendMode,'screen');
   state=await h.host.canvasStarPreview(state,h.result,h.meta,null,'colorDodge',h.api,()=>{});
   assert.equal(doc.layers.length,1);assert.equal(h.reads(),1);

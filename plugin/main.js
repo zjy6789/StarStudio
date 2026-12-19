@@ -203,7 +203,7 @@ function snapshot() {
   const doc=host.documentInfo(source);
   const items=host.layers(doc),id=currentPage==='process' && docID===doc.id?value('processBackground'):null;
   const sky=id==null?null:items.find(x=>x.id===id)?.layer;
-  return {id:doc.id, history:doc.activeHistoryState.id,
+  return {id:doc.id, title:doc.title, front:currentPage==='process'?host.app.activeDocument?.id:null, history:doc.activeHistoryState.id,
     layers:JSON.stringify(items.map(x=>[x.id,x.name])),sky:sky?host.skyVisibility(doc,sky):null,
     active:doc.activeLayers.map(x=>x.id).join(','), width:doc.width, height:doc.height};
 }

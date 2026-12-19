@@ -91,7 +91,7 @@ function processingHarness(setupOverrides={}) {
       assert.equal(isCurrent(),true);
       if(result){assert.equal(result.width,doc.width);assert.equal(result.height,doc.height);assert.equal(result.components,4);assert.equal(images.has(result.image),true);}
       calls.native.push({result,meta:{...meta},background:backdrop?.layer.id??null,blend});
-      if(!state){const preview={id:90,closeWithoutSaving:async()=>{host.app.documents=host.app.documents.filter(d=>d.id!==90);}};host.app.documents.push(preview);state={docID:preview.id};}
+      if(!state){const preview={id:90,closeWithoutSaving:async()=>{host.app.documents=host.app.documents.filter(d=>d.id!==90);}};host.app.documents.push(preview);state={docID:preview.id,sourceDocID:doc.id};}
       return state;
     },
     transaction:async(source,name,action)=>action({}),write:async(source,key,meta)=>{assert.equal(images.has(key),true);return outputLayer();},
@@ -1808,6 +1808,35 @@ test('the new preview tab is never selected as the source while native creation 
   assert.equal(vm.runInNewContext('workingDocument()',context).id,8);
   host.app.activeDocument=preview;host.app.documents=[preview];
   assert.equal(vm.runInNewContext('snapshot()',context),null);
+});
+
+test('Save As updates the visible write target and switching back to the preview reuses the existing pixels',async()=>{
+  const h=processingHarness();h.host.app.activeDocument=h.doc;h.doc.title='old.psd';
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  const before={id:h.doc.id,history:1,title:h.doc.title,front:h.doc.id};
+  h.doc.title='after-undo.psd';h.ui.sync({...before,title:h.doc.title},before);
+  assert.match(h.elements.get('processTarget').textContent,/after-undo.psd/);
+  const button=h.elements.get('processShowPreview');
+  assert.equal(button.classList.contains('collapsed'),false);
+  await h.emit('processShowPreview','click');await h.flush();
+  assert.equal(h.host.app.activeDocument.id,90);
+  assert.equal(button.classList.contains('collapsed'),true);
+  assert.equal(h.calls.jobs.length,1);assert.equal(h.calls.uploads.length,1);assert.equal(h.calls.outputs.length,0);
+});
+
+test('the preview shortcut never steals focus from another photo or reopens a detached copy',async()=>{
+  for(const change of ['other','closed','edited','history']) {
+    const h=processingHarness();h.host.app.activeDocument=h.doc;
+    h.emit('processSource','change',11);await h.flush();
+    const pending=h.emit('processShowPreview','click');
+    if(change==='other')h.host.app.activeDocument={id:18};
+    if(change==='closed')h.host.app.documents.pop();
+    if(change==='edited')h.host.app.documents.at(-1).edited=true;
+    if(change==='history')h.doc.activeHistoryState.id++;
+    await pending;await h.flush();
+    assert.equal(h.host.app.activeDocument.id,change==='other'?18:h.doc.id);
+    assert.equal(h.calls.outputs.length,0);
+  }
 });
 
 test('viewing the background rechecks the photo before creating or archiving any layer',async()=>{

@@ -256,6 +256,26 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(skyState==='clipped') throw Error('请选择剪贴组底部的无星底图，插件会带上它的剪贴调整。');
     return {...selected,skyState,key:selected.doc.activeHistoryState.id+':'+skyState};
   }
+  function previewLocation() {
+    const doc=desired?.doc;
+    const available=doc && !selectionError && previewState?.sourceDocID===doc.id;
+    const behind=available && host.app.activeDocument?.id===doc.id;
+    $('processShowPreview').classList.toggle('collapsed',!behind);
+    $('processTarget').textContent=doc && !selectionError?
+      (behind?'预览在另一标签 · ':'')+'写回至 '+doc.title:'';
+  }
+  $('processShowPreview').addEventListener('click',()=>{
+    const state=previewState,target=desired;
+    if(!target || !state || paused || isBusy() || selectionError)return;
+    return native(()=>host.core.executeAsModal(async()=>{
+      const tab=host.app.documents.find(d=>d.id===state.docID);
+      if(!tab || state!==previewState || target!==desired || paused || isBusy() || selectionError ||
+         currentPage()!=='process' || state.sourceDocID!==target.doc.id ||
+         host.app.activeDocument?.id!==target.doc.id || target.doc.activeHistoryState.id!==target.history ||
+         !host.ownsStarPreview(state,tab))throw Error('预览或来源已变化，请重新确认图层。');
+      host.app.activeDocument=tab;
+    },{commandName:'查看星点加工预览'})).then(previewLocation,e=>status(e.message,true));
+  });
   function previewHint() {
     const originalName=value('processBackground')==null?'原星点':'原合成';
     $('processCompareLabel').textContent='查看'+originalName;
@@ -300,7 +320,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   function invalidateSelection(error) {
     selectionError=error.message || String(error);compositionError=null;
     ++compositionVersion;compositionKey=null;clearPending();cancel();
-    updateActions();previewHint();showPreviewError(selectionError);
+    updateActions();previewLocation();previewHint();showPreviewError(selectionError);
   }
   function settingsHint(options=settings()) {
     const enabled=[];
@@ -335,7 +355,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
           bands=>{exact=bands;});
         if(version===compositionVersion && !paused) {
           if(result && last?.result.image===result.image) last.presented=true;
-          displayed={sourceKey:selected.info.sourceKey,key:shownKey,composition:key};previewHint();
+          displayed={sourceKey:selected.info.sourceKey,key:shownKey,composition:key};previewLocation();previewHint();
           previewRecovered(backdrop?'当前预览星点与背景合成。':'当前仅预览星点。');
           if(shownKey===desired?.key) warm(selected,result,exact);
         }
@@ -471,6 +491,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(desired) background();
       if(selectionError) failedKey=null;
       selectionError=null;
+      previewLocation();
       if(!desired) previewRecovered('选择星点和可选背景，在 Photoshop 中自动预览。');
       if(changedTool!=='glow' || !desired?.options.reduction.enabled || last?.key===desired.key ||
          !quickPreview(desired)) compose();
@@ -606,7 +627,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(!previewState || modalBusy || adoptingJob || host.app.documents.some(d=>d.id===previewState.docID)) return;
     ++compositionVersion;compositionKey=null;pendingResultKey=null;
     previewState=null;displayed=null;desired=null;warming=null;quickPending=null;
-    clearPending();cancel();previewHint();
+    clearPending();cancel();previewLocation();previewHint();
   }
   function updateActions(busy=false) {
     const selected=value('processSource')!=null;
@@ -882,7 +903,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       applied.push({docID:doc.id,originID:family.origin,rootID:root.id});
     },
     pageChanged(){if(currentPage()!=='process'){clearPending();++compositionVersion;compositionKey=null;cancel();}else schedule();},
-    sync(next,old){if(next?.id!==old?.id || next?.history!==old?.history || next?.sky!==old?.sky) schedule();},
+    sync(next,old){
+      if(next?.id!==old?.id || next?.history!==old?.history || next?.sky!==old?.sky) schedule();
+      else if(currentPage()==='process' && (next?.title!==old?.title || next?.front!==old?.front)) previewLocation();
+    },
     async pause(applyStars=false){
       const snapshot=applyStars?{target:selection(),blend:value('processBlend'),initialBackground:background()}:null;
       if(snapshot) snapshot.splitGlow=snapshot.target.options.glow.enabled && $('processSplitGlow').checked;

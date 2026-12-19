@@ -375,6 +375,22 @@ test('the extraction button enforces the license before image work and restores 
   assert.equal(h.get('chooseExecutable').disabled,false);
 });
 
+test('Save As refreshes the source title without a history change even when the preview gets focus',async()=>{
+  const h=panel();await h.settle();await h.emit('processTab');
+  h.processOptions.useActive('processSource');
+  const history=h.doc.activeHistoryState.id;
+  h.doc.title='QA-A-result.psd';await h.tick(800);
+  assert.match(h.get('documentName').textContent,/QA-A-result/);
+  h.doc.title='QA-A-after-undo.psd';await h.tick(800);
+  assert.match(h.get('documentName').textContent,/QA-A-after-undo/);
+  const preview={id:90};h.previewID=90;h.host.app.documents.push(preview);h.host.app.activeDocument=preview;
+  await h.tick(800);
+  const snapshot=h.calls.sync.at(-1).next;
+  assert.equal(snapshot.title,h.doc.title);assert.equal(snapshot.front,preview.id);
+  assert.equal(snapshot.history,history);
+  assert.equal(h.processOptions.selectedLayer('processSource').doc,h.doc);
+});
+
 test('the layer timer follows source edits while an active preview keeps the source document selected',async()=>{
   const h=panel();await h.settle();
   const added={id:12,name:'New stars'};h.doc.layers.push(added);h.doc.activeLayers=[added];h.doc.activeHistoryState.id++;
