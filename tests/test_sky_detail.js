@@ -48,7 +48,8 @@ function harness(external=true) {
     },
     report(){},status:(message,error)=>{messages.push({message,error});get('status').textContent=message;},refresh(){},
     onApplied:(doc,layer)=>{h.applied={doc,layer};},
-    ensureService:async()=>{h.rechecked=true;},
+    ensureService:async()=>{h.rechecked=true;h.onReady?.();},
+    isStarPreview:(tab,doc)=>tab?.id===h.starTab?.id && doc.id===h.source.id && !tab.edited,
     isBusy:()=>busy,selectedLayer:()=>({doc:h.source,layer:selected})
   });
   Object.assign(h,{ui,get,requests,deleted,messages,send:(id,event='click')=>get(id).events[event]()});
@@ -169,6 +170,43 @@ test('closing the PS tab manually clears comparison controls before reopening a 
   await h.send('detailChoose');
   assert.equal(h.app.activeDocument.layers[0].opacity,35);
   assert.equal(h.rechecked,true);
+});
+
+for(const external of [false,true]) test('cloud preview requested from the matching star tab reads only the source and keeps the star view: '+external,async()=>{
+  const h=harness(external),tab=h.starTab=h.document('星点加工预览');
+  h.app.activeDocument=tab;tab.zoom=200;
+  h.get('detailProtect').checked=true;
+  h.host.uploadSelection=async doc=>{
+    assert.equal(doc,h.source);assert.equal(h.app.activeDocument,h.source);
+    return 'source-selection';
+  };
+  await h.send('detailChoose');
+  assert.equal(h.requests[0].protection,'source-selection');
+  assert.equal(h.app.activeDocument.id,h.ui.previewDocumentID());
+  assert.equal(h.app.documents.length,3);
+  await h.send('detailApply');
+  assert.equal(h.app.activeDocument,h.source);
+  assert.equal(tab.zoom,200);assert.ok(h.app.documents.includes(tab));
+  assert.equal(h.history.length,1);
+});
+
+test('a switch while starting cloud preview must not bring back the source over another project or an edited star tab',async()=>{
+  for(const mode of ['switch','edited','closed','unrelated','changed']) {
+    const h=harness(false),tab=h.starTab=h.document('星点加工预览');
+    const other=h.document('unrelated');
+    h.app.activeDocument=tab;
+    h.onReady=()=>{
+      if(mode==='switch') h.app.activeDocument=other;
+      if(mode==='edited') tab.edited=true;
+      if(mode==='closed') h.app.documents.splice(h.app.documents.indexOf(h.source),1);
+      if(mode==='unrelated') h.starTab=null;
+      if(mode==='changed') h.source.activeHistoryState.id++;
+    };
+    await assert.rejects(h.send('detailChoose'));
+    assert.equal(h.app.activeDocument,mode==='switch'?other:tab);
+    assert.equal(h.requests.length,0);
+    assert.equal(h.history.length,0);
+  }
 });
 
 test('canceling an inactive preview does not switch back to a different project',async()=>{

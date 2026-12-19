@@ -943,6 +943,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       return true;
     },
     previewSourceFor:id=>previewSources.get(id),
+    ownsPreview(tab,doc) {
+      return !!tab && previewState?.sourceDocID===doc.id && previewState.docID===tab.id &&
+        host.ownsStarPreview(previewState,tab);
+    },
     serviceSession(id) {
       if(!id || id===session) return;
       if(session) {

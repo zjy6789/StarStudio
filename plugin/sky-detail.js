@@ -2,7 +2,7 @@ const host=require('./host.js');
 const fs=require('uxp').storage.localFileSystem;
 const $=id=>document.getElementById(id);
 
-function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureService,onApplied=()=>{}}) {
+function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureService,isStarPreview,onApplied=()=>{}}) {
   const {app,constants}=host;
   const hint=$('detailSummary').textContent;
   const modes=['siril','milkyway','nebula','airglow-green','airglow-red'];
@@ -192,6 +192,10 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     if(preview && contains(preview.tabID) && !owned(preview))
       throw Error('云气预览已改动或另存。请先取消，保留修改后回到源照片。');
     const input=source();
+    const startID=app.activeDocument?.id;
+    const fromStars=()=>app.activeDocument?.id===startID && current(input) && isStarPreview?.(app.activeDocument,input.doc);
+    if(startID!==input.docID && startID!==preview?.tabID && !fromStars())
+      throw Error('请回到无星底图所在的原工程再生成预览。');
     amount();
     await host.checkCloudBase(input.doc,input.layer);
     const external=mode()==='siril';
@@ -199,6 +203,13 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     if(external && !file) return;
     if(await discard()) throw Error('已保留改动的预览，请回到源照片重新生成。');
     await ensureService();
+    // Come back only from the exact star preview that requested the new view.
+    // Read pixels and the optional protection selection from the source.
+    if(startID!==input.docID && fromStars()) {
+      await host.core.executeAsModal(async context=>{
+        if(!context.isCancelled && fromStars()) app.activeDocument=input.doc;
+      },{commandName:'切回无星底图所在工程'});
+    }
     if(!current(input) || app.activeDocument?.id!==input.doc.id)
       throw new Error('请回到无星底图所在的原工程再生成预览。');
     let meta,result,protection;

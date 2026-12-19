@@ -613,6 +613,7 @@ stretchUI=require('./protected-stretch.js').setup({run,api,job,status,report,isB
 prepareUI=require('./linear-preparation.js').setup({run,api,job,status,isBusy:()=>busy,onPrepared:file=>stretchUI.setLastPrepared(file),onOpened:doc=>{photoStages.set(doc.id,'linear');refresh();}});
 backgroundUI=require('./background.js').setup({run,api,job,status,report,selectedLayer,useActive,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
 detailUI=require('./sky-detail.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,refresh,ensureService,
+  isStarPreview:(tab,doc)=>processUI.ownsPreview(tab,doc),
   onApplied:(doc,layer)=>{
     if(doc.id===docID && processUI.cloudApplied(doc,layer))
       choose('processBackground',pickerValues.processBackground,layer.id);

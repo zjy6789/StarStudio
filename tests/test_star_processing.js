@@ -1954,6 +1954,19 @@ test('the preview shortcut never steals focus from another photo or reopens a de
   }
 });
 
+test('only the current intact star tab can hand back its own source to cloud processing',async()=>{
+  const h=processingHarness();h.start();await h.flush();
+  const tab=h.host.app.documents.at(-1);
+  assert.equal(h.ui.ownsPreview(tab,h.doc),true);
+  assert.equal(h.ui.ownsPreview(tab,{id:8}),false);
+  assert.equal(h.ui.ownsPreview({id:91},h.doc),false);
+  tab.edited=true;
+  assert.equal(h.ui.ownsPreview(tab,h.doc),false);
+  await tab.closeWithoutSaving();h.ui.forgetClosedPreview();
+  tab.edited=false;
+  assert.equal(h.ui.ownsPreview(tab,h.doc),false);
+});
+
 test('a new source does not inherit an isolated glow selection or original bypass',async()=>{
   const h=processingHarness();await h.enableGlow();
   h.elements.get('processSelection').checked=true;h.emit('processSelection','change');
