@@ -931,7 +931,9 @@ def preview_region(image, box, settings, workdir, cache, canceled, encoding='bla
     # A change in strength can use exact slices of the full stages. Pass
     # them in a throwaway dict so a subarray can never evict a full stage.
     active = normalize_settings(settings)
-    if not active or not active.keys() <= {'reduction', 'glow'}:
+    spatial = active.keys() - {'color', 'curve'}
+    tone = len(spatial) != len(active)
+    if not active or not spatial <= {'reduction', 'glow'} or (tone and not verified):
         return None
     sliced = {}
     if 'reduction' in active and 'reduction' in cache:
@@ -942,17 +944,21 @@ def preview_region(image, box, settings, workdir, cache, canceled, encoding='bla
     if 'glow' in active and ('reduction' not in active or 'reduction' in sliced):
         stage = cache.get('glow')
         key = _glow_key(active)
-        if (active['glow']['adaptive'] and 'catalog' in cache and
+        if (not tone and active['glow']['adaptive'] and 'catalog' in cache and
                 cache.get('glow_selection', {}).get('key') != key[0]):
             _adaptive_selection(image, active['glow'], key[0], cache, canceled)
         if stage and stage['key'] == key:
             sliced['glow'] = dict(key=key, halo=stage['halo'][area])
-        elif cache.get('glow_selection', {}).get('key') == key[0]:
+        elif not tone and cache.get('glow_selection', {}).get('key') == key[0]:
             sliced['glow'] = _selection_preview(image, box, bounds, key, cache, canceled)
             if sliced['glow'] is None:
                 return None
             display = True
-    if active.keys() == sliced.keys():
+    # Color and curve are pointwise, but only after their exact spatial
+    # inputs are available. Never estimate them from a different halo.
+    if tone and spatial != sliced.keys():
+        return None
+    if spatial == sliced.keys():
         if verified:
             # All spatial operations are finished. Composite and pack each
             # stripe before starting another, without caching another image.

@@ -417,10 +417,15 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(timer===null) return;
     clearTimeout(timer);onSettled();
   }
+  function toneView(target) {
+    const {color,curve,coma}=target.options;
+    return (color.enabled || curve.enabled) && !coma.enabled && !target.selectionOnly &&
+      editableStars(target.info,value('processBlend'));
+  }
   function checkEarlyView(target,previousRadius) {
     // Nonlinear edits have no live opacity frame. During a short pause,
     // start the same job as release, only if Photoshop has a usable view.
-    if(!host.starView || !previewState?.basis || !basisKey(target) || !meta ||
+    if(!host.starView || !previewState?.basis || !(basisKey(target) || toneView(target)) || !meta ||
        meta.sourceKey!==target.info.sourceKey || displayed?.composition!==compositionKey ||
        !(displayed?.quick || displayed?.key) || $('processOriginal').checked) return;
     let delay=80;
@@ -712,7 +717,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const current=()=>frame===displayed && preview===previewState && version===compositionVersion &&
       !paused && !selectionError && !isBusy() && currentPage()==='process' && !$('processOriginal').checked &&
       desired?.key===key && target.doc.activeHistoryState.id===target.history;
-    if(host.starView && request.packed16 && (request.reductionBasis || request.glowBasis) &&
+    if(host.starView && request.packed16 && (request.reductionBasis || request.glowBasis || toneView(target)) &&
        preview?.basis && frame?.sourceKey===target.info.sourceKey && frame.composition===compositionKey &&
        (frame.quick || frame.key) && current()) {
       const box=await host.starView(preview);

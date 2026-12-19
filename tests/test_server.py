@@ -1254,6 +1254,35 @@ def test_region_is_private_to_the_running_job_and_never_its_result(tmp_path, mon
         thread.join(5)
 
 
+def test_opaque_tone_preview_without_basis_keeps_full_resolution_apply(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    store = Store(tmp_path)
+    image = np.random.default_rng(39).random((160, 230, 4), dtype='f4')
+    image[..., 3] = 1
+    source = store.save(image)
+    store.images[source]['opaque16'] = True
+    store.get(source).setflags(write=False)
+    settings = dict(color=dict(enabled=True, saturation=1.51), curve=dict(enabled=True, exposure=.32))
+    exact, _ = stars.process_stars(image, settings, tmp_path)
+    req = dict(op='processStars', image=source, settings=settings, waitForPreview=True,
+               packed16=True, previewRegion=[0, 0, 74, 77])
+    seen = []
+    render = stars.preview_region
+    def observe(*args, **kwargs):
+        seen.append(render(*args, **kwargs))
+        return seen[-1]
+    monkeypatch.setattr(stars, 'preview_region', observe)
+    result = wait_for_job(store, store.job(req))['result']
+    assert len(seen) == 1 and seen[0] is not None
+    np.testing.assert_allclose(seen[0][..., :3], stars.encode16(exact[:77,:74,:3]), atol=1, rtol=0)
+    np.testing.assert_array_equal(store.get(result['image']), exact)
+    assert 'reductionBasis' not in result and 'glowBasis' not in result
+    assert not store.star_regions
+    for change in [dict(packed16=False), dict(scale=.5), dict(waitForPreview=False)]:
+        assert wait_for_job(store, store.job(dict(req, **change)))['state'] == 'done'
+    assert len(seen) == 1
+
+
 def test_bad_or_unsuitable_region_requests_keep_the_normal_full_result(tmp_path, monkeypatch):
     from backend import star_processing
     store = Store(tmp_path)

@@ -849,6 +849,23 @@ test('pointer release starts the last precise frame without waiting or double su
   assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
 });
 
+test('color and curve reuse a warm viewport without claiming opacity endpoints or writing cropped results',async()=>{
+  for(const [tool,param,amount] of [['color','saturation',1.51],['curve','exposure',.35]]) {
+    const h=await regionHarness(h=>{
+      h.elements.get(tool+'Enabled').checked=true;h.emit(tool+'Enabled','change');
+      h.emit('process_'+tool+'_'+param+'_range','input',amount);
+    });
+    const request=h.jobs.get('job2').request;
+    assert.equal(request.settings[tool][param],amount);
+    assert.equal(request.glowBasis,undefined);assert.equal(request.reductionBasis,undefined);
+    await h.tick(50);assert.deepEqual(h.shown,[h.view]);assert.match(h.hint(),/原像素局部/);
+    const applying=h.emit('processExecute','click');await h.flush();
+    assert.equal(h.calls.outputs.length,0);
+    await h.complete('job2');await applying;
+    assert.equal(h.calls.outputs.length,1);assert.equal(h.calls.jobs.length,2);
+  }
+});
+
 test('an unavailable region stops fast polling and still publishes the full image',async()=>{
   const h=await regionHarness();
   h.jobs.get('job2').region=null;

@@ -586,6 +586,38 @@ def test_canceling_a_full_radius_edit_keeps_the_complete_selection_for_preview_a
     np.testing.assert_allclose(patch[32:-32, 32:-32], stars.encode16(reference[147:234, 197:321]), atol=1, rtol=0)
 
 
+@pytest.mark.parametrize('encoding', ['black','gray'])
+@pytest.mark.parametrize('controls', ['color','curve','both'])
+def test_tone_preview_composes_cached_full_star_stages_at_native_scale(tmp_path, encoding, controls):
+    image = np.random.default_rng(37).uniform(.0, .05, (406, 603, 4)).astype('f4')
+    image[151:158, 218:225, :3] = [.95, .64, .23]
+    image[122:126, 375:379, :3] = [.38, .63, .97]
+    if encoding == 'gray':
+        image[..., :3] = .49 + .5*image[..., :3]
+    image[..., 3] = 1
+    image.setflags(write=False)
+    cache = processing_source({}, 'stars', encoding=encoding)
+    cache['opaque16'] = image
+    settings = dict(reduction=dict(enabled=True, strength=.35),
+                    glow=dict(enabled=True, radius=5, selection=.54, adaptive=1))
+    process_stars(image, settings, tmp_path, cache=cache, encoding=encoding)
+    prior = {k:cache[k] for k in ('reduction','glow','catalog')}
+    box = [62, 39, 514, 290]
+    if controls != 'curve':
+        settings['color'] = dict(enabled=True, saturation=1.51)
+    if controls != 'color':
+        settings['curve'] = dict(enabled=True, exposure=.32)
+    patch = preview_region(image, box, settings, tmp_path, cache, lambda: False, encoding)
+    assert patch is not None
+    assert all(cache[k] is v for k, v in prior.items())
+    exact, _ = process_stars(image, settings, tmp_path, encoding=encoding)
+    np.testing.assert_allclose(patch[..., :3], encode16(exact[39:290, 62:514, :3]), atol=1, rtol=0)
+    assert patch[0,0,3] == 0 and patch[120,135,3] == 65535
+    assert preview_region(image, box, settings, tmp_path, {}, lambda: False, encoding) is None
+    settings['reduction']['radius'] = 2.5
+    assert preview_region(image, box, settings, tmp_path, cache, lambda: False, encoding) is None
+
+
 def test_only_cached_sparse_light_gets_a_wider_transform_and_keeps_just_the_view(tmp_path, monkeypatch):
     from backend import star_processing as stars
     from scipy import fft  # warm FFT path
