@@ -413,6 +413,53 @@ test('reapplying stars after a cloud edit keeps the edited sky in the new and th
   assert.ok(h.visible(second.background.id));
 });
 
+test('a Photoshop copy suffix on the output sky does not allow duplicate enhancement after reprocessing stars',async()=>{
+  const h=harness(false),doc=h.source;
+  h.backdrop.visible=true;h.backdrop.opacity=h.backdrop.fillOpacity=100;
+  h.select(h.backdrop);
+  await h.send('detailChoose');await h.send('detailApply');
+  const group=doc.layers[1],name=group.name;
+  const duplicate=doc.duplicateLayers;
+  doc.duplicateLayers=async(layers,target)=>{
+    const ids=new Set(doc.layers.map(l=>l.id));
+    const result=await duplicate(layers,target);
+    for(const layer of doc.layers) if(!ids.has(layer.id)) layer.name+=' 拷贝';
+    return result;
+  };
+  const {root,background}=await h.host.applyStarResult({doc,source:h.original,background:h.backdrop,
+    blend:'screen',result:h.result,meta:h.meta},h.api,()=>{});
+  const sky=root.layers[1];
+  for(const item of sky.layers)item.parent=sky;
+  h.select(background);background.fillOpacity=100;
+  await assert.rejects(h.send('detailChoose'),/同类增强/);
+  assert.equal(sky.layers[0].name,name);
+  assert.equal(group.name,name);
+  assert.equal(h.requests.length,1);
+  h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+  await h.send('detailChoose');
+  assert.equal(h.requests.length,2);
+});
+
+test('a lost Linear Light band in a copied sky stops star application without archiving the original',async()=>{
+  const h=harness(false),doc=h.source;
+  h.backdrop.visible=true;h.backdrop.opacity=h.backdrop.fillOpacity=100;
+  h.select(h.backdrop);
+  await h.send('detailChoose');await h.send('detailApply');
+  const group=doc.layers[1],before=doc.layers.slice();
+  const duplicate=doc.duplicateLayers;
+  doc.duplicateLayers=async(layers,target)=>{
+    const result=await duplicate(layers,target);
+    assert.notEqual(doc.layers[0].id,group.id);
+    doc.layers[0].layers.pop();
+    return result;
+  };
+  await assert.rejects(h.host.applyStarResult({doc,source:h.original,background:h.backdrop,
+    blend:'screen',result:h.result,meta:h.meta},h.api,()=>{}),/云气增强组/);
+  assert.equal(h.operations.at(-1),'rollback');
+  assert.deepEqual(doc.layers,before);
+  assert.equal(group.layers.length,2);
+});
+
 test('a true Background can keep separate nebula and Siril groups without being unlocked',async()=>{
   const h=harness();
   h.original.isBackgroundLayer=true;

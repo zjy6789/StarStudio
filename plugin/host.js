@@ -630,6 +630,14 @@ async function copySky(doc,base,target,name) {
     const added=Array.from(parent.layers).filter(l=>!before.has(l.id));
     if(added.length!==layers.length || added.some((l,i)=>l.isClippingMask!==layers[i].isClippingMask))
       throw Error('无法保留无星底图的剪贴调整，已停止合成。');
+    // Photoshop can append a localized copy suffix. The cloud page needs
+    // the exact mode name when it encounters a newly duplicated sky.
+    for(let i=0;i<added.length-1;i++) {
+      if(!cloudGroup(layers[i])) continue;
+      if(added[i].name!==layers[i].name) added[i].name=layers[i].name;
+      if(!cloudGroup(added[i]) || added[i].layers.length!==layers[i].layers.length)
+        throw Error('无法保留云气增强组，已停止合成。');
+    }
     const bottom=added[added.length-1];
     if(bottom.allLocked) bottom.allLocked=false;
     bottom.visible=true;bottom.blendMode=constants.BlendMode.NORMAL;
