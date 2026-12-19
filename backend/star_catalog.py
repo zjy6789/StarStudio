@@ -25,35 +25,57 @@ def _worker_count(pixels, sample, threshold):
     return 4 if entry and Path(entry).resolve() in (root/path for path in guarded) else 1
 
 
-def _tile(field, threshold):
+def _tile(field, threshold, crowded=False):
+    options = {}
+    if crowded:
+        import cv2
+        # Approximate SEP's 3x3 filter. Where stellar wings merge, raise the
+        # detection floor towards the local mean. The 41px support fits the
+        # 48px overlap. Convolution keeps the original signal and flux units.
+        filtered = cv2.GaussianBlur(field, (3, 3), 0)
+        coverage = cv2.blur((filtered > threshold).astype('f4'), (81, 81))
+        if coverage.max() > .35:
+            blend = np.clip((coverage-.35)/.30, 0, 1)
+            local = cv2.blur(np.maximum(field, 0), (81, 81))
+            level = threshold+blend*np.maximum(local-threshold, 0)
+            options = dict(err=level, filter_type='conv')
+            threshold = 1.
+
     # On Windows SEP 1.4.1 uses the thread-local CRT rand() to deblend
     # overlapping stars. Each tile starts with the same fresh thread state.
     with ThreadPoolExecutor(1) as thread:
-        return thread.submit(sep.extract, field, threshold, minarea=4, segmentation_map=True).result()
+        return thread.submit(sep.extract, field, threshold, minarea=4, segmentation_map=True, **options).result()
 
 
-def _tiles(mono, threshold, size, workers, check):
+def _tiles(mono, threshold, size, workers, check, crowded):
     h, w = mono.shape
     pool = None
     pending = deque()
     try:
         if workers > 1:
             pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn'))
+        # Try the likeliest overflowing tile first. Sampling affects only the
+        # work order, never which peaks or pixels enter the sorted catalog.
+        areas = []
         for y in range(0, h, size):
+            check()
             for x in range(0, w, size):
-                check()
                 top, left = max(0, y-48), max(0, x-48)
-                field = np.ascontiguousarray(mono[top:y+size+48, left:x+size+48])
-                if field.max() <= threshold:
-                    continue
-                bounds = y, x, top, left
-                if pool is None:
-                    yield bounds, _tile(field, threshold)
-                    continue
-                pending.append((bounds, pool.submit(_tile, field, threshold)))
-                if len(pending) >= workers+1:
-                    area, future = pending.popleft()
-                    yield area, future.result()
+                sample = mono[top:y+size+48:4, left:x+size+48:4]
+                areas.append((-np.count_nonzero(sample > threshold), (y, x, top, left)))
+        for _, bounds in sorted(areas):
+            check()
+            y, x, top, left = bounds
+            field = np.ascontiguousarray(mono[top:y+size+48, left:x+size+48])
+            if field.max() <= threshold:
+                continue
+            if pool is None:
+                yield bounds, _tile(field, threshold, crowded)
+                continue
+            pending.append((bounds, pool.submit(_tile, field, threshold, crowded)))
+            if len(pending) >= workers+1:
+                area, future = pending.popleft()
+                yield area, future.result()
         for area, future in pending:
             check()
             yield area, future.result()
@@ -63,11 +85,24 @@ def _tiles(mono, threshold, size, workers, check):
 
 
 def _extract(mono, threshold, check, size=512, *, workers=1):
+    try:
+        return _catalog_tiles(mono, threshold, check, size, workers, crowded=False)
+    except Exception as error:
+        # SEP 1.4.1 exposes both limits as plain Exception. Retry the whole
+        # field once so neighbouring tiles use the same detection rule, with
+        # no changes to SEP's process-wide limits or to ordinary photographs.
+        if not str(error).startswith(('object deblending overflow:', 'internal pixel buffer full:')):
+            raise
+    check()
+    return _catalog_tiles(mono, threshold, check, size, workers, crowded=True)
+
+
+def _catalog_tiles(mono, threshold, check, size, workers, crowded):
     """Label tile interiors only. Match deblended objects by their global peak."""
     h, w = mono.shape
     labels = np.zeros((h, w), 'i4')
     parts, keys = [], []
-    for (y, x, top, left), (objects, local) in _tiles(mono, threshold, size, workers, check):
+    for (y, x, top, left), (objects, local) in _tiles(mono, threshold, size, workers, check, crowded):
         if not len(objects):
             continue
         objects['xpeak'] += left

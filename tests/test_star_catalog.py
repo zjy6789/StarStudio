@@ -210,6 +210,46 @@ def test_bright_objects_on_tile_boundaries_have_one_complete_footprint():
             np.testing.assert_array_equal(a, b)
 
 
+def test_crowded_glow_recovers_across_the_boundary_and_keeps_an_isolated_faint_star():
+    import cv2
+    import sep
+
+    # Only the right tile exceeds SEP's sub-object limit. Using a higher
+    # threshold there alone would leave the other half fused into a few stars.
+    sources = np.zeros((256, 512), 'f4')
+    group = sources[62:240:6, 172:510:6]
+    group[:] = np.random.default_rng(4).uniform(.4, .98, group.shape)
+    sources[28, 59] = .12
+    light = cv2.GaussianBlur(sources, (9, 9), 1.14)*8
+    before = light.copy()
+    limit = sep.get_sub_object_limit()
+    objects, labels = _extract(light, .012, lambda: None, size=256)
+    assert sep.get_sub_object_limit() == limit
+    assert labels[28, 59] > 0
+    peaks = labels[62:240:6, 172:510:6]
+    for part in (peaks[:, :14], peaks[:, 14:]):
+        assert np.unique(part[part > 0]).size > .70*part.size
+    assert np.median(objects['a']) < 2
+    np.testing.assert_array_equal(light, before)
+
+
+def test_catalog_checks_the_densest_tile_first_and_does_not_retry_unrelated_errors(monkeypatch):
+    import sep
+    light = np.zeros((96, 288), 'f4')
+    light[20, 20] = .2
+    light[:, 192:] = .6
+    peaks = []
+
+    def fail(field, *args, **kwargs):
+        peaks.append(float(field.max()))
+        raise RuntimeError('unrelated error')
+
+    monkeypatch.setattr(sep, 'extract', fail)
+    with pytest.raises(RuntimeError, match='unrelated error'):
+        _extract(light, .012, lambda: None, size=96)
+    assert peaks == pytest.approx([.6])
+
+
 def test_dense_catalog_is_independent_of_worker_count_and_scheduling():
     import cv2
     rng = np.random.default_rng(7)
