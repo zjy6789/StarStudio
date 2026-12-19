@@ -18,6 +18,8 @@ VERSION = json.loads((ROOT/'plugin/manifest.json').read_text(encoding='utf8'))['
 ENHANCE_MODES = ('siril', *LOCAL_MODES)
 COMMANDS = dict(info='查询可用能力和参数', doctor='只读检查本机依赖与可选引擎',
                 inspect='读取单图或目录的 RAW / TIFF 元数据',
+                stack='天空对齐堆栈，可同时另存多帧地景',
+                ground='独立地景降噪，默认固定机位不插值',
                 process='RGB16 星点 TIFF 自然缩星和亮星辉光，另存 stars.tif',
                 enhance='无星底图的银河、红色星云和气辉候选增强，或导入 Siril 明暗细节',
                 run='运行本地 JSON 工作流，批量输出星点、无星背景和合成对照',
@@ -42,6 +44,9 @@ def parser():
         p = operations.add_parser(cmd, help=help_text, description=help_text, parents=[common], allow_abbrev=False)
         if cmd == 'info':
             p.add_argument('--parameters', action='store_true', help='附加完整参数规格')
+        if cmd in ('stack','ground'):
+            from .cli_stack import arguments
+            arguments(p, cmd)
         if cmd == 'run':
             p.add_argument('input', type=Path, help='UTF-8 工作流 JSON，素材路径相对该文件')
             p.add_argument('--output', type=Path, required=True, help='全新结果目录')
@@ -103,7 +108,7 @@ def doctor():
 def execute(args, result):
     def progress(done, total):
         if args.progress:
-            unit = 'percent' if args.command == 'enhance' else 'branches' if args.command == 'run' else 'rows'
+            unit = 'percent' if args.command in ('enhance','stack','ground') else 'branches' if args.command == 'run' else 'rows'
             print(json.dumps(dict(requestId=result['requestId'], unit=unit, done=done, total=total)),
                   file=sys.stderr, flush=True)
 
@@ -113,6 +118,9 @@ def execute(args, result):
                       processEncodings=['black', 'gray'],
                       scanInput='black, upright, single, uncompressed, tagged chunky RGB16 TIFF')
         if args.parameters:
+            from .cli_stack import MODES, FORMATS
+            result['stack'] = dict(modes=MODES, formats=FORMATS, defaultMode='mean',
+                                   reference='middle', groundStart=dict(min=10,max=95,default=70,unit='%'))
             result['parameters'] = SPEC['tools']
             result['enhance'] = dict(strength=dict(min=0, max=1, default=.35, unit='ratio'),
                                      autoAlign=True, format='RGB16 TIFF', source='starless',
@@ -125,6 +133,9 @@ def execute(args, result):
         result.update(inspect_path(args.input))
         if 'unreadable_or_unsupported' in result['compatibilityIssues']:
             raise InvalidInput('部分文件不受支持或无法读取，请检查 files。')
+    elif args.command in ('stack','ground'):
+        from .cli_stack import run_stack
+        run_stack(args, result, progress)
     elif args.command == 'enhance':
         from .cli_detail import run_detail
         run_detail(args, result, progress)

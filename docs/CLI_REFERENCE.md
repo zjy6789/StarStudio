@@ -6,6 +6,8 @@
 | --- | --- |
 | info | --parameters 列出面板和后台共用的星点参数定义，含默认值、最小最大值、建议步长和单位 |
 | doctor | 报告 Python、虚拟环境、数值与读取库版本、可选引擎的发现状态。不会执行引擎或启动后台 |
+| stack INPUT... --output NEW_DIR | 天空对齐堆栈。--landscape 排除固定对齐特征。--ground 可同时输出地景 |
+| ground INPUT... --output NEW_DIR | 地景独立多帧堆栈，默认不配准、不重采样 |
 | process TIFF --encoding black 或 gray --output NEW_DIR | RGB16 星点加工，--strength 0..1 默认 0.35，--split-glow 可拆分辉光 |
 | enhance TIFF --source TIFF --output NEW_DIR | RGB16 无星底图 + 外部无星参考图。--strength 0..1 默认 0.35，--aligned-only 只检查原位置 |
 | enhance TIFF --mode MODE --output NEW_DIR | 直接增强 milkyway 银河、nebula 红色星云候选、airglow-green 绿色气辉候选、airglow-red 红色气辉候选。强度同上。同时输出灰度作用图 weights.tif |
@@ -16,7 +18,20 @@
 
 参数可放在对应子命令后。单独调用 --help 或命令 --help 发现实际支持项。每个输入和路径独立传参。入口脚本不切换工作目录。
 
-## 输入和参数
+## 天空与地景堆栈
+
+```powershell
+.\starstudio.cmd stack ".\亮场" --landscape --ground --dark ".\暗场" --bias ".\偏置" --output ".\天空与地景" --progress --json
+.\starstudio.cmd stack ".\天空组" --landscape --ground ".\地景组" --ground-mode median --format tiff32 --output ".\双层" --json
+.\starstudio.cmd ground ".\地景组" --mode sigma --align-ground --ground-start 70 --output ".\地景结果" --json
+```
+
+- 传文件或目录（仅读取当前层的 RAW 和 TIFF）。每组至少两张，不要混合 RAW 和 TIFF。--reference 可指定组内基准路径，默认自然排序中间帧。--ground 不传路径时共用天空组，独立选择时按地景组中间帧。双层要求尺寸相同。
+- --mode 可选 mean、median、sigma、maximum、minimum。默认 mean。--ground-mode 只控制双层的地景，支持前三项。--align-ground 只适合三脚架轻微偏移，--ground-start 为从上到下的百分比（10 到 95，默认 70）。取样区必须有足够固定地景。
+- --format 可选 dng、tiff16、tiff32、fits16、fits32。RAW 默认 dng，TIFF 默认 tiff32。--dark、--flat、--bias、--darkflat 均接受文件或单层目录，平暗场需配平场。只有明确已线性显影且去除黑电平的 TIFF 才可用 --linear-tiff 声明并校准。
+- --dry-run 仅检查文件选择和参数。正式输出主文件 sky 或 ground、同名 .json 及 report.json。完整记录含本机路径，请勿原样分享。双层还保存 StarStudio_ground_PS.tif 和 32 位天空副本（主文件为 32 位 TIFF 时直接复用）。两层均为线性 ProPhoto RGB。只在几何上对齐各自的对象，需手动蒙版融合。failedIndex 和 referenceIndex 均从零计。
+
+## 星点和无星底图参数
 
 读取 `info --parameters` 时，面板与 `process` 优先使用参数的 `initial`，没有该字段时取 `default`。旧版请求缺省值继续保留在 `default` 中。未传 `--glow` 时命令行关闭辉光。只有 `process`、`compare`、`benchmark` 各自帮助列出的选项可通过相应命令传入。
 

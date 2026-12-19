@@ -18,6 +18,8 @@
 
 ## 最小工作流
 
+如从成组 RAW 起步，先 inspect，核对画幅、镜头、曝光和时间。使用 stack 或 ground 的 --dry-run 检查所选组，正式执行后检查 coverageMin、coverageMax、groundResampled 及同名记录中的逐帧配准。默认整组参与，失败不会自动删帧。固定机位的双层示例见 [命令参考](CLI_REFERENCE.md)。请先显影并分离星点，再进入下方流程。
+
 已有 16 位分离图层时，先分别处理星点和无星背景。以下两条命令互不依赖。用新的输出目录，正式运行前可加 --dry-run。无 ICC 时仅在确认输入的情况下显式使用 --allow-untagged。
 
 ~~~powershell
@@ -56,4 +58,4 @@ version-comparison.tif 上排是基准、下排是新结果，每列同一强度
 - Agent 调用优先直接向项目 .venv\Scripts\python.exe 传递参数数组，入口为 tools\starstudio.py。不要把用户文件名拼入可执行的命令文本。中文路径与空格可原样作为单独参数。
 - 不请求外部服务，不覆盖输入，不开启 Photoshop，不发送按键。执行中可用 Ctrl+C。中断、参数错误或空间不足后先检查报告和输出目录，再决定是否重试。强行结束进程后可能残留临时目录，先确认来源和没有运行中的任务。
 - 已有一对无星底图和星点时，使用 [工作流 v1](WORKFLOW_SCHEMA.md) 的 run 命令。先 dry-run，再输出最多 12 组候选。读取 comparison.tif 和对应作用区域，交由摄影师选择。再次调整时使用 --reuse 复用同一版本的有效分支。
-- 当前没有 stack、separate、ps 等 CLI 指令，也没有工程写回、常驻任务、远程取消或中途断点续跑。需要 Photoshop 验证的画布性能、混合与撤销独立记录在源码的 docs/P0_NATIVE_PREVIEW.md。
+- 当前没有 separate、ps 等 CLI 指令，也没有工程写回、常驻任务、远程取消或中途断点续跑。需要 Photoshop 验证的画布性能、混合与撤销独立记录在源码的 docs/P0_NATIVE_PREVIEW.md。
