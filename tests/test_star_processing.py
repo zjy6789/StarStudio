@@ -235,6 +235,32 @@ def test_channel_layout_roundtrip_preserves_hidden_pixels_and_does_not_alias(tmp
     np.testing.assert_array_equal(original, raw)
 
 
+@pytest.mark.parametrize('channels', [3, 4])
+@pytest.mark.parametrize('encoding', ['gray', 'signed'])
+def test_corrected_star_reduction_reuses_private_decoded_frame(tmp_path, channels, encoding, monkeypatch):
+    from backend import star_processing as stars
+    image = np.random.default_rng(2).random((108, 123, channels), dtype=np.float32)
+    if channels == 4:
+        image[::3, :, 3] = 0
+    if encoding == 'signed':
+        image[..., :3] -= .5
+    image.setflags(write=False)
+    before = image.copy()
+    observed = []
+    reduce = stars.reduce_rgb
+    def track(rgb, *args, **kwargs):
+        observed.append(rgb)
+        return reduce(rgb, *args, **kwargs)
+    monkeypatch.setattr(stars, 'reduce_rgb', track)
+    output, _ = process_stars(image, {'reduction': {'enabled': True}}, tmp_path, encoding=encoding)
+    assert np.shares_memory(observed[0], output)
+    assert not np.shares_memory(image, output)
+    np.testing.assert_array_equal(image, before)
+    if channels == 4:
+        np.testing.assert_array_equal(output[..., 3], image[..., 3])
+        np.testing.assert_array_equal(output[::3], image[::3])
+
+
 def test_cancel_pixel_batches_waits_for_inflight_rows_only():
     from backend.star_processing import _pixel_blocks
     stop = threading.Event()
@@ -524,6 +550,21 @@ def test_sparse_glow_selection_survives_only_diffusion_and_strength_edits(tmp_pa
     for value, candidate in ((.35, radius), (.8, spread)):
         settings = dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=5.5, strength=2, spread=value))
         np.testing.assert_array_equal(candidate, process_stars(image, settings, tmp_path)[0])
+
+
+def test_gray_manual_glow_reuses_sparse_selection_on_radius_change(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    image = np.full((213, 174, 4), .5, np.float32)
+    image[..., 3] = 1
+    image[3::7, 12::19, :3] = [.98, .77, .62]
+    cache = {}
+    glow = dict(enabled=True, radius=1)
+    process_stars(image, dict(glow=glow), tmp_path, cache=cache, encoding='gray')
+    glow['radius'] = 3
+    expected, _ = process_stars(image, dict(glow=glow), tmp_path, encoding='gray')
+    monkeypatch.setattr(stars, 'glow_source', lambda *a, **kw: pytest.fail('selection was not reused'))
+    actual, _ = process_stars(image, dict(glow=glow), tmp_path, cache=cache, encoding='gray')
+    np.testing.assert_array_equal(actual, expected)
 
 
 def test_dense_glow_selection_does_not_keep_a_second_image(tmp_path):

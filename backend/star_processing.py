@@ -296,6 +296,12 @@ def _pixel_blocks(shape, block_pixels, block, canceled, *, parallel_at=1_000_000
                 list(executor.map(block, (slice(y, y+step) for y in starts[i:i+workers])))
 
 
+def _packed_rows(pixels):
+    # Flattening the two spatial axes must remain a view. RGB channels of
+    # packed RGBA still qualify although the alpha gaps prevent C continuity.
+    return pixels.strides[0] == pixels.shape[1]*pixels.strides[1]
+
+
 def reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled=lambda: False, *, dim=0., bright=0.):
     """Skip only exact identity gains. Keep dense fields on the vector path."""
     if not amount:
@@ -304,7 +310,7 @@ def reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled=lambda: Fa
     def block(area):
         luma, target, pixels = lum[area], eroded[area], rgb[area]
         active = (luma > threshold) & (target != luma)
-        if pixels.flags.c_contiguous and np.count_nonzero(active) < .2*luma.size:
+        if _packed_rows(pixels) and np.count_nonzero(active) < .2*luma.size:
             idx = np.flatnonzero(active)
             gain = _reduction_gain(luma.ravel()[idx], target.ravel()[idx], amount, threshold, protect, dim, bright)
             pixels.reshape(-1, pixels.shape[-1])[idx] *= gain[:, None]
@@ -331,7 +337,7 @@ def glow_source(rgb, lower, upper, softness, alpha=None, canceled=lambda: False,
                 if pixels.shape[2] == 3 else pixels[..., 0])
         # Match the order of the soft-knee operations at the float32 boundary.
         active = peak-lower+softness > 0
-        if pixels.flags.c_contiguous and np.count_nonzero(active) < .2*peak.size:
+        if _packed_rows(pixels) and np.count_nonzero(active) < .2*peak.size:
             ids = np.flatnonzero(active)
             flat = pixels.reshape(-1, pixels.shape[-1])
             selected = flat[ids]*weights(peak.ravel()[ids])[:, None]
@@ -1020,7 +1026,12 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         _adaptive_halo(image, glow, _glow_key(settings, scale), cache, canceled)
     alpha = image[..., n:] if image.shape[2] != n else None
     rgba = image.shape[2] == 4 and image.dtype == np.float32
-    rgb = cv2.cvtColor(image, cv2.COLOR_RGBA2RGB) if rgba else image[..., :n].copy()
+    if encoding != 'black':
+        # The correction is already decoded into our private output frame.
+        # Keep its alpha intact and restore the signed part from original.
+        rgb = image[..., :n]
+    else:
+        rgb = cv2.cvtColor(image, cv2.COLOR_RGBA2RGB) if rgba else image[..., :n].copy()
     opaque = verified or alpha is None or np.all(alpha == 1)
     if not opaque:
         visible = alpha[..., 0] > 0
