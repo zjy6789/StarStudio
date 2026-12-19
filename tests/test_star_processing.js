@@ -104,7 +104,7 @@ function processingHarness(setupOverrides={}) {
     calls.applied??=[];calls.applied.push({source:source.id,background:background?.id,previous});
     return {layer,root:layer};
   };
-  const harness={elements,timers,calls,values,jobs,images,doc,host,layers,cancelDelayed:false,createGate:null,pollGate:null};
+  const harness={elements,timers,calls,values,jobs,images,doc,host,layers,api,cancelDelayed:false,createGate:null,pollGate:null};
   async function api(path,body,binary,method='GET') {
     calls.api??=[];calls.api.push({path,method:body!==undefined?'POST':method});
     if(path==='/images' || path==='/star-sources') {const id='input'+(++imageID);images.add(id);return {id};}
@@ -1728,6 +1728,40 @@ test('source switch shows new original immediately and deletes stale result and 
   h.finish('job2');await h.tick(150);assert.deepEqual(h.calls.unsafeDeletes,[]);
 });
 
+for(const page of ['process','background']) test('closing a finished preview frees both full frames without another edit on '+page,async()=>{
+  let current='process';
+  const h=processingHarness({currentPage:()=>current});
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  assert.equal(h.images.size,2);
+  if(page!==current) {current=page;h.ui.pageChanged();await h.flush();}
+  assert.equal(h.images.size,2,'page switches alone should preserve the preview');
+  await h.host.app.documents.find(d=>d.id===90).closeWithoutSaving();
+  h.ui.forgetClosedPreview();await h.flush();
+  assert.deepEqual(h.calls.deleted,['resultjob1','input1']);
+  assert.equal(h.images.size,0);assert.equal(h.ui.previewDocumentID(),undefined);
+  assert.equal(h.calls.jobs.length,1);
+  assert.deepEqual(h.calls.unsafeDeletes,[]);
+});
+
+test('late cleanup after a tab closes cannot release the next session or force its upload to wait',async()=>{
+  const gate=deferred();
+  const h=processingHarness({api:async(path,body,binary,method)=>{
+    if(path==='/images/resultjob1' && method==='DELETE') await gate.promise;
+    return h.api(path,body,binary,method);
+  }});
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  await h.host.app.documents.find(d=>d.id===90).closeWithoutSaving();
+  h.ui.forgetClosedPreview();
+  h.start(13);await h.tick(180);
+  assert.equal(h.calls.jobs[1].request.image,'input2');
+  gate.resolve();await h.flush();
+  assert.deepEqual(h.calls.deleted,['resultjob1','input1']);
+  assert.deepEqual(h.calls.unsafeDeletes,[]);
+  h.finish('job2');await h.tick(150);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  assert.deepEqual([...h.images],['input2','resultjob2']);
+});
+
 test('closing a preview drops a late job even before the next document poll and only explicit confirmation reopens it',async()=>{
   for(const polled of [true,false]) {
     const h=processingHarness();await h.enableGlow();
@@ -1741,6 +1775,8 @@ test('closing a preview drops a late job even before the next document poll and 
     h.finish('job1');await h.tick(150);await h.tick(180);
     assert.equal(h.calls.native.length,count);assert.equal(h.ui.previewDocumentID(),undefined);
     assert.equal(h.images.has('resultjob1'),false);
+    assert.equal(h.images.has('input1'),false);
+    assert.deepEqual(h.calls.unsafeDeletes,[]);
     assert.equal(h.calls.jobs.length,1);
     h.emit('process_glow_strength_range','input',.7);await h.tick(180);
     assert.equal(h.ui.previewDocumentID(),undefined);assert.equal(h.calls.jobs.length,1);

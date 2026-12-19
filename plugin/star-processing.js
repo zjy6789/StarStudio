@@ -653,6 +653,11 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     previewState=null;confirmed=null;displayed=null;desired=null;warming=null;quickPending=null;
     selectionError=null;compositionError=null;
     clearPending();cancel();previewLocation();previewHint();updateActions();
+    // No slider or page change may follow a closed tab. Release the worker's
+    // full frames once its last reader exits, unless a new session needs them.
+    const release=()=>{if(!desired && !applyTarget && !worker) clearImages();};
+    if(worker) worker.then(release,release);
+    else release();
   }
   function updateActions(busy=false) {
     const selected=value('processSource')!=null,active=!!confirmed;
@@ -668,8 +673,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     forgetClosedPreview();
   }
   async function clearImages() {
+    const input=meta,output=last;
+    meta=null;last=null;
     await nativeQueue;
-    await remove(last?.result.image);await remove(meta?.id,meta?.path);last=null;meta=null;
+    await remove(output?.result.image);await remove(input?.id,input?.path);
   }
   function starRequest(target) {
     const request={op:'processStars',image:meta.id,settings:target.options,preview:false,scale:1,starEncoding:target.info.starEncoding,resident:true};

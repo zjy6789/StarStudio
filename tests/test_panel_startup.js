@@ -131,6 +131,14 @@ test('ongoing stack cancellation remains visible while a running read finishes',
   await pending;
 });
 
+test('the existing document timer notices a closed star preview from the cloud page too',async()=>{
+  const h=panel();await h.settle();await h.emit('backgroundTab');
+  h.previewID=90;
+  const checks=h.previewChecks || 0;
+  await h.tick(800);
+  assert.equal(h.previewChecks,checks+1);
+});
+
 test('hiding the panel leaves processing and ignores document changes until shown again',async()=>{
   const h=panel();await h.settle();await h.emit('processTab');
   await h.tick(800);

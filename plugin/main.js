@@ -248,7 +248,7 @@ function syncLayers() {
   if (!panelVisible || busy || processUI?.isModalBusy() || frameUI?.isRendering()) return;
   try {
     if(frameUI?.checkPreview())documentSnapshot=null;
-    if(currentPage==='process') processUI?.forgetClosedPreview();
+    if(currentPage==='process' || processUI?.previewDocumentID()!=null) processUI?.forgetClosedPreview();
     const detailTab=detailUI?.previewDocumentID();
     if(detailTab!=null && !host.app.documents.some(d=>d.id===detailTab)) detailUI.updateActions();
     const next=snapshot(), old=documentSnapshot;
