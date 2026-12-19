@@ -5,12 +5,57 @@ const extensions=['arw','cr2','cr3','nef','nrw','raf','orf','rw2','pef','srw','d
 
 function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   let selection=null, strokes=[], drawing=null, activeJob=null, quality=null;
+  let groundSelection=null,groundView=false;
   let originalPaths=[],failedFile=null,reportResult=null;
   const calibration={dark:[],flat:[],bias:[],darkflat:[]};
   const modes=['mean','median','sigma','maximum','minimum'], formats=['dng','tiff16','tiff32','fits16','fits32'];
   const intents=[['stackMeanIntent',0],['stackRejectIntent',2]], outputs=[['stackRawGoal',0],['stackPluginGoal',2],['stackAstroGoal',4]];
-  for(const id of ['stackMode','stackScene']) $(id).selectedIndex=0;
+  for(const id of ['stackMode','stackScene','stackTarget','groundMode']) $(id).selectedIndex=0;
   $('stackFormat').selectedIndex=0;
+  const target=()=>['sky','ground','both'][$('stackTarget').selectedIndex];
+  const adjusting=()=>target()!=='sky' && $('groundAlign').checked;
+  const showGround=()=>target()==='ground' || (target()==='both' && adjusting() && groundView);
+  function showTarget() {
+    const both=target()==='both',terrain=target()==='ground';
+    drawing=null;
+    $('groundSettings').classList.toggle('expanded',terrain || both);
+    $('groundSeparate').classList.toggle('stackHidden',!both);
+    $('groundAdjust').classList.toggle('stackHidden',!adjusting());
+    $('groundView').classList.toggle('stackHidden',!both);
+    $('groundView').textContent=showGround()?'返回天空蒙版':'查看地景范围';
+    $('groundStartValue').textContent=$('groundStart').value+'%';
+    $('groundHint').textContent=(adjusting()?'只校正小幅偏移。':'固定机位按原位置叠加。')+
+      (both?'两组共用校准场。另存 32 位地景并在 PS 隐藏，添加蒙版后显示。':'天空随时间移动，地景结果中的星点可能拖花。');
+    $('groundSummary').textContent=groundSelection?groundSelection.paths.length+' 张独立地景 · 基准 '+groundSelection.name:'默认共用天空素材与基准帧。';
+    $('stackFiles').textContent=both?'选择天空照片…':'选择照片…';
+    $('stackPurposeLabel').textContent=both?'天空堆栈目的':'堆栈目的';
+    $('skyScene').classList.toggle('stackHidden',terrain);
+    $('skyMaskTools').classList.toggle('stackHidden',showGround());
+    $('referenceGroundOptions').classList.toggle('stackHidden',both || terrain);
+    if(selection)$('stackReference').src=(both && showGround() && groundSelection || selection).preview;
+    overlay();modeHint();
+  }
+  $('stackTarget').addEventListener('change',()=>{groundView=adjusting();showTarget();});
+  $('groundAlign').addEventListener('change',()=>{groundView=adjusting();showTarget();});
+  $('groundView').addEventListener('click',()=>{groundView=!groundView;showTarget();});
+  $('groundStart').addEventListener('input',()=>{
+    $('groundStartValue').textContent=$('groundStart').value+'%';
+    if(!showGround()){groundView=true;showTarget();}else overlay();
+  });
+  async function selectGround(entries) {
+    if(!entries?.length)return;
+    const paths=entries.filter(e=>e.isFile && extensions.includes(e.name.split('.').pop().toLowerCase())).map(e=>e.nativePath);
+    if(paths.length<2)throw new Error('请选择至少两张地景照片。');
+    const next=await job({op:'stackInspect',paths});
+    if(selection && (next.width!==selection.width || next.height!==selection.height))
+      throw new Error('天空和地景尺寸不同，请分别堆栈后再调整构图。');
+    groundSelection=next;groundView=adjusting();showTarget();
+  }
+  $('groundFiles').addEventListener('click',()=>run(async()=>selectGround(await fs.getFileForOpening({allowMultiple:true,types:extensions}))));
+  $('groundFolder').addEventListener('click',()=>run(async()=>{
+    const folder=await fs.getFolder();if(folder)await selectGround(await folder.getEntries());
+  }));
+  $('groundReset').addEventListener('click',()=>{groundSelection=null;showTarget();});
   function updateActions(busy=false) {
     $('stackExecute').disabled=busy || !selection;
     $('stackCancel').disabled=!activeJob;
@@ -22,6 +67,8 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     $('stackExcludeFailed').disabled=busy || !failedFile || !selection || selection.paths.length<3;
     $('stackRestoreFrames').disabled=busy || !selection || originalPaths.length===selection.paths.length;
     $('stackReferenceChoice').disabled=busy || !selection;
+    for(const id of ['stackTarget','groundFiles','groundFolder','groundAlign','groundMode','groundStart','groundView','groundReset'])
+      $(id).disabled=busy || (!selection && (id==='groundFiles' || id==='groundFolder'));
     for(const id of ['stackFiles','stackFolder','stackMode','stackAdvancedOptions','stackScene','stackFormat','stackLinearTiff','stackReferenceGround',...intents.map(x=>x[0]),...outputs.map(x=>x[0])]) $(id).disabled=busy;
     for(const kind of Object.keys(calibration)) {
       const prefix='stack'+kind[0].toUpperCase()+kind.slice(1);
@@ -43,8 +90,10 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   function showQuality(result) {
     reportResult=result;
     quality=result.quality || null;
-    $('stackQualitySummary').textContent='基准：'+result.reference+'；基准帧RMS=0只表示自身对齐，不代表最佳质量。';
-    $('stackQualityRows').textContent=records(result.alignment);
+    $('stackQualitySummary').textContent='基准：'+result.reference+(result.resampling==='none'?' · 固定像素，无重采样。':'；基准帧RMS=0只表示自身对齐，不代表最佳质量。');
+    $('stackQualityRows').textContent=(result.resampling==='none'?'地景 · '+result.frames+' 帧':records(result.alignment))+
+      (result.ground?'\n地景 · '+result.ground.frames+' 帧，重采样 '+result.ground.resampledFrames+' 帧'+
+        (result.ground.alignGround?'\n'+records(result.ground.alignment):''):'');
     if(!quality) {
       $('stackCoverageHint').textContent='当前组件没有返回完整覆盖报告；已保存的堆栈不受影响，请更新后台组件。';return;
     }
@@ -157,7 +206,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
       '实际模式：均值。逐张累积，用于普通降噪，不自动排除偶发亮线。',
       '当前高级模式：中位数。逐像素取中位数，使用磁盘缓存；可改回上方普通降噪。',
       '实际模式：Sigma 裁剪均值。可能同时排除飞机、卫星和想保留的流星；效果依赖帧数与内容，少量素材优先均值，不替你决定拍摄目标或静默丢帧。',
-      '当前高级模式：最大值。仍先对齐星点，不是星轨合成；可改回上方普通降噪。',
+      target()==='ground'?'当前高级模式：逐像素取最大值。':'当前高级模式：最大值。仍先对齐星点，不是星轨合成；可改回上方普通降噪。',
       '当前高级模式：最小值。逐像素取最小值，用于特殊目标；普通降噪优先均值。'
     ][selected];
     cacheHint();
@@ -166,6 +215,12 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   function overlay() {
     if(!selection) {$('stackMask').removeAttribute('src');return;}
     const w=selection.width,h=selection.height;
+    if(showGround()){
+      const y=h*Number($('groundStart').value)/100;
+      if(!adjusting())$('stackMask').removeAttribute('src');
+      else $('stackMask').src='data:image/svg+xml;base64,'+btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+w+' '+h+'" width="1280" height="'+Math.round(1280*h/w)+'"><rect y="'+y+'" width="'+w+'" height="'+(h-y)+'" fill="#00c8dc" opacity=".18"/><path d="M0 '+y+' H'+w+'" stroke="#00e5fb" stroke-width="'+w/400+'"/></svg>');
+      return;
+    }
     const paths=strokes.map(s=>'<polyline points="'+s.points.map(p=>(p[0]*w).toFixed(1)+','+(p[1]*h).toFixed(1)).join(' ')+'" stroke-width="'+(s.radius*2*Math.max(w,h))+'"/>').join('');
     const dots=strokes.map(s=>s.points.length===1?'<circle cx="'+s.points[0][0]*w+'" cy="'+s.points[0][1]*h+'" r="'+s.radius*Math.max(w,h)+'" fill="#ff574b"/>':'').join('');
     $('stackMask').src='data:image/svg+xml;base64,'+btoa('<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="'+Math.round(1280*h/w)+'" viewBox="0 0 '+w+' '+h+'"><g opacity=".45" stroke="#ff574b" fill="none" stroke-linecap="round" stroke-linejoin="round">'+paths+dots+'</g></svg>');
@@ -175,7 +230,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     if(reference && next.paths[next.reference]!==reference)throw new Error('后台未采用指定基准；请更新处理组件后重试，原输入保持不变。');
     const previous=selection?.paths[selection.reference];
     selection=next;
-    if(reset)originalPaths=selection.paths.slice();
+    if(reset){originalPaths=selection.paths.slice();groundSelection=null;}
     if(reset || previous!==selection.paths[selection.reference]){strokes=[];drawing=null;}
     clearQuality();
     clearFailure();overlay();
@@ -187,7 +242,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     $('stackReferenceChoice').selectedIndex=selection.reference;
     const excluded=originalPaths.filter(path=>!selection.paths.includes(path));
     $('stackExcludedHint').textContent=excluded.length?'已排除 '+excluded.length+' 张：'+excluded.map(p=>p.split(/[\\/]/).pop()).join('、')+'。原文件保留，可撤回。':'';
-    cacheHint();updateActions();
+    showTarget();updateActions();
   }
   async function select(entries) {
     const paths=entries.filter(e=>e.isFile && extensions.includes(e.name.split('.').pop().toLowerCase())).map(e=>e.nativePath);
@@ -233,7 +288,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     return [(event.clientX-rect.left-(rect.width-width)/2)/width,(event.clientY-rect.top-(rect.height-height)/2)/height];
   }
   $('stackMask').addEventListener('mousedown',event=>{
-    if(!selection || !$('stackPaint').checked || activeJob) return;
+    if(!selection || showGround() || !$('stackPaint').checked || activeJob) return;
     const p=position(event);
     if(p.some(v=>v<0 || v>1)) return;
     const rect=$('stackMask').getBoundingClientRect();
@@ -256,7 +311,12 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     if(!selection) throw new Error('请先选择照片。');
     if(calibration.darkflat.length && !calibration.flat.length) throw new Error('平暗场用于校准平场；请选择平场或清除平暗场。');
     const format=formats[$('stackFormat').selectedIndex],extension=format==='dng'?'dng':format.startsWith('fits')?'fit':'tif';
-    const layered=$('stackReferenceGround').checked;
+    const both=target()==='both',terrain=target()==='ground';
+    const layered=both || (!terrain && $('stackReferenceGround').checked);
+    const alignment=adjusting()?{alignGround:true,groundStart:Number($('groundStart').value)/100}:{};
+    const fields=both?{target:'both',ground:{mode:modes[$('groundMode').selectedIndex],
+      ...(groundSelection?{paths:groundSelection.paths}:{}),...alignment}}
+      :terrain?{target:'ground',...alignment}:layered?{referenceGround:true}:{};
     let folder,file,opening,reference,result;
     try {
     if(layered) {
@@ -265,9 +325,9 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
       folder=await parent.createFolder('StarStudio_stack_'+Date.now());
       file=await folder.createFile('StarStudio_stack.'+extension,{overwrite:false});
       opening=format==='tiff32'?file:await folder.createFile('StarStudio_sky_PS.tif',{overwrite:false});
-      reference=await folder.createFile('StarStudio_reference_ground.tif',{overwrite:false});
+      reference=await folder.createFile(both?'StarStudio_ground_PS.tif':'StarStudio_reference_ground.tif',{overwrite:false});
     } else {
-      file=await fs.getFileForSaving('StarStudio_stack.'+extension,{types:[extension]});
+      file=await fs.getFileForSaving((terrain?'StarStudio_ground.':'StarStudio_stack.')+extension,{types:[extension]});
       if(!file)return;opening=file;
     }
     if(format.startsWith('fits') && !layered) {
@@ -277,9 +337,9 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
       clearQuality();
       clearFailure();
       result=await job({op:'stack',paths:selection.paths,reference:selection.paths[selection.reference],mode:modes[$('stackMode').selectedIndex],qualityReport:true,
-        landscape:$('stackScene').selectedIndex===1,mask:strokes,format,output:file.nativePath,
+        landscape:!terrain && $('stackScene').selectedIndex===1,mask:terrain?[]:strokes,format,output:file.nativePath,
         calibration:{...calibration,linearTiff:$('stackLinearTiff').checked},
-        photoshopOutput:opening.nativePath,...(layered?{referenceGround:true}:{})},id=>{activeJob=id;updateActions(true);});
+        photoshopOutput:opening.nativePath,...fields},id=>{activeJob=id;updateActions(true);});
     } catch(error) {
       if(error.failedFile && selection.paths.includes(error.failedFile)) {
         failedFile=error.failedFile;
@@ -295,7 +355,10 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
       throw error;
     } finally {activeJob=null;updateActions(true);}
     showQuality(result);
-    if(layered && (!result.layers || result.layers.depth!==32 || result.layers.referenceResampled!==false))
+    if(terrain && result.target!=='ground')throw new Error('后台没有确认地景堆栈，请确认后台版本与面板一致。');
+    if(layered && (!result.layers || result.layers.depth!==32 || (both?
+      result.target!=='both' || result.layers.referenceFrames!==(groundSelection || selection).paths.length || result.ground?.frames!==result.layers.referenceFrames
+      :result.layers.referenceResampled!==false)))
       throw new Error('主文件可能已保存于 '+folder.nativePath+'；分层输出记录不完整，请重新打开面板并确认使用新版后台组件。');
     onSaved(layered?opening:file,layered?'tiff32':format);
     status('堆栈已保存，正在 Photoshop 中打开…');
@@ -305,7 +368,10 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
       catch(error){throw new Error('堆栈与分层素材已保存于 '+folder.nativePath+'；PS分层打开未完成：'+error.message);}
       try {onLayeredOpened(opened.doc);}
       catch(error){throw new Error('分层文档已创建，面板状态更新未完成；文件保留于 '+folder.nativePath+'：'+error.message);}
-      status('已保存 '+result.frames+' 帧堆栈与32位分层素材：'+folder.nativePath+'。\nPS已打开天空与隐藏的单帧参考地景。显示参考层并添加蒙版融合；参考层没有多帧降噪。请另存PSD以保留图层。'+(opened.cleanupWarning?'\n'+opened.cleanupWarning:'')+(result.calibration?.warnings?.length?'\n校准提示：'+result.calibration.warnings.join('\n'):''));
+      const layers=both?'天空 '+result.frames+' 帧，隐藏的地景 '+result.ground.frames+' 帧。显示地景并添加蒙版融合。'
+        :'PS已打开天空与隐藏的单帧参考地景。显示参考层并添加蒙版融合；参考层没有多帧降噪。';
+      const warnings=[...new Set([...(result.calibration?.warnings || []),...(result.ground?.calibration?.warnings || [])])];
+      status('已保存 '+result.frames+' 帧堆栈与32位分层素材：'+folder.nativePath+'。\n'+layers+'请另存PSD以保留图层。'+(opened.cleanupWarning?'\n'+opened.cleanupWarning:'')+(warnings.length?'\n校准提示：'+warnings.join('\n'):''));
       return;
     }
     await host.core.executeAsModal(async()=>{
@@ -314,7 +380,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     },{commandName:'打开 Star Studio 堆栈结果'});
     status('已保存并打开 '+result.frames+' 帧堆栈 · '+result.seconds+' 秒。'+(format.startsWith('fits')?'\nFITS 已保存；Photoshop 通过临时 32 位 TIFF 打开完整浮点结果，后续编辑请另存 PSD/TIFF。':'')+(result.encoding.scale!==1?'\n16 位输出缩放比例：'+result.encoding.scale.toFixed(5)+'；见同名 JSON 记录。':'')+(result.encoding.clipped?'\n16 位 TIFF 将 '+result.encoding.clipped+' 个负通道值截为 0；保留完整浮点数据请使用 DNG 或 32 位格式。':'')+(result.calibration?.warnings?.length?'\n校准提示：'+result.calibration.warnings.join('\n'):'')+(result.encoding.quantizationStep?'\n16 位 FITS 量化步长：'+result.encoding.quantizationStep.toExponential(4)+'。':''));
   }));
-  calibrationHint();modeHint();formatHint();updateActions();
+  calibrationHint();showTarget();formatHint();updateActions();
   return {updateActions};
 }
 module.exports={setup};

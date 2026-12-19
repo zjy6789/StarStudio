@@ -49,10 +49,17 @@ function nativeHost() {
     BlendMode:{NORMAL:'normal'},ElementPlacement:{PLACEBEFORE:'before'}}};
   const context={module:{exports:{}},require:name=>name==='photoshop'?photoshop:{storage:{localFileSystem:storage}}};
   vm.runInNewContext(fs.readFileSync('plugin/host.js','utf8'),context);
-  h.app=app;h.folder=folder;h.run=()=>context.module.exports.openStackLayers(file('sky'),file('reference'),
-    {shape:[10,20,3],frames:3,layers:{profile:h.profile}});
+  h.app=app;h.folder=folder;h.run=(target='sky')=>context.module.exports.openStackLayers(file('sky'),file('reference'),
+    {shape:[10,20,3],target,frames:3,layers:{profile:h.profile,referenceFrames:target==='both'?5:1}});
   return h;
 }
+
+test('a true ground stack is a separate hidden editable layer and only the owned copies close',async()=>{
+  const h=nativeHost();const {doc}=await h.run('both');
+  assert.equal(doc.layers.length,2);assert.equal(doc.layers[0].visible,false);
+  assert.match(doc.layers[0].name,/地景.*5帧独立堆栈/);assert.match(doc.layers[1].name,/天空.*3帧/);
+  assert.equal(h.closed.length,2);assert.ok(h.app.documents.includes(h.retained));
+});
 
 test('layered output retains full-size float inputs and produces an isolated two-layer document',async()=>{
   const h=nativeHost(),result=await h.run(),doc=result.doc;

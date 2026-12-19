@@ -248,6 +248,51 @@ function resultFolder(h) {
   return folder;
 }
 
+test('independent ground skips star mask and never requests the legacy reference layer',async()=>{
+  const h=panel();await h.select();
+  h.get('stackTarget').selectedIndex=1;h.emit('stackTarget','change');
+  h.get('stackReferenceGround').checked=true;
+  h.get('stackScene').selectedIndex=1;h.get('stackPaint').checked=true;
+  h.get('groundAlign').checked=true;h.emit('groundAlign','change');
+  h.get('groundStart').value='78';h.emit('groundStart','input');
+  assert.match(Buffer.from(h.get('stackMask').src.split(',')[1],'base64').toString(),/y="390"/);
+  h.result={target:'ground',resampling:'none'};
+  await h.execute();
+  const req=h.calls.jobs.at(-1);
+  assert.equal(req.target,'ground');assert.equal(req.landscape,false);assert.deepEqual(req.mask,[]);
+  assert.equal(req.referenceGround,undefined);assert.equal(req.groundStart,.78);assert.equal(req.alignGround,true);
+  assert.equal(h.calls.save.at(-1).name,'StarStudio_ground.dng');assert.equal(h.calls.open.length,1);
+  h.result={};await assert.rejects(h.execute(),/没有确认地景/);
+  assert.equal(h.calls.open.length,1);
+});
+
+test('two independent sets use distinct modes, clear the ground files on a fresh sky, and require paired metadata',async()=>{
+  const h=panel();await h.select();h.get('stackTarget').selectedIndex=2;h.emit('stackTarget','change');
+  h.files=[file('terrain1.nef'),file('terrain2.nef'),file('other.txt')];await h.emit('groundFiles');
+  assert.match(h.get('groundSummary').textContent,/2 张/);
+  h.get('groundMode').selectedIndex=2;
+  h.result={target:'both',ground:{frames:2,resampledFrames:0},layers:{depth:32,referenceFrames:2,referenceResampled:false}};
+  resultFolder(h);await h.execute();
+  const req=h.calls.jobs.at(-1);
+  assert.deepEqual(req.ground,{paths:h.files.slice(0,2).map(e=>e.nativePath),mode:'sigma'});
+  assert.equal(req.mode,'mean');assert.equal(req.target,'both');assert.equal(req.referenceGround,undefined);
+  assert.equal(h.calls.layered[0][1].name,'StarStudio_ground_PS.tif');
+  assert.match(h.calls.status.at(-1).message,/地景 2 帧/);
+  h.files=[file('new1.nef'),file('new2.nef'),file('new3.nef')];await h.select();
+  assert.match(h.get('groundSummary').textContent,/共用/);
+  resultFolder(h);await assert.rejects(h.execute(),/分层输出记录不完整/);
+  assert.equal(h.calls.jobs.at(-1).ground.paths,undefined);assert.equal(h.calls.layered.length,1);
+});
+
+test('cancel or invalid independent folder preserves the last inspected set',async()=>{
+  const h=panel();await h.select();h.get('stackTarget').selectedIndex=2;h.emit('stackTarget','change');
+  h.folder={getEntries:async()=>[file('ground1.nef'),file('ground2.nef')]};
+  await h.emit('groundFolder');h.files=null;await h.emit('groundFiles');
+  h.inspected.width=900;await assert.rejects(h.emit('groundFolder'),/尺寸不同/);
+  assert.match(h.get('groundSummary').textContent,/2 张/);h.emit('groundReset');
+  assert.match(h.get('groundSummary').textContent,/共用/);
+});
+
 for(const [index,format] of ['dng','tiff16','tiff32','fits16','fits32'].entries()) {
   test(`${format} reference output retains master choice and opens float layers without ACR`,async()=>{
     const h=panel();await h.select();const folder=resultFolder(h);h.get('stackFormat').selectedIndex=index;

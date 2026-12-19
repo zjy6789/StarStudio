@@ -842,7 +842,8 @@ async function openStackLayers(skyFile,referenceFile,summary) {
           if(input.width!==summary.shape[1] || input.height!==summary.shape[0] || input.bitsPerChannel!==constants.BitsPerChannelType.THIRTYTWO || input.mode!==constants.DocumentMode.RGB || input.colorProfileName!==summary.layers.profile)
             throw new Error('堆栈分层输入尺寸、32位或线性颜色配置不符。');
         }
-        doc=await opened[0].duplicate('Star Studio · 天空与参考地景',true);
+        const stacked=summary.target==='both';
+        doc=await opened[0].duplicate(stacked?'Star Studio · 天空与地景堆栈':'Star Studio · 天空与参考地景',true);
         app.activeDocument=doc;
         if(doc.layers[0].isBackgroundLayer) {
           const promoted=await action.batchPlay([{_obj:'set',_target:[{_ref:'layer',_property:'background'},{_ref:'document',_id:doc.id}],to:{_obj:'layer'},_options:{dialogOptions:'dontDisplay'}}],{});
@@ -850,7 +851,8 @@ async function openStackLayers(skyFile,referenceFile,summary) {
         }
         const sky=doc.layers[0];sky.name='天空 · '+summary.frames+'帧对齐堆栈';sky.visible=true;
         const reference=await opened[1].layers[0].duplicate(doc);
-        reference.name='参考地景 · 中间单帧（未对齐，未堆栈降噪）';reference.visible=false;
+        reference.name=stacked?'地景 · '+summary.layers.referenceFrames+'帧独立堆栈':'参考地景 · 基准单帧（未对齐，未堆栈降噪）';
+        reference.visible=false;
         reference.opacity=100;reference.blendMode=constants.BlendMode.NORMAL;
         reference.move(sky,constants.ElementPlacement.PLACEBEFORE);
         app.activeDocument=doc;
@@ -863,7 +865,7 @@ async function openStackLayers(skyFile,referenceFile,summary) {
         if(complete)app.activeDocument=doc;
         else if(previous && app.documents.some(d=>d.id===previous.id))app.activeDocument=previous;
       }
-    },{commandName:'打开天空与参考地景分层'});
+    },{commandName:'打开天空与地景分层'});
   } catch(e) {error=e;}
   finally {
     if(folder)try {

@@ -215,6 +215,9 @@
   </div>
 </section>
 <section id="stackPage" class="page active" role="tabpanel">
+  <div class="row"><label>处理对象</label><sp-picker id="stackTarget"><sp-menu>
+    <sp-menu-item>天空</sp-menu-item><sp-menu-item>地景降噪</sp-menu-item><sp-menu-item>天空与地景分别堆栈</sp-menu-item>
+  </sp-menu></sp-picker></div>
   <div class="row"><button id="stackFiles">选择照片…</button><button id="stackFolder">选择文件夹…</button></div>
   <div id="stackSummary" class="hint">支持 RAW、TIFF、PNG、JPEG；无需打开原始素材。</div>
   <div id="stackNames" class="muted"></div>
@@ -223,6 +226,22 @@
   <div id="stackFailedHint" class="hint"></div>
   <div class="row"><button id="stackExcludeFailed" disabled>排除失败帧并重新读取</button><button id="stackRestoreFrames" disabled>撤回全部排除</button></div>
   <div id="stackExcludedHint" class="muted"></div>
+  <div id="groundSettings" class="collapsed">
+    <div id="groundSeparate" class="groundSection">
+      <div class="row"><button id="groundFiles">另选地景…</button><button id="groundFolder">地景文件夹…</button><button id="groundReset">同组</button></div>
+      <div id="groundSummary" class="hint">默认共用天空素材与基准帧。</div>
+      <div class="row"><label>地景降噪</label><sp-picker id="groundMode"><sp-menu>
+        <sp-menu-item>均值</sp-menu-item><sp-menu-item>中位数</sp-menu-item><sp-menu-item>Sigma 裁剪均值</sp-menu-item>
+      </sp-menu></sp-picker></div>
+    </div>
+    <label class="processCompare"><input id="groundAlign" type="checkbox">校正轻微三脚架位移</label>
+    <div id="groundAdjust" class="groundSection">
+      <div class="row"><label>地景起点</label><input id="groundStart" type="range" min="10" max="95" value="70"><span id="groundStartValue">70%</span></div>
+      <div class="hint">从顶部量起，仅使用此线以下的纹理配准。避开星空、树枝和水面。</div>
+      <button id="groundView">查看地景范围</button>
+    </div>
+    <div id="groundHint" class="hint"></div>
+  </div>
   <button id="stackCalibrationOptions" class="disclosure">校准场（可选） ▾</button>
   <div id="stackCalibrationSettings" class="collapsed">
     <div class="calibrationRow"><label>暗场</label><button id="stackDarkFiles">选择文件…</button><button id="stackDarkFolder">文件夹…</button><button id="stackDarkClear">清除</button><span id="stackDarkSummary" class="muted">未使用</span></div>
@@ -234,14 +253,18 @@
     <label id="stackLinearTiffLabel"><input id="stackLinearTiff" type="checkbox"> TIFF 已线性显影并去除黑电平</label>
     <div class="hint">校准支持原始 Bayer RAW 或上述线性 16/32 位 TIFF；JPEG、PNG、已去马赛克的 DNG 和 X-Trans RAW 暂不支持校准。未选择校准场时不受此限制。</div>
   </div>
-  <label>堆栈目的</label><div class="row"><button id="stackMeanIntent" class="purposeChoice">普通降噪</button><button id="stackRejectIntent" class="purposeChoice">排除偶发亮线 / 异常像素</button></div>
-  <label>对齐场景</label><sp-picker id="stackScene"><sp-menu><sp-menu-item>纯星空</sp-menu-item><sp-menu-item>仅对齐天空（排除固定地景特征）</sp-menu-item></sp-menu></sp-picker>
+  <label id="stackPurposeLabel">堆栈目的</label><div class="row"><button id="stackMeanIntent" class="purposeChoice">普通降噪</button><button id="stackRejectIntent" class="purposeChoice">排除偶发亮线 / 异常像素</button></div>
+  <div id="skyScene"><label>对齐场景</label><sp-picker id="stackScene"><sp-menu><sp-menu-item>纯星空</sp-menu-item><sp-menu-item>仅对齐天空（排除固定地景特征）</sp-menu-item></sp-menu></sp-picker></div>
   <div id="stackModeHint" class="hint">实际模式：均值。逐张累积，用于普通降噪。</div>
   <div id="stackMaskEditor"><img id="stackReference"><img id="stackMask"></div>
-  <div class="row brushControls"><label><input type="checkbox" id="stackPaint"> 画笔排除对齐区域</label><span>笔刷</span><input id="stackBrush" type="range" min="10" max="160" value="60"><button id="stackClearMask">清除蒙版</button></div>
-  <div class="hint">地景模式和红色蒙版仅排除对齐特征，不删除像素，也不保留清晰地景。整张照片随天空对齐，地景可能拖花。</div>
-  <label class="processCompare"><input id="stackReferenceGround" type="checkbox"> 同时保留参考地景，创建天空与地景两层</label>
+  <div id="skyMaskTools">
+    <div class="row brushControls"><label><input type="checkbox" id="stackPaint"> 画笔排除对齐区域</label><span>笔刷</span><input id="stackBrush" type="range" min="10" max="160" value="60"><button id="stackClearMask">清除蒙版</button></div>
+    <div class="hint">红色蒙版仅排除天空对齐特征，不删除像素。天空层的地景可能拖花。</div>
+  </div>
+  <div id="referenceGroundOptions">
+  <label class="processCompare"><input id="stackReferenceGround" type="checkbox"> 另留单帧参考地景</label>
   <div id="stackReferenceGroundHint" class="hint">可选保留中间单帧供PS蒙版融合；参考地景没有多帧降噪，也不会自动融合地平线。</div>
+  </div>
   <label>堆栈后下一步</label><div class="row"><button id="stackRawGoal" class="purposeChoice">Camera Raw 显影</button><button id="stackPluginGoal" class="purposeChoice">插件继续处理</button><button id="stackAstroGoal" class="purposeChoice">Siril / 天文软件</button></div>
   <div id="stackFormatHint" class="hint">DNG 保留 32 位浮点；Photoshop 打开位深由 Camera Raw 设置决定。</div>
   <button id="stackAdvancedOptions" class="disclosure">高级模式与格式 ▾</button>

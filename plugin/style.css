@@ -45,6 +45,9 @@ footer { padding:5px; } progress { width:100%; height:8px; }
 #stackMaskEditor { position:relative; width:100%; height:320px; background:#111; margin-top:12px; }
 #stackMaskEditor img { position:absolute; top:0; left:0; width:100%; height:100%; object-fit:contain; }
 #stackMask { cursor:crosshair; }
+#groundStart { flex:1; min-width:60px; }
+#groundView { margin-top:6px; }
+.stackHidden { display:none; }
 #stackBrush { flex:1; min-width:60px; margin:0; }
 #stackCache { margin-top:8px; }
 .calibrationRow { display:flex; align-items:center; flex-wrap:wrap; margin:4px 0; }
