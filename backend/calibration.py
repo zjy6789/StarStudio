@@ -29,7 +29,9 @@ def selected_paths(request):
 class Calibration:
     def __init__(self, settings, groups, work, message, progress, cancelled):
         self.groups = groups
-        self.linear_tiff = bool(settings.get('linearTiff',False))
+        self.linear_tiff = settings.get('linearTiff',False)
+        if not isinstance(self.linear_tiff, bool):
+            raise ValueError('线性 TIFF 确认必须为开关值。')
         self.work, self.message, self.progress, self.cancelled = Path(work), message, progress, cancelled
         self.maps, self.masters, self.warnings, self.records = [], {}, [], {}
         self.completed = 0

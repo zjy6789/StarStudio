@@ -233,6 +233,42 @@ test('optional calibration file/folder choices, clearing, and dark-flat dependen
   await h.execute();assert.deepEqual(h.calls.jobs.at(-1).calibration.dark,[]);
 });
 
+test('linear TIFF confirmation follows the inspected batch, not canceled pickers or reference changes',async()=>{
+  const h=panel(),confirmed=h.get('stackLinearTiff');
+  h.files=[file('sky1.tif'),file('sky2.tif')];await h.select();
+  h.files=[file('bias.tif')];await h.emit('stackBiasFiles');
+  confirmed.checked=true;
+  h.files=null;await h.select();await h.emit('stackBiasFiles');
+  h.get('stackReferenceChoice').selectedIndex=0;await h.emit('stackReferenceChoice','change');
+  h.files=[file('other1.TIFF'),file('other2.TIFF')];h.inspectFailure=Error('read failed');
+  await assert.rejects(h.select(),/read failed/);
+  assert.equal(confirmed.checked,true);
+  h.inspectFailure=null;await h.select();
+  assert.equal(confirmed.checked,false);
+  assert.match(h.calls.status.at(-1).message,/校准场/);
+  assert.equal(h.get('stackBiasSummary').textContent,'1 张');
+  await assert.rejects(h.execute(),/线性.*黑电平/);
+  assert.equal(h.calls.save.length,0);
+  assert.equal(h.get('stackCalibrationSettings').classList.contains('expanded'),true);
+  confirmed.checked=true;await h.execute();
+  assert.equal(h.calls.jobs.at(-1).calibration.linearTiff,true);
+  h.files=[file('another bias.tif')];await h.emit('stackBiasFiles');
+  assert.equal(confirmed.checked,false);
+  h.emit('stackBiasClear');await h.execute();
+  assert.equal(h.calls.jobs.at(-1).calibration.linearTiff,false);
+});
+
+test('a fresh terrain selection cannot inherit the TIFF calibration declaration',async()=>{
+  const h=panel();h.files=[file('s1.tif'),file('s2.tif')];await h.select();
+  h.files=[file('dark.tif')];await h.emit('stackDarkFiles');
+  h.get('stackTarget').selectedIndex=2;h.emit('stackTarget','change');
+  h.get('stackLinearTiff').checked=true;
+  h.files=[file('g1.tif'),file('g2.tif')];await h.emit('groundFiles');
+  assert.equal(h.get('stackLinearTiff').checked,false);
+  await assert.rejects(h.execute(),/线性.*黑电平/);
+  assert.equal(h.calls.jobs.at(-1).op,'stackInspect');
+});
+
 for(const portrait of [false,true]) test(`mask brush accounts for ${portrait?'horizontal':'vertical'} letterboxing and keeps normalized strokes`,async()=>{
   const h=panel();if(portrait)Object.assign(h.inspected,{width:500,height:1000});
   await h.select();h.get('stackPaint').checked=true;

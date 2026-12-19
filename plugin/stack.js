@@ -58,7 +58,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     const next=await job({op:'stackInspect',paths});
     if(selection && (next.width!==selection.width || next.height!==selection.height))
       throw new Error('天空和地景尺寸不同，请分别堆栈后再调整构图。');
-    groundSelection=next;groundView=adjusting();showTarget();
+    groundSelection=next;$('stackLinearTiff').checked=false;groundView=adjusting();showTarget();
   }
   $('groundFiles').addEventListener('click',()=>run(async()=>selectGround(await fs.getFileForOpening({allowMultiple:true,types:extensions}))));
   $('groundFolder').addEventListener('click',()=>run(async()=>{
@@ -168,7 +168,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     function selectCalibration(entries) {
       const paths=entries.filter(e=>e.isFile && extensions.includes(e.name.split('.').pop().toLowerCase())).map(e=>e.nativePath);
       if(!paths.length) throw new Error('没有支持的校准文件；文件夹只读取当前层级。');
-      calibration[kind]=paths;showSelection();
+      calibration[kind]=paths;$('stackLinearTiff').checked=false;showSelection();
       status('已选择 '+paths.length+' 张校准场；执行堆栈时合成主校准场。');
     }
     $(prefix+'Files').addEventListener('click',()=>run(async()=>{
@@ -247,7 +247,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     if(reference && next.paths[next.reference]!==reference)throw new Error('后台未采用指定基准；请更新处理组件后重试，原输入保持不变。');
     const previous=selection?.paths[selection.reference];
     selection=next;
-    if(reset){originalPaths=selection.paths.slice();groundSelection=null;}
+    if(reset){originalPaths=selection.paths.slice();groundSelection=null;$('stackLinearTiff').checked=false;}
     if(reset || previous!==selection.paths[selection.reference]){strokes=[];drawing=null;}
     clearQuality();
     clearFailure();overlay();
@@ -265,7 +265,8 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     const paths=entries.filter(e=>e.isFile && extensions.includes(e.name.split('.').pop().toLowerCase())).map(e=>e.nativePath);
     if(paths.length<2) throw new Error('请选择至少两张支持的照片；文件夹只读取当前层级。');
     await inspectSelection(paths,undefined,true);
-    status('已读取中间基准帧。按堆栈目的和下一步选择后执行；已选模式与格式保留。');
+    status('已读取中间基准帧。'+(Object.values(calibration).some(group=>group.length)?
+      '保留了已选校准场，请核对是否适用于这组照片。':'已选模式与格式保留。'));
   }
   $('stackReferenceChoice').addEventListener('change',()=>{
     if(!selection || $('stackReferenceChoice').selectedIndex===selection.reference)return;
@@ -328,6 +329,15 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     if(calibration.darkflat.length && !calibration.flat.length) throw new Error('平暗场用于校准平场；请选择平场或清除平暗场。');
     const format=formats[$('stackFormat').selectedIndex],extension=format==='dng'?'dng':format.startsWith('fits')?'fit':'tif';
     const both=target()==='both',terrain=target()==='ground';
+    const groups=Object.values(calibration);
+    if(groups.some(group=>group.length)) {
+      const inputs=[selection.paths,...groups];
+      if(both && groundSelection) inputs.push(groundSelection.paths);
+      if(!$('stackLinearTiff').checked && inputs.some(group=>group.some(path=>/\.tiff?$/i.test(path)))) {
+        $('stackCalibrationSettings').classList.toggle('expanded',true);calibrationHint();
+        throw Error('使用校准场前，请核实本组 TIFF 已线性显影并去除黑电平，再勾选确认。');
+      }
+    }
     const layered=both || (!terrain && $('stackReferenceGround').checked);
     const siril=!terrain && format!=='fits16' && $('stackSiril').checked;
     const alignment=adjusting()?{alignGround:true,groundStart:Number($('groundStart').value)/100}:{};

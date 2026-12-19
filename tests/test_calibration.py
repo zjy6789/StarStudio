@@ -232,6 +232,12 @@ def test_raw_flat_matched_dark_and_darkflat_do_not_double_bias(tmp_path,use_bias
         for x in range(2):assert abs(masters['flat'][y::2,x::2].mean()-1)<1e-6
 
 
+@pytest.mark.parametrize('value', ['false', 'yes', 1])
+def test_linear_tiff_needs_an_explicit_boolean_before_decoding(tmp_path, value):
+    with pytest.raises(ValueError, match='线性.*开关'):
+        Calibration({'linearTiff':value}, selected_paths({}), tmp_path, lambda _:None, lambda _:None, lambda:False)
+
+
 def test_invalid_input_and_nonpositive_flat_pixel(tmp_path):
     from PIL import Image
     jpeg=tmp_path/'photo.jpg';Image.new('RGB',(64,64)).save(jpeg)
