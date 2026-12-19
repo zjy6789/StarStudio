@@ -16,6 +16,8 @@
 
 ## 输入和参数
 
+读取 `info --parameters` 时，面板与 `process` 优先使用参数的 `initial`，没有该字段时取 `default`。旧版请求缺省值继续保留在 `default` 中。未传 `--glow` 时命令行关闭辉光。只有 `process`、`compare`、`benchmark` 各自帮助列出的选项可通过相应命令传入。
+
 process 和 enhance 使用单页未压缩、无透明度的 RGB16 TIFF。默认要求底图嵌入 RGB ICC，缺失时须显式传 --allow-untagged，无效 ICC 仍拒绝。enhance 只取参考图相对明暗，可接受参考图无 ICC。配准不可靠时返回 INPUT。dry-run 不验证像素配准。输出 enhanced.tif 沿用底图配置。
 
 process 使用面板初值。--dim 默认 0.6，--bright 默认 0.75，控制暗星保留和亮星保护，均为 0..1。提供 --glow 后使用自适应筛选，--selection 0..1 默认 0.78，越大选中越少。--glow-color 0..2 默认 1，分别对应白光、原星色和增强星色。--split-glow 需要 --glow，输出 stars.tif 与 glow.tif，报告给出组内辉光混合模式 glowBlend。只做辉光用 --strength 0。compare 和 benchmark 保留旧版对照默认值，如需同样参数应显式传入上述选项并启用 --full 或使用 compare。
