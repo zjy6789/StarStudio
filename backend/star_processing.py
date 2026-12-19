@@ -106,14 +106,18 @@ def round_stars(rgb, options, workdir, scale, cache=None, canceled=lambda: False
         folder = Path(folder)
         a = rgb[..., 0] if rgb.shape[2] == 1 else rgb
         tifffile.imwrite(folder/'input.tif', a, photometric='minisblack' if a.ndim == 2 else 'rgb', metadata=None)
-        commands = (f'requires 1.4.0\nsetcpu 8\nload input.tif\n'
+        # Siril rejects setcpu above its own available processor count.
+        # Let it choose within the user's limits, including single-core jobs.
+        commands = ('requires 1.4.0\nload input.tif\n'
                     f'setfindstar reset -radius={radius} -sigma={sigma:g} -roundness=0.05 '
                     f'-maxR={roundness:g} -convergence=3 -gaussian -relax=on\n'
                     'findstar -out=stars.tsv\nsynthstar\nsavetif32 output\nclose\n')
         (folder/'process.ssf').write_text(commands, encoding='utf-8')
         check_cancel(canceled)
         command = [str(SIRIL), '-o', '-d', str(folder), '-s', str(folder/'process.ssf')]
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env = os.environ.copy()
+        env.setdefault('OMP_THREAD_LIMIT', '8')
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         deadline = monotonic()+600
         try:

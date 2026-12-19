@@ -831,6 +831,24 @@ def test_siril_interruption_reaps_only_owned_child_and_cleans_temporary_files(tm
     assert not list(tmp_path.glob('star-shape-*'))
 
 
+@pytest.mark.parametrize('limit', [None, '1'])
+def test_siril_respects_processor_limits_without_forcing_eight(tmp_path, monkeypatch, limit):
+    from backend import star_processing
+    monkeypatch.setattr(star_processing, 'SIRIL', Path(sys.executable))
+    if limit:
+        monkeypatch.setenv('OMP_THREAD_LIMIT', limit)
+    else:
+        monkeypatch.delenv('OMP_THREAD_LIMIT', raising=False)
+    def inspect(command, **kwargs):
+        assert 'setcpu' not in Path(command[-1]).read_text(encoding='utf8')
+        assert kwargs['env']['OMP_THREAD_LIMIT'] == (limit or '8')
+        raise InterruptedError('checked')
+    monkeypatch.setattr(subprocess, 'Popen', inspect)
+    with pytest.raises(InterruptedError, match='checked'):
+        star_processing.round_stars(star_image(12)[..., :3], {}, tmp_path, 1)
+    assert os.environ.get('OMP_THREAD_LIMIT') == limit
+
+
 def test_cancel_siril_drains_both_pipes_and_reaps_real_owned_child(tmp_path, monkeypatch):
     from backend import star_processing
     monkeypatch.setattr(star_processing, 'SIRIL', Path(sys.executable))
