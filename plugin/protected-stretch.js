@@ -196,6 +196,6 @@ function setup({run,api,job,status,report,isBusy,onSource=()=>{},onApplied=()=>{
   $('stretchCancel').addEventListener('click',()=>{if(jobID)api('/jobs/'+jobID,undefined,false,'DELETE').catch(e=>status(e.message,true));});
   $('stretchAdvancedOptions').addEventListener('click',()=>$('stretchAdvanced').classList.toggle('expanded'));
   setSettings({amount:0,protection:.75,background:.8});choose(null);updateActions();
-  return {updateActions,previewDocumentID:()=>preview?.docID,setLastPrepared:file=>{lastPrepared=file;updateActions();}};
+  return {updateActions,previewDocumentID:()=>preview?.docID,previewSourceID:()=>preview?.sourceDocID,setLastPrepared:file=>{lastPrepared=file;updateActions();}};
 }
 module.exports={setup};

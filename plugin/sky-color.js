@@ -111,7 +111,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,stage,onApplied=(
   });
   $('colorCancel').addEventListener('click',()=>{if(jobID)api('/jobs/'+jobID,undefined,false,'DELETE').catch(e=>status(e.message,true));});
   hint();
-  return {updateActions,previewDocumentID:()=>preview?.docID,sync() {
+  return {updateActions,previewDocumentID:()=>preview?.docID,previewSourceID:()=>preview?.sourceDocID,sync() {
     if(!meta || isBusy())return;try{validate();return;}catch(e){}
     model=null;shownKey=null;$('colorReviewed').checked=false;$('colorPreviewHint').textContent='来源或历史已变化；请重新读取生成，旧颜色预览不能应用。';updateActions();
   }};

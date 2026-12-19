@@ -113,6 +113,7 @@ test('edited comparison stays open and a new request creates a separate snapshot
   const h=harness();await h.confirm();await h.compare();const old=h.host.app.activeDocument;old.activeHistoryState.id++;
   h.get('residualView').selectedIndex=1;await assert.rejects(h.emit('residualView','change'),/关闭或编辑/);
   await h.compare();assert.notEqual(h.host.app.activeDocument.id,old.id);assert.deepEqual(h.calls.closed,[]);
+  assert.equal(h.ui.previewSourceID(old.id),h.source.id);
   assert.equal(h.ui.isPreview(old.id),true);assert.equal(h.ui.isPreview(h.host.app.activeDocument.id),true);
 });
 

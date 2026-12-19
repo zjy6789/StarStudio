@@ -106,7 +106,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,isBusy,stage,o
   $('backgroundStrength').addEventListener('change',()=>{$('backgroundStrengthRange').value=$('backgroundStrength').value;return run(show);});
   $('backgroundCancel').addEventListener('click',()=>{if(jobID)api('/jobs/'+jobID,undefined,false,'DELETE').catch(e=>status(e.message,true));});
   maskHint();
-  return {updateActions,previewDocumentID:()=>preview?.docID,
+  return {updateActions,previewDocumentID:()=>preview?.docID,previewSourceID:()=>preview?.sourceDocID,
     sync(next) {
       if(!meta || isBusy()) return;
       let changed=true;try{const {doc,layer}=selectedLayer('backgroundSource');changed=key(doc,layer)!==sourceKey;}catch(e){}

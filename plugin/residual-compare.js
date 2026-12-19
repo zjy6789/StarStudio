@@ -100,7 +100,7 @@ async function createRepair(source,api,report) {
 
 function setup({run,api,status,report,selectedLayer,value,isBusy,isUpdatingPickers=()=>false,onOpened=()=>{}}) {
   let state=null;
-  const previews=new Set();
+  const previews=new Map();
   function current() {
     const {doc,layer}=selectedLayer('residualOriginal');
     const selected=value('residualModel')==null?null:selectedLayer('residualModel');
@@ -121,12 +121,12 @@ function setup({run,api,status,report,selectedLayer,value,isBusy,isUpdatingPicke
     $('residualCompare').disabled=busy || !available || !$('residualConfirmed').checked;
     for(const id of ['residualView','residualRepair'])$(id).disabled=busy || !valid;
     $('residualModelView').disabled=state?.roles.model==null;
-    for(const id of previews)if(!host.app.documents.some(doc=>doc.id===id))previews.delete(id);
+    for(const id of previews.keys())if(!host.app.documents.some(doc=>doc.id===id))previews.delete(id);
   }
   $('residualOptions').addEventListener('click',()=>$('residualSettings').classList.toggle('collapsed'));
   $('residualCompare').addEventListener('click',()=>run(async()=>{
     if(!$('residualConfirmed').checked)throw new Error('请确认原图与可选模型参考来自同次分离、同一画布。');
-    const source=current();state=await createComparison(source,id=>previews.add(id));
+    const source=current();state=await createComparison(source,id=>previews.set(id,source.doc.id));
     $('residualView').selectedIndex=0;
     const b=source.bounds;
     $('residualSummary').textContent=(b.right-b.left)+' × '+(b.bottom-b.top)+' 原图像素 · 32位独立比较快照 · '+(source.model?'含原图/模型参考/当前合成':'未提供模型参考，仅比较原图/当前合成')+'。原文档未改写；外接矩形只用于观察。';
@@ -144,6 +144,6 @@ function setup({run,api,status,report,selectedLayer,value,isBusy,isUpdatingPicke
     $('residualConfirmed').checked=false;updateActions();
   });
   $('residualConfirmed').addEventListener('change',()=>updateActions());
-  return {updateActions,isPreview:id=>previews.has(id),sync(){updateActions();}};
+  return {updateActions,isPreview:id=>previews.has(id),previewSourceID:id=>previews.get(id),sync(){updateActions();}};
 }
 module.exports={setup,snapshot,createComparison,showComparison,createRepair};

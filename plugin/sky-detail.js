@@ -266,6 +266,6 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
       catch(e) {status(e.message,true);}
     }
   });
-  return {updateActions,previewDocumentID:()=>preview?.tabID ?? null};
+  return {updateActions,previewDocumentID:()=>preview?.tabID ?? null,previewSourceID:()=>preview?.input.docID};
 }
 module.exports={setup};

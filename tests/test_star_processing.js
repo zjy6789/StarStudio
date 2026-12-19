@@ -1725,7 +1725,7 @@ test('the new preview tab is never selected as the source while native creation 
   vm.runInNewContext(code,context);
   vm.runInNewContext('docID=7;processUI={isModalBusy:()=>true,previewDocumentID:()=>undefined};',context);
   assert.equal(vm.runInNewContext('workingDocument()',context).id,7);
-  vm.runInNewContext('processUI={isModalBusy:()=>false,previewDocumentID:()=>90};',context);
+  vm.runInNewContext('processUI={isModalBusy:()=>false,previewDocumentID:()=>90,previewSourceID:()=>7};',context);
   assert.equal(vm.runInNewContext('workingDocument()',context).id,7);
   host.app.activeDocument=other;
   assert.equal(vm.runInNewContext('workingDocument()',context).id,8);

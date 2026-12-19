@@ -38,7 +38,7 @@ function panel(options={}) {
     getFileForOpening:async()=>{if(h.fileGate)await h.fileGate;return h.chosenFile;}};
   const processUI={updateActions(){},serviceSession:id=>{h.session=id;},pause:async()=>{calls.pause++;},resume:()=>{calls.resume++;},
     viewBackground:async doc=>{h.viewed=doc.id;},
-    isModalBusy:()=>h.modalBusy,previewDocumentID:()=>h.previewID,pageChanged:()=>{calls.pages++;},
+    isModalBusy:()=>h.modalBusy,previewDocumentID:()=>h.previewID,previewSourceID:()=>h.previewSource??h.doc.id,pageChanged:()=>{calls.pages++;},
     forgetClosedPreview(){h.previewChecks=(h.previewChecks||0)+1;},
     sync:(next,old)=>calls.sync.push({next:plain(next),old:plain(old)})};
   let stackSetups=0,processSetups=0,prepareSetups=0;
@@ -65,17 +65,17 @@ function panel(options={}) {
       if(name==='uxp')return {storage:{localFileSystem:storage},shell:{openPath:async(...args)=>{calls.launch.push(args);return h.launchError;},
         openExternal:async(...args)=>{calls.external.push(args);return h.externalError||'';}}};
       if(name==='./stack.js')return {setup:options=>{stackSetups++;h.stackOptions=options;return {updateActions(){}};}};
-      if(name==='./frame-panel.js')return {setup:options=>{h.frameOptions=options;return {updateLayers(){},updateActions(){},isRendering:()=>false,checkPreview(){},previewDocumentID:()=>h.framePreviewID};}};
+      if(name==='./frame-panel.js')return {setup:options=>{h.frameOptions=options;return {updateLayers(){},updateActions(){},isRendering:()=>false,checkPreview(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.framePreviewID};}};
       if(name==='./linear-preparation.js')return {setup:options=>{prepareSetups++;h.prepareOptions=options;return {updateActions(){},setLastMaster:(file,format)=>{h.lastMaster={file,format};}};}};
-      if(name==='./background.js')return {setup:options=>{h.backgroundOptions=options;return {updateActions(){},sync(){},previewDocumentID:()=>h.backgroundPreviewID};}};
+      if(name==='./background.js')return {setup:options=>{h.backgroundOptions=options;return {updateActions(){},sync(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.backgroundPreviewID};}};
       if(name==='./sky-detail.js')return {setup:options=>{h.detailOptions=options;return {
-        updateActions(){h.detailChecks=(h.detailChecks||0)+1;},previewDocumentID:()=>h.detailPreviewID};}};
-      if(name==='./protected-stretch.js')return {setup:options=>{h.stretchOptions=options;return {updateActions(){},previewDocumentID:()=>h.stretchPreviewID,setLastPrepared:file=>{h.lastPrepared=file;}};}};
+        updateActions(){h.detailChecks=(h.detailChecks||0)+1;},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.detailPreviewID};}};
+      if(name==='./protected-stretch.js')return {setup:options=>{h.stretchOptions=options;return {updateActions(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.stretchPreviewID,setLastPrepared:file=>{h.lastPrepared=file;}};}};
       if(name==='./star-processing.js')return {setup:options=>{processSetups++;h.processOptions=options;return processUI;}};
       if(name==='./protection-masks.js')return {setup:options=>{h.maskOptions=options;return {updateActions(){},sync(){}};}};
-      if(name==='./sky-color.js')return {setup:options=>{h.colorOptions=options;return {updateActions(){},sync(){},previewDocumentID:()=>h.colorPreviewID};}};
-      if(name==='./background-denoise.js')return {setup:options=>{h.denoiseOptions=options;return {updateActions(){},sync(){},previewDocumentID:()=>h.denoisePreviewID};}};
-      if(name==='./residual-compare.js')return {setup:options=>{h.residualOptions=options;return {updateActions(){},sync(){},isPreview:id=>id===h.residualPreviewID};}};
+      if(name==='./sky-color.js')return {setup:options=>{h.colorOptions=options;return {updateActions(){},sync(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.colorPreviewID};}};
+      if(name==='./background-denoise.js')return {setup:options=>{h.denoiseOptions=options;return {updateActions(){},sync(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.denoisePreviewID};}};
+      if(name==='./residual-compare.js')return {setup:options=>{h.residualOptions=options;return {updateActions(){},sync(){},previewSourceID:id=>id===h.residualPreviewID?h.doc.id:undefined,isPreview:id=>id===h.residualPreviewID};}};
       throw new Error('Unexpected require '+name);
     }
   };
@@ -238,7 +238,7 @@ test('stage confirmation belongs to the source document and is never inferred fr
   const other={...h.doc,id:8,title:'Linear master',bitsPerChannel:32};h.host.app.documents.push(other);h.host.app.activeDocument=other;
   await h.tick(800);assert.equal(h.get('photoStage').selectedIndex,0);
   h.get('photoStage').selectedIndex=2;await h.emit('photoStage','change');
-  h.previewID=90;h.host.app.documents.push({id:90});h.host.app.activeDocument={id:90};await h.tick(800);
+  h.previewID=90;h.host.app.documents.push({id:90});h.previewSource=other.id;h.host.app.activeDocument={id:90};await h.tick(800);
   assert.equal(h.get('photoStage').selectedIndex,2);assert.match(h.get('inputHint').textContent,/来源：Linear master.*临时预览/);
   h.host.app.activeDocument=h.doc;await h.tick(800);assert.equal(h.get('photoStage').selectedIndex,1);
 });
@@ -381,6 +381,27 @@ test('the layer timer follows source edits while an active preview keeps the sou
   assert.equal(h.get('extract').disabled,true);assert.equal(h.get('documentName').textContent,'未打开照片');
   assert.equal(h.get('processSource').menu.children.length,0);
 });
+
+for(const id of ['previewID','detailPreviewID','backgroundPreviewID','colorPreviewID','denoisePreviewID',
+  'stretchPreviewID','framePreviewID','residualPreviewID']) {
+  test('returning to '+id+' keeps its real source after viewing another photo',async()=>{
+    const h=panel();await h.settle();
+    const other={...h.doc,id:8,title:'Another sky'},preview={id:77};
+    h[id]=preview.id;
+    h.host.app.documents.push(other,preview);
+    h.host.app.activeDocument=other;await h.tick(800);
+    assert.match(h.get('documentName').textContent,/Another sky/);
+    h.host.app.activeDocument=preview;await h.tick(800);
+    assert.equal(h.processOptions.selectedLayer('source').doc,h.doc);
+    assert.match(h.get('documentName').textContent,/Test/);
+    h.host.app.documents=[preview,other];await h.tick(800);
+    assert.equal(h.get('extract').disabled,true);
+    assert.equal(h.get('source').menu.children.length,0);
+    assert.throws(()=>h.processOptions.selectedLayer('source'),/源照片/);
+    h.host.app.activeDocument=other;await h.tick(800);
+    assert.equal(h.processOptions.selectedLayer('source').doc,other);
+  });
+}
 
 test('startup launches on demand and waits for health before enabling actions',async()=>{
   const h=panel({healthFailures:2});await h.settle();

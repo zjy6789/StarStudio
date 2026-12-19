@@ -86,7 +86,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,stage,onApplied=(
   $('denoiseScope').addEventListener('change',()=>{model=null;$('denoiseCorrelated').checked=false;dirty();});
   for(const id of ['backgroundSource','backgroundUseActive'])$(id).addEventListener(id==='backgroundSource'?'change':'click',()=>{if(!isUpdatingPickers()){model=null;$('denoiseCorrelated').checked=false;dirty();}});
   $('denoiseCancel').addEventListener('click',()=>{if(jobID)api('/jobs/'+jobID,undefined,false,'DELETE').catch(e=>status(e.message,true));});
-  return {updateActions,previewDocumentID:()=>preview?.docID,sync(){
+  return {updateActions,previewDocumentID:()=>preview?.docID,previewSourceID:()=>preview?.sourceDocID,sync(){
     if(!meta || isBusy())return;try{validate();return;}catch(e){}
     model=null;shownKey=null;$('denoiseReviewed').checked=false;$('denoiseCorrelated').checked=false;$('denoisePreviewHint').textContent='来源或历史变化，请重新读取生成，旧降噪预览不能应用。';updateActions();
   }};

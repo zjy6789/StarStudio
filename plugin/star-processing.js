@@ -800,7 +800,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     }
   },true));
   reset();updateActions();
-  return {updateActions,forgetClosedPreview,previewDocumentID:()=>previewState?.docID,isModalBusy:()=>modalBusy,
+  return {updateActions,forgetClosedPreview,previewDocumentID:()=>previewState?.docID,previewSourceID:()=>previewState?.sourceDocID,isModalBusy:()=>modalBusy,
     serviceSession(id) {
       if(!id || id===session) return;
       if(session) {

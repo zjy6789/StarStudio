@@ -136,13 +136,23 @@ function selectedLayer(id) {
   if (!layer) throw new Error('请选择一个像素图层或智能对象。');
   return {doc, layer:layer.layer};
 }
-function workingDocument() {
+function previewSource(id) {
+  if(id==null) return;
+  for(const ui of [frameUI,processUI,detailUI,backgroundUI,stretchUI,colorUI,denoiseUI])
+    if(ui?.previewDocumentID()===id) return ui.previewSourceID();
+  return residualUI?.previewSourceID(id);
+}
+function isPreview(id) { return previewSource(id)!=null; }
+function sourceDocument() {
   const active=host.app.activeDocument;
-  const doc=isPreview(active?.id) || processUI?.isModalBusy()?host.app.documents.find(d=>d.id===docID):active;
+  const source=processUI?.isModalBusy()?docID:previewSource(active?.id);
+  return source==null?active:host.app.documents.find(d=>d.id===source);
+}
+function workingDocument() {
+  const doc=sourceDocument();
   if(!doc) throw new Error('请打开源照片。');
   return host.documentInfo(doc);
 }
-function isPreview(id) { return id!=null && (id===frameUI?.previewDocumentID() || id===processUI?.previewDocumentID() || id===detailUI?.previewDocumentID() || id===backgroundUI?.previewDocumentID() || id===stretchUI?.previewDocumentID() || id===colorUI?.previewDocumentID() || id===denoiseUI?.previewDocumentID() || residualUI?.isPreview(id)); }
 function refresh(followActive=false) {
   const doc=workingDocument();
   const previous=doc.id===docID;
@@ -184,8 +194,9 @@ function refreshBlendModes(doc,restore=false) {
   $('processPairHint').textContent=source?(relation.known?'已确认分离关系；可恢复匹配混合。':'外来星点来源关系未知；可在高级选项中指定滤色、相加或灰底修正。')+' 仍可手动选择其他星点和背景。':'手动选择星点与可选背景，或显式使用刚分离的结果。';
 }
 function snapshot() {
-  if (!host.app.documents.some(d=>!isPreview(d.id))) return null;
-  const doc=workingDocument();
+  const source=sourceDocument();
+  if(!source) return null;
+  const doc=host.documentInfo(source);
   const items=host.layers(doc),id=currentPage==='process' && docID===doc.id?value('processBackground'):null;
   const sky=id==null?null:items.find(x=>x.id===id)?.layer;
   return {id:doc.id, history:doc.activeHistoryState.id,

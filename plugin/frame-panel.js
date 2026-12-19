@@ -129,7 +129,7 @@ function setup({run,status,choose,value,workingDocument,isBusy,isPreview,refresh
     finally {clear();refresh();}
   }));
   return {
-    updateActions,updateLayers,previewDocumentID:()=>preview?.tabID ?? null,
+    updateActions,updateLayers,previewDocumentID:()=>preview?.tabID ?? null,previewSourceID:()=>preview?.sourceID,
     isRendering:()=>!!pending,
     checkPreview:()=>{
       if(preview && !pending && !frame.owned(preview)) {
