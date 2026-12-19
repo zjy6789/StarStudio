@@ -675,10 +675,10 @@ def _diffuse(source, radius, spread, canceled, display):
     return halo
 
 
-def _selected_tile(blocks, width, bounds, canceled):
+def _selected_tile(blocks, width, bounds, canceled, channels=3):
     """Recover pre-blur RGB, including every selected neighbour in the kernel margin."""
     left, top, right, bottom = bounds
-    source = np.zeros((bottom-top, right-left, 3), np.float32)
+    source = np.zeros((bottom-top, right-left, channels), np.float32)
     for row, (indices, values) in blocks.items():
         check_cancel(canceled)
         if row >= bottom or not indices.size or indices[-1] < (top-row)*width:
@@ -770,6 +770,35 @@ def _adaptive_selection(image, glow, key, cache, canceled):
     selection = dict(key=key, blocks=blocks, count=count)
     cache['glow_selection'] = selection
     return selection
+
+
+def _adaptive_halo(image, glow, key, cache, canceled):
+    """Diffuse a single global selection before allocating the RGB edit buffer."""
+    if cache.get('glow', {}).get('key') == key:
+        return
+    cache.pop('glow', None)
+    selection = cache.get('glow_selection')
+    if not selection or selection['key'] != key[0]:
+        selection = _adaptive_selection(image, glow, key[0], cache, canceled)
+    h, w = image.shape[:2]
+    channels = color_count(image)
+    _, radius, spread = key
+    # Include the entire finite Gaussian support. Strips keep both working
+    # buffers out of the 24 MP edit, including during the outer pass.
+    margin = int(4*(3*radius if spread else radius)+.5)
+    step = max(1, 2_000_000//w)
+    halo = np.empty((h, w, channels), 'f4')
+    for start in range(0, h, step):
+        stop = min(h, start+step)
+        top, bottom = max(0, start-margin), min(h, stop+margin)
+        source = _selected_tile(selection['blocks'], w, (0, top, w, bottom), canceled, channels)
+        if np.any(source):
+            halo[start:stop] = _diffuse(source, radius, spread, canceled, False)[start-top:stop-top]
+        else:
+            halo[start:stop] = 0
+        del source
+        check_cancel(canceled)
+    cache['glow'] = dict(key=key, halo=halo)
 
 
 def _selection_preview(image, box, bounds, key, cache, canceled):
@@ -917,6 +946,11 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         return original.copy(), {'reconstructedStars': 0}
     if not np.isfinite(scale) or not 0 < scale <= 1:
         raise ValueError('无效预览比例。')
+    glow = settings.get('glow', {})
+    if glow.get('adaptive') and not _display:
+        if cache is None:
+            cache = {}
+        _adaptive_halo(image, glow, _glow_key(settings, scale), cache, canceled)
     n = color_count(image)
     alpha = image[..., n:] if image.shape[2] != n else None
     rgba = image.shape[2] == 4 and image.dtype == np.float32
@@ -973,7 +1007,6 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         rgb = adjust_color(rgb, color['saturation'], color['protect'])
     progress(.7)
     check_cancel(canceled)
-    glow = settings.get('glow', {})
     if glow.get('enabled'):
         strength, radius = glow['strength'], glow['radius']*scale
         lower, upper = glow['lower'], glow['upper']
@@ -992,9 +1025,6 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             # Independent blocks keep at most 4% of 25M pixels, 16 bytes each.
             selection = cache.get('glow_selection') if cache is not None and not _display else None
             if selection and selection['key'] == key[0]:
-                source = _restore_glow_source(rgb, selection['blocks'], canceled)
-            elif glow['adaptive']:
-                selection = _adaptive_selection(image, glow, key[0], cache if cache is not None else {}, canceled)
                 source = _restore_glow_source(rgb, selection['blocks'], canceled)
             else:
                 selected = None

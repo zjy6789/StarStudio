@@ -98,6 +98,17 @@ def test_adaptive_viewport_consults_the_full_catalog(tmp_path):
     assert preview_region(pixels, box, settings, tmp_path, cache, lambda: False) is None
 
 
+def test_adaptive_stripe_boundaries_match_full_gaussian_support(tmp_path):
+    from backend.star_processing import _diffuse, _restore_glow_source
+    pixels = np.zeros((1031, 1960, 3), 'f4')
+    pixels[897:, :332] = field()[:134, :, :3]
+    cache = {}
+    process_stars(pixels, effects(radius=2), tmp_path, cache=cache)
+    source = _restore_glow_source(pixels, cache['glow_selection']['blocks'], lambda: False)
+    expected = _diffuse(source, 2, .35, lambda: False, False)
+    np.testing.assert_array_equal(cache['glow']['halo'], expected)
+
+
 @pytest.mark.parametrize('channels', [1, 2, 3, 4])
 def test_empty_or_hidden_stars_do_not_light_the_frame(tmp_path, channels):
     pixels = np.zeros((128, 128, channels), np.float32)
