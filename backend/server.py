@@ -280,7 +280,7 @@ class Store:
 
         def run():
             try:
-                reader = self._star_reader(request["image"], job) if operation == "processStars" else nullcontext()
+                reader = self._star_reader(request["image"], job) if operation in ("processStars", "enhance") else nullcontext()
                 with self.worker, reader:
                     job["state"] = "running"
                     def progress(x):
@@ -493,6 +493,20 @@ class Store:
                             if image_id not in self.protection_masks:
                                 raise ValueError("蒙版结果已失效，请重新生成")
                             job["result"] = save_mask(self.get(image_id), self.protection_masks[image_id], request["output"], canceled)
+                    elif operation == "enhance":
+                        from .sky_detail import from_tiff
+                        job['message'] = '核对无星图配准并提取云气细节…'
+                        source = self.get(request['image'])
+                        if source.shape[2] != 4 or not self.images[request['image']].get('opaque16'):
+                            raise ValueError('云气增强需要完全不透明的 16 位 RGB 无星底图。')
+                        output, stats = from_tiff(source, request['source'], request.get('strength', .35),
+                                                  auto_align=request.get('autoAlign', True), progress=progress,
+                                                  canceled=lambda: job.get('cancel', False))
+                        saved = self.save_star_result(output)
+                        self.images[saved]['packed16'] = True
+                        job['result'] = dict(image=saved, packed16=True, alignment=stats)
+                        if job.get('cancel'):
+                            raise InterruptedError('云气增强已取消。')
                     elif operation == "processStars":
                         import cv2
                         from .star_processing import process_stars, curve_values, processing_source, star_basis, preview_region
@@ -673,11 +687,11 @@ class Store:
                         raise ValueError("未知操作")
                     job.update(state="done", progress=1)
             except Exception as e:
-                if operation == "processStars" and "result" in job:
+                if operation in ("processStars", "enhance") and "result" in job:
                     failed = job.pop("result")["image"]
                     if failed in self.images:
                         self.delete(failed)
-                if operation in ("fitsInspect", "fitsImport", "denoiseFit", "denoiseRender", "colorFit", "colorRender", "maskGenerate", "maskSave", "stackCrop", "processStars", "prepareInspect", "prepareLinear", "backgroundFit", "backgroundRender", "stretchInspect", "stretchRender", "stretchSave") and job.get("cancel"):
+                if operation in ("fitsInspect", "fitsImport", "denoiseFit", "denoiseRender", "colorFit", "colorRender", "maskGenerate", "maskSave", "stackCrop", "processStars", "enhance", "prepareInspect", "prepareLinear", "backgroundFit", "backgroundRender", "stretchInspect", "stretchRender", "stretchSave") and job.get("cancel"):
                     job["state"] = "canceled"
                 else:
                     if operation == "stack" and getattr(e,"failed_file",None):

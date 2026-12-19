@@ -18,6 +18,7 @@ VERSION = json.loads((ROOT/'plugin/manifest.json').read_text(encoding='utf8'))['
 COMMANDS = dict(info='查询可用能力和参数', doctor='只读检查本机依赖与可选引擎',
                 inspect='读取单图或目录的 RAW / TIFF 元数据',
                 process='RGB16 星点 TIFF 自然缩星和亮星辉光，另存 stars.tif',
+                enhance='将 Siril 无星 TIFF 的多尺度明暗细节融合到已显影的无星底图',
                 benchmark='比较冷算、复用、改变强度、半径及换源的离线时间',
                 compare='为黑底 RGB16 星点 TIFF 输出缩星候选和相同位置的原像素对照')
 
@@ -39,7 +40,7 @@ def parser():
         p = operations.add_parser(cmd, help=help_text, description=help_text, parents=[common], allow_abbrev=False)
         if cmd == 'info':
             p.add_argument('--parameters', action='store_true', help='附加完整参数规格')
-        if cmd in ('inspect', 'process', 'compare', 'benchmark'):
+        if cmd in ('inspect', 'process', 'compare', 'benchmark', 'enhance'):
             p.add_argument('input', type=Path, help='输入照片或星点文件，inspect 也可用目录')
         if cmd in ('process', 'compare', 'benchmark'):
             p.add_argument('--encoding', choices=['black', 'gray'] if cmd=='process' else ['black'], required=True,
@@ -54,10 +55,15 @@ def parser():
                 initial = spec.get('initial', spec['default']) if cmd == 'process' else spec['default']
                 default = '默认关闭' if name == 'glow' else f"默认 {initial}"
                 p.add_argument('--'+name, type=float, help=f"{spec['label']} {spec['min']}..{spec['max']}，{default}")
-        if cmd in ('compare', 'process'):
+        if cmd in ('compare', 'process', 'enhance'):
             p.add_argument('--output', type=Path, required=True, help='全新目录，父目录必须存在')
+        if cmd in ('process', 'enhance'):
+            p.add_argument('--allow-untagged', action='store_true', help='允许输入底图无 ICC，输出保留无配置状态')
+        if cmd == 'enhance':
+            p.add_argument('--source', required=True, type=Path, help='外部无星参考图，未压缩 RGB16 TIFF')
+            p.add_argument('--strength', type=float, default=.35, help='明暗细节强度 0..1，默认 0.35')
+            p.add_argument('--aligned-only', action='store_true', help='只核对现有对齐，禁止自动重采样参考图')
         if cmd == 'process':
-            p.add_argument('--allow-untagged', action='store_true', help='允许无 ICC 的星点 TIFF，输出保留无配置状态')
             p.add_argument('--split-glow', action='store_true', help='将辉光单独输出为 glow.tif，需要 --glow')
             p.add_argument('--strength', type=float, help='缩星强度 0..1，默认 0.35，只做辉光时指定 0')
             p.set_defaults(crop=None, baseline=None)
@@ -90,7 +96,8 @@ def doctor():
 def execute(args, result):
     def progress(done, total):
         if args.progress:
-            print(json.dumps(dict(requestId=result['requestId'], unit='rows', done=done, total=total)),
+            unit = 'percent' if args.command == 'enhance' else 'rows'
+            print(json.dumps(dict(requestId=result['requestId'], unit=unit, done=done, total=total)),
                   file=sys.stderr, flush=True)
 
     if args.command == 'info':
@@ -99,6 +106,8 @@ def execute(args, result):
                       scanInput='black, upright, single, uncompressed, tagged chunky RGB16 TIFF')
         if args.parameters:
             result['parameters'] = SPEC['tools']
+            result['enhance'] = dict(strength=dict(min=0, max=1, default=.35, unit='ratio'),
+                                     autoAlign=True, format='RGB16 TIFF', source='starless')
     elif args.command == 'doctor':
         result.update(doctor())
         if not all(result['dependencies'].values()):
@@ -107,6 +116,9 @@ def execute(args, result):
         result.update(inspect_path(args.input))
         if 'unreadable_or_unsupported' in result['compatibilityIssues']:
             raise InvalidInput('部分文件不受支持或无法读取，请检查 files。')
+    elif args.command == 'enhance':
+        from .cli_detail import run_detail
+        run_detail(args, result, progress)
     else:
         from .cli_stars import run_scan
         run_scan(args, result, progress)

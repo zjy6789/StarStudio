@@ -1,9 +1,16 @@
 """RGB16 starless detail transfer, based on fixed scenes and explicit failures."""
+import json
+import time
+
 import cv2
 import numpy as np
+from PIL import ImageCms
 import pytest
+import tifffile
 
+from backend.cli import main
 from backend.cli_files import InvalidInput
+from backend.server import Store
 from backend.sky_detail import enhance
 
 
@@ -91,3 +98,56 @@ def test_unverified_tiles_never_transfer_unrelated_structures():
     assert info['verifiedRegions'] < info['totalRegions']
     np.testing.assert_array_equal(result[:130, :150], base[:130, :150])
     assert np.std((result-base)[300:]) > 1e-3
+
+
+def test_file_and_bridge_match_keep_icc_and_do_not_overwrite(tmp_path, capsys):
+    target, ref = field()
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    raw = np.rint(target*65535).astype('u2')
+    src, signal, out = tmp_path/'无星 底图.tif', tmp_path/'Siril 参考图.tif', tmp_path/'结果'
+    tifffile.imwrite(src, raw, photometric='rgb', metadata=None, iccprofile=icc)
+    tifffile.imwrite(signal, ref, photometric='rgb', metadata=None)
+    args = ['enhance', str(src), '--source', str(signal), '--output', str(out),
+            '--strength', '0.4', '--json', '--aligned-only']
+    assert main([*args, '--dry-run']) == 0
+    assert not out.exists() and json.loads(capsys.readouterr().out)['warnings']
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['outputs'] == ['enhanced.tif', 'report.json']
+    assert report['alignment']['alignment'] == 'verified'
+    assert main(args) == 5
+    with tifffile.TiffFile(out/'enhanced.tif') as t:
+        assert t.pages[0].tags.valueof(34675) == icc
+        expected = t.asarray()
+    store = Store(tmp_path/'bridge')
+    h, w, _ = raw.shape
+    key = store.create(w, h, 4)
+    store.images[key]['upload16'] = True
+    store.upload_band(key, 'image', dict(y=0, rows=h, format='u16', opaque='1'), raw.tobytes())
+    job = store.job(dict(op='enhance', image=key, source=str(signal), strength=.4, autoAlign=False))
+    until = time.monotonic()+8
+    while store.jobs[job]['state'] in ('queued', 'running') and time.monotonic()<until:
+        time.sleep(.01)
+    assert store.jobs[job]['state'] == 'done', store.jobs[job]
+    result = store.jobs[job]['result']
+    assert result['packed16'] and result['alignment'] == report['alignment']
+    rgba = np.frombuffer(store.image_band(result['image'], 'image', 0, h, 'u16'), '<u2').reshape(h, w, 4)
+    np.testing.assert_array_equal(rgba[..., :3], expected)
+    np.testing.assert_array_equal(rgba[..., 3], 65535)
+    np.testing.assert_array_equal(tifffile.imread(src), raw)
+    np.testing.assert_array_equal(tifffile.imread(signal), ref)
+    store.release_images()
+
+
+def test_failed_reference_writes_no_output_or_staging(tmp_path, capsys):
+    src, ref, out = tmp_path/'base.tif', tmp_path/'ref.tif', tmp_path/'out'
+    for name, seed in [(src, 2), (ref, 9)]:
+        tifffile.imwrite(name, field(seed)[1], photometric='rgb', metadata=None)
+    args = ['enhance', str(src), '--source', str(ref), '--output', str(out), '--json']
+    assert main([*args, '--strength', 'nan']) == 2
+    assert main(args) == 3
+    capsys.readouterr()
+    assert main([*args, '--allow-untagged']) == 3
+    error = json.loads(capsys.readouterr().out)['error']
+    assert error['code'] == 'INPUT' and '配准' in error['message']
+    assert set(tmp_path.iterdir()) == {src, ref}
