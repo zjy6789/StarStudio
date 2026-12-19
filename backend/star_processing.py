@@ -248,13 +248,19 @@ def eroded_luminance(lum, radius):
         target = target*(1-(radius-low))+erode(low+1)*(radius-low)
     # A fixed one-pixel neighborhood protects the inner half of each local
     # profile. It fits the existing ROI padding and keeps strength linear.
+    neighbors = np.ones((3, 3), np.uint8)
+    neighbors[1, 1] = 0
     # Overlap rows to avoid seams without caching a third full-size plane.
     for y in range(0, len(lum), 256):
         start = max(0, y-1)
         src, dst = lum[y:y+256], target[y:y+256]
-        peak = cv2.dilate(lum[start:y+257], None, borderType=cv2.BORDER_REFLECT_101)
+        peak = cv2.dilate(lum[start:y+257], neighbors, borderType=cv2.BORDER_REFLECT_101)
         peak = peak[y-start:y-start+len(src)]
-        core = smooth(2*src/np.maximum(peak, 1e-12)-1)
+        ratio = src/np.maximum(peak, 1e-12)
+        core = smooth(2*ratio-1)
+        # Taper protection at peaks far above their neighbors only when
+        # there are visible wings to shrink. Preserve faint single pixels.
+        core *= 1-.8*smooth((ratio-1.4)/.4)*np.clip((peak-.04)/.05, 0, 1)
         dst += (src-dst)*(.7*core)
     return target
 

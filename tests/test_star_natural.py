@@ -57,6 +57,19 @@ def test_shrink_narrows_midtones_without_flattening_a_dim_core(tmp_path, offset)
             assert star[edge].mean()/star.max() < .92*original[edge].mean()/original.max()
 
 
+def test_strong_reduction_keeps_a_compact_star_from_becoming_a_spike(tmp_path):
+    y, x = np.indices((21, 21), dtype='f4')-10
+    profile = np.exp(-(x*x+y*y)/2)
+    options = dict(enabled=True, strength=.85, dim=.6, bright=.75)
+    for level in (.05, .24):
+        original = profile*level
+        result, _ = process_stars(original[..., None], {'reduction': options}, tmp_path)
+        star = result[..., 0]
+        assert star[10, 11] > .4*star[10, 10]
+        assert star[10, 10] > (.9 if level < .1 else .8)*level
+        assert np.all(np.diff(star[10, 10:]) <= 0)
+
+
 @pytest.mark.parametrize('radius', [.4, 1., 1.7])
 def test_core_on_a_row_boundary_matches_full_frame_and_local_preview(tmp_path, radius):
     y, x = np.indices((520, 71), dtype='f4')
