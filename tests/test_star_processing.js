@@ -559,6 +559,40 @@ async function regionHarness(change=h=>h.drag(.62)) {
   return h;
 }
 
+for(const final of ['pending','returning','view','download','canceled','ready']) {
+  test('release during native opacity accepts only the matching refinement: '+final,async()=>{
+    const h=await reductionHarness({glow:true,alternate:true,joint:true});
+    const gate=deferred(),show=h.host.showStarBasis,view=deferred(),box=[112,40,128,48];
+    let shown=0;
+    h.host.showStarBasis=async(...args)=>{await show(...args);await gate.promise;return true;};
+    h.host.starView=async()=>final==='view'?view.promise:box;
+    h.host.showStarRegion=async(state,rect,raw,current)=>{
+      assert.ok(current());shown++;state.basis.region={};return true;
+    };
+    if(final==='pending') {h.drag(.42);await h.flush();}
+    h.drag(.46);await h.flush();
+    h.emit('process_reduction_strength_range','pointerup');await h.flush();
+    if(final==='view') {gate.resolve();await h.flush();view.resolve(box);await h.flush();}
+    const entry=h.jobs.get('job2');
+    assert.deepEqual(entry.request.previewRegion,box);
+    entry.region=box;
+    if(final==='returning') {gate.resolve();await h.flush();}
+    if(final==='download') h.regionGate=deferred();
+    await h.tick(50);
+    if(final==='canceled') h.drag(.53);
+    if(final==='ready') await h.complete('job2');
+    gate.resolve();await h.flush();h.regionGate?.resolve();await h.flush();
+    const wanted=!['ready','canceled'].includes(final);
+    assert.equal(shown,wanted?1:0);
+    if(wanted) {
+      assert.match(h.hint(),/原像素局部预览/);
+      await h.complete('job2');
+    }
+    if(final!=='canceled') assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+    assert.equal(h.calls.jobs.length,2);
+  });
+}
+
 test('a capable bridge wakes the panel for one region and for the exact result without a polling delay',async()=>{
   const h=await reductionHarness(),first=deferred(),second=deferred();
   h.waitForPreview=true;h.pollGate=first;

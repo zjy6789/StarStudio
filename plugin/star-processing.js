@@ -191,12 +191,15 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         const {target,key,version}=frame;
         const current=()=>version===compositionVersion && !paused && !isBusy() && !selectionError &&
           currentPage()==='process' && !$('processOriginal').checked && desired?.key===target.key &&
+          displayed?.region!==target.key &&
           (last?.key!==target.key || (timer!==null && last.presented)) &&
           usableBasis(target,key) && target.doc.activeHistoryState.id===target.history;
         if(!current()) return;
         // Invalidate the exact composition before a gesture can return to it.
         compositionKey=null;
-        displayed={...displayed,composition:null};
+        // Release can start downloading a native-scale region during redraw.
+        // Both frames belong to the same composition until compose() replaces it.
+        displayed.composition=null;
         const {mode,lowValue,highValue,reference}=previewState.basis;
         const joint=mode==='joint',reduction=target.options.reduction.strength;
         const amount=joint?reduction:(target.options[mode].strength-lowValue)/(highValue-lowValue);
@@ -212,7 +215,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         }
         if(shown && current()) {
           const changed=joint?(reduction!==reference?'reduction':'glow'):mode;
-          displayed={sourceKey:target.info.sourceKey,quick:target.key,composition:null,mode:changed};
+          Object.assign(displayed,{key:null,quick:target.key,mode:changed});
           previewHint();
         }
       }).catch(()=>{}).finally(()=>{
