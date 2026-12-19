@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from backend.star_catalog import detect, illuminate
+from backend.star_catalog import _extract, detect, illuminate
 from backend.star_processing import (
     encode16, preview_region, process_stars, processing_source, star_basis,
 )
@@ -107,6 +107,27 @@ def test_adaptive_stripe_boundaries_match_full_gaussian_support(tmp_path):
     source = _restore_glow_source(pixels, cache['glow_selection']['blocks'], lambda: False)
     expected = _diffuse(source, 2, .35, lambda: False, False)
     np.testing.assert_array_equal(cache['glow']['halo'], expected)
+
+
+def test_bright_objects_on_tile_boundaries_have_one_complete_footprint():
+    import sep
+    y, x = np.indices((650, 1080))
+    light = np.zeros(x.shape, 'f4')
+    for px, py in [(511, 512), (526, 519), (1024, 511), (512, 100), (100, 513)]:
+        light += .8*np.exp(-((x-px)**2+(y-py)**2)/22)
+    whole, labels = sep.extract(light, .012, minarea=4, segmentation_map=True)
+    tiled, indices = _extract(light, .012, lambda: None)
+    assert len(tiled) == len(whole) == 5
+    np.testing.assert_array_equal(indices > 0, labels > 0)
+    # SEP can legitimately assign a different faint wing to either neighbour.
+    np.testing.assert_allclose(np.sort(tiled['flux']), np.sort(whole['flux']), rtol=.01)
+    for i, obj in enumerate(tiled):
+        assert indices[obj['ypeak'], obj['xpeak']] == i+1
+    catalog = detect(light[..., None], 1, lambda: None)
+    again = detect(light[..., None], 1, lambda: None)
+    for row, block in catalog['blocks'].items():
+        for a, b in zip(block, again['blocks'][row]):
+            np.testing.assert_array_equal(a, b)
 
 
 @pytest.mark.parametrize('channels', [1, 2, 3, 4])

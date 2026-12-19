@@ -1,6 +1,50 @@
 """A reusable, pre-reduction SEP catalog for artistic bloom on separated stars."""
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import sep
+
+
+def _extract(mono, threshold, check, size=512):
+    """Label tile interiors only. Match deblended objects by their global peak."""
+    h, w = mono.shape
+    labels = np.zeros((h, w), 'i4')
+    parts, keys = [], []
+    pad = 48
+    for y in range(0, h, size):
+        for x in range(0, w, size):
+            check()
+            top, left = max(0, y-pad), max(0, x-pad)
+            area = np.s_[top:y+size+pad, left:x+size+pad]
+            field = np.ascontiguousarray(mono[area])
+            if field.max() <= threshold:
+                continue
+            objects, local = sep.extract(field, threshold, minarea=4, segmentation_map=True)
+            if not len(objects):
+                continue
+            objects['xpeak'] += left
+            objects['ypeak'] += top
+            xx, yy = objects['xpeak'], objects['ypeak']
+            peaks = (yy*w+xx+1).astype('i4')
+            take = (xx >= x) & (xx < x+size) & (yy >= y) & (yy < y+size)
+            parts.append(objects[take])
+            keys.append(peaks[take])
+            # Never add the same pixel twice or drop it at a deblending seam.
+            interior = local[y-top:y-top+size, x-left:x-left+size]
+            labels[y:y+size, x:x+size] = np.r_[np.int32(0), peaks][interior]
+    if not parts:
+        return [], labels
+    ids = np.concatenate(keys)
+    order = np.argsort(ids)
+    sorted_ids = np.r_[ids[order], np.int32(h*w+1)]
+    for y in range(0, h, size):
+        check()
+        area = labels[y:y+size]
+        pos = np.nonzero(area)
+        value = area[pos]
+        at = np.searchsorted(sorted_ids, value)
+        area[pos] = np.where(sorted_ids[at] == value, at+1, 0)
+    return np.concatenate(parts)[order], labels
 
 
 def detect(image, channels, check):
@@ -26,7 +70,10 @@ def detect(image, channels, check):
     low, median = np.quantile(sample, [.16, .5])
     threshold = max(float(mono.max())*.012, 4*float(median-low), 1e-6)
     check()
-    objects, labels = sep.extract(mono, threshold, minarea=4, segmentation_map=True)
+    # SEP 1.4.1 on MSVC uses the per-thread CRT rand() when deblending.
+    # A fresh worker gives both CLI and bridge the same initial sequence.
+    with ThreadPoolExecutor(1) as worker:
+        objects, labels = worker.submit(_extract, mono, threshold, check).result()
     check()
     count = len(objects)
     if not count:
