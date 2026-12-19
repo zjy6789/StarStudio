@@ -360,6 +360,21 @@ test('stage confirmation belongs to the source document and is never inferred fr
   h.host.app.activeDocument=h.doc;await h.tick(800);assert.equal(h.get('photoStage').selectedIndex,1);
 });
 
+for(const preferred of [0,1]) test('visiting a 32-bit master preserves the regular separation choice '+preferred,async()=>{
+  const h=panel({saved:{executable:'engine.exe',acceptedLicenses:['revision-1'],stride:0,decomposition:1-preferred}});
+  await h.settle();await h.emit('separateTab');
+  h.get('decomposition').selectedIndex=preferred;await h.emit('decomposition','change');
+  const master={...h.doc,id:8,bitsPerChannel:32};h.host.app.documents.push(master);
+  h.host.app.activeDocument=master;await h.tick(800);
+  assert.equal(h.get('decomposition').selectedIndex,1);assert.equal(h.get('decomposition').disabled,true);
+  h.get('stride').selectedIndex=2;await h.emit('stride','change');await h.settle();
+  assert.equal(h.calls.writes.at(-1).decomposition,preferred);
+  h.host.app.activeDocument=h.doc;await h.tick(800);
+  assert.equal(h.get('decomposition').selectedIndex,preferred);assert.equal(h.get('decomposition').disabled,false);
+  h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');await h.emit('extract');
+  assert.equal(h.jobRequest.mode,preferred?'add':'screen');
+});
+
 test('unconfirmed and linear inputs stop extraction before image upload with concrete next steps',async()=>{
   const h=panel({saved:{executable:'D:\\engine\\starnet2.exe',acceptedLicenses:['revision-1']}});await h.settle();
   await h.emit('separateTab');

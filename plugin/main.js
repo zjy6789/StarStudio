@@ -5,6 +5,7 @@ const $ = id => document.getElementById(id);
 let docID = null, layerList = [], busy = false, updatingPickers=false;
 let currentPage='stack', serviceReady=false, documentSnapshot=null, panelVisible=true;
 let settingsFile=null, settingsWrite=Promise.resolve();
+let regularDecomposition=null;
 let modelInfo=null, acceptedLicenses=[];
 let extraction=null;
 let stackUI=null, processUI=null, prepareUI=null, backgroundUI=null, stretchUI=null, maskUI=null, colorUI=null, denoiseUI=null, residualUI=null;
@@ -327,7 +328,14 @@ function updateActions() {
   $('extract').disabled=extraction?extraction.canceled:busy || !layerList.length;
   $('acceptModelLicense').disabled=busy || !modelInfo?.license_sha256;
   const float=doc?.bitsPerChannel===host.constants.BitsPerChannelType.THIRTYTWO;
-  if(float) $('decomposition').selectedIndex=1;
+  if(float) {
+    // Float documents require addition, but must not change the saved 8/16-bit choice.
+    if(regularDecomposition==null) regularDecomposition=value('decomposition')===1?1:0;
+    $('decomposition').selectedIndex=1;
+  } else if(regularDecomposition!=null) {
+    $('decomposition').selectedIndex=regularDecomposition;
+    regularDecomposition=null;
+  }
   $('decomposition').disabled=busy || $('preserveModelBackground').checked || float;
   $('decompositionHint').textContent=float?'32 位使用相加差值，与可用的线性减淡（添加）匹配；不降低位深。':'';
   if(stackUI) stackUI.updateActions(busy);
@@ -502,7 +510,8 @@ async function restoreModelSettings() {
 function saveModelSettings() {
   const settings={executable:$('executable').value,acceptedLicenses};
   settings.photoScene=$('photoScene').selectedIndex;
-  for(const id of ['stride','decomposition']) settings[id]=value(id);
+  settings.stride=value('stride');
+  settings.decomposition=regularDecomposition ?? value('decomposition');
   settings.preserveModelBackground=$('preserveModelBackground').checked;
   settingsWrite=settingsWrite.then(()=>settingsFile.write(JSON.stringify(settings))).catch(e=>status('模型设置保存失败：'+e.message,true));
   return settingsWrite;
