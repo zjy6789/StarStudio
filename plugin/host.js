@@ -656,6 +656,14 @@ async function copySky(doc,base,target,name) {
   return copy;
 }
 
+function matchingProfiles(source,tab) {
+  // An unqueryable ICC still supports writing in document space.
+  try {
+    const a=source.colorProfileName,b=tab.colorProfileName;
+    if(a && b) return a===b;
+  } catch(_) {}
+}
+
 async function canvasStarPreview(state, result, meta, background, blendMode, api, report, isCurrent=()=>true, onBands) {
   function checkPreview(doc) {
     if(doc && !ownsStarPreview(state,doc,true))
@@ -684,8 +692,11 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
     let doc=app.documents.find(d=>d.id===state?.docID);
     if(existing && state && !doc) throw Object.assign(new Error('星点预览已关闭。'),{stale:true});
     checkPreview(doc);
+    const originalKey=JSON.stringify([source.id,meta.layerID,meta.sourceKey || meta.id]);
     if(doc && (state.sourceDocID!==source.id || doc.width!==source.width || doc.height!==source.height || doc.bitsPerChannel!==source.bitsPerChannel))
       throw Object.assign(Error('预览与来源已不匹配，请关闭该预览后重新确认图层。'),{previewEdited:true});
+    if(doc && state.originalKey!==originalKey && matchingProfiles(source,doc)===false)
+      throw Object.assign(Error('源照片的颜色配置已变化，请关闭旧预览后重新开始预览。'),{previewEdited:true});
     const created=!doc;
     if(created) {
       // A duplicate carries the source's embedded ICC and bit depth unchanged.
@@ -709,7 +720,6 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
     const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'更新星点加工预览'});
     try {
       check();
-      const originalKey=JSON.stringify([source.id,meta.layerID,meta.sourceKey || meta.id]);
       const backgroundKey=background?background.doc.id+':'+background.layer.id+':'+(background.key || ''):null;
       if(next.basis) {
         const group=doc.layers.find(l=>l.id===next.basis.groupID);
@@ -1061,10 +1071,7 @@ async function applyStarResult({doc,source,background,skyState,blend,result,meta
     const tab=app.documents.find(d=>d.id===preview.docID);
     if(!tab || tab.width!==doc.width || tab.height!==doc.height || tab.bitsPerChannel!==doc.bitsPerChannel ||
        !ownsStarPreview(preview,tab)) return null;
-    try {
-      const profile=doc.colorProfileName;
-      if(!profile || tab.colorProfileName!==profile) return null;
-    } catch(_) {return null;} // An unqueryable ICC still supports writing in document space.
+    if(!matchingProfiles(doc,tab)) return null;
     const layer=tab.layers.find(l=>l.id===preview.effectID);
     return layer && layer.id===preview.effect?.id && layer.kind===constants.LayerKind.NORMAL &&
       layer.blendMode===constants.BlendMode.SCREEN && layer.opacity===100 && layer.fillOpacity===100 ? layer : null;

@@ -1156,6 +1156,29 @@ for (const middle of ['图层可见性','Layer Visibility','画笔工具']) test
   assert.equal(h.app.documents.length,2);
 });
 
+test('a profile conversion on the source cannot render new pixels under the old preview profile',async()=>{
+  const h=setup(),meta={...h.meta,sourceKey:'before'};
+  h.source.colorProfileName='Display P3';
+  const state=await h.host.canvasStarPreview(null,h.result,meta,h.background,'screen',h.api,()=>{});
+  const tab=h.app.activeDocument,writes=h.writes.length;
+  tab.colorProfileName=h.source.colorProfileName;
+  h.source.colorProfileName='Adobe RGB (1998)';h.source.activeHistoryState.id++;
+  await assert.rejects(h.host.canvasStarPreview(state,{...h.result,image:'after'},{...meta,sourceKey:'after'},
+    h.background,'screen',h.api,()=>{}),error=>error.previewEdited && /配置|色彩/.test(error.message));
+  assert.equal(h.writes.length,writes);assert.equal(h.app.documents.length,2);
+  assert.equal(tab.colorProfileName,'Display P3');
+});
+
+test('an unqueryable profile still allows refreshing the native duplicate',async()=>{
+  const h=setup(),meta={...h.meta,sourceKey:'before'};
+  const state=await h.host.canvasStarPreview(null,h.result,meta,h.background,'screen',h.api,()=>{});
+  const tab=h.app.activeDocument;
+  for(const doc of [h.source,tab]) Object.defineProperty(doc,'colorProfileName',{get(){throw Error('Unknown color profile');}});
+  h.source.activeHistoryState.id++;
+  const next=await h.host.canvasStarPreview(state,{...h.result,image:'after'},{...meta,sourceKey:'after'},h.background,'screen',h.api,()=>{});
+  assert.equal(next.docID,tab.id);assert.equal(h.writes.length,2);
+});
+
 test('a manually edited preview is never overwritten, closed or used as a cached A/B result',async()=>{
   const h=setup(),current=()=>true;
   const state=await h.host.canvasStarPreview(null,h.result,h.meta,h.background,'screen',h.api,()=>{});
