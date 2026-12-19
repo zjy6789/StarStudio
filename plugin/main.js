@@ -161,6 +161,8 @@ function selectedLayer(id) {
   }
   if (doc.id!==docID) refresh();
   const layer=host.layers(doc).find(x=>x.id===value(id));
+  if(!layer && id==='processBackground' && value(id)!=null)
+    throw Error('原背景图层已失效，请重新选择背景或明确选择「不使用背景图层」。');
   if (!layer) throw new Error('请选择一个像素图层或智能对象。');
   return {doc, layer:layer.layer};
 }
@@ -250,6 +252,9 @@ function refresh(followActive=false) {
     if(id==='source') {
       const active=doc.activeLayers[0]?.id;
       choose(id,options,followActive?active:options.some(x=>x.value===old)?old:active);
+    } else if(id==='processBackground' && inputs && old!=null && !options.some(x=>x.value===old)) {
+      // A deleted background must not turn a confirmed composite into a stars-only apply.
+      choose(id,[{label:'不使用背景图层',value:null},...options,{label:'原背景图层已失效',value:old}],old);
     } else choose(id,[{label:id==='processBackground'?'不使用背景图层':id==='backgroundSource'?'选择照片或背景图层':id==='residualOriginal'?'选择分离前原图':id==='residualModel'?'未提供模型参考':'选择星点图层',value:null},...options],options.some(x=>x.value===old)?old:null);
   }
   if(currentPage==='process' && !previous) suggestPair(doc);

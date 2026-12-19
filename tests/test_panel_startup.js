@@ -790,6 +790,51 @@ test('live star and sky pages recall different processing choices without a prev
   assert.equal(h.calls.uploads,0);
 });
 
+test('losing the chosen background on the live photo requires an explicit stars-only choice or recovery',async()=>{
+  const h=panel({livePages:true});await h.settle();
+  h.host.constants.DocumentMode={RGB:'rgb'};h.doc.mode='rgb';
+  const sky={id:12,name:'无星底图',visible:true};
+  h.doc.layers.push(sky,{...sky,id:13});h.doc.activeHistoryState.id++;await h.tick(800);
+  const draws=[];
+  h.host.canvasStarPreview=async(state,result,meta,background)=>{
+    draws.push(background?.layer.id);
+    if(!state)h.host.app.documents.push({id:38,closeWithoutSaving:async()=>{}});
+    return {docID:38,sourceDocID:h.doc.id};
+  };
+  h.host.ownsStarPreview=()=>true;
+  await h.emit('processTab');
+  h.get('processSource').selectedIndex=1;await h.emit('processSource','change');
+  h.get('processBackground').selectedIndex=2;await h.emit('processBackground','change');
+  await h.emit('processStart');await h.settle();
+  assert.deepEqual(draws,[12]);
+  assert.equal(h.get('processExecute').disabled,false);
+  h.doc.layers.splice(1,1);h.doc.activeHistoryState.id++;await h.tick(800);
+  assert.equal(h.processOptions.value('processSource'),11);
+  const picker=h.get('processBackground');
+  assert.match(picker.menu.children[picker.selectedIndex].textContent,/背景.*失效/);
+  assert.throws(()=>h.processOptions.selectedLayer('processBackground'),/背景.*失效/);
+  assert.equal(h.get('processExecute').disabled,true,'lost sky must not authorize a different output');
+  assert.match(h.get('processPreviewHint').textContent,/背景.*失效/);
+  assert.deepEqual(draws,[12]);
+  await h.emit('backgroundTab');await h.emit('processTab');
+  assert.equal(h.get('processExecute').disabled,true);
+  h.doc.layers.splice(1,0,sky);h.doc.activeHistoryState.id++;await h.tick(800);
+  assert.equal(h.processOptions.value('processBackground'),12);
+  assert.equal(h.get('processExecute').disabled,false);
+  assert.deepEqual(draws,[12,12]);
+  h.doc.layers.splice(1,1);h.doc.activeHistoryState.id++;await h.tick(800);
+  assert.equal(h.get('processExecute').disabled,true);
+  picker.selectedIndex=0;await h.emit('processBackground','change');await h.settle();
+  assert.equal(h.get('processExecute').disabled,false);
+  assert.deepEqual(draws,[12,12,undefined]);
+  picker.selectedIndex=2;await h.emit('processBackground','change');await h.settle();
+  picker.selectedIndex=0;await h.emit('processBackground','change');await h.settle();
+  assert.equal(h.get('processExecute').disabled,false);
+  assert.deepEqual(draws,[12,12,undefined,13,undefined]);
+  assert.equal(h.host.app.documents.length,2);
+  assert.equal(h.calls.uploads,0);
+});
+
 test('layer recall reports missing inputs and does not call an incomplete pair ready',async()=>{
   const h=panel();await h.settle();await h.emit('processTab');
   const sky={id:12,name:'Sky',visible:true};
