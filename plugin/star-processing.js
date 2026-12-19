@@ -10,6 +10,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   let meta=null,last=null,desired=null,timer=null,previewState=null,worker=null,jobID=null;
   let paused=false,modalBusy=false,compositionVersion=0,compositionKey=null,nativeQueue=Promise.resolve(),failedKey=null,runningKey=null;
   let displayed=null,compositionError=null,selectionError=null,canceling=null,pendingResultKey=null;
+  let previewErrorStatus=null;
   let warming=null,quickPending=null,quickRunning=false,settled=false,viewTimer=null;
   let radiusDrag=null,deferredJob=null;
   const settleMs=180;
@@ -281,10 +282,18 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       message+=' 辉光选中约 '+last.result.selectedStars+' / '+last.result.detectedStars+' 颗。';
     $('processPreviewHint').textContent=scope+message;
   }
+  function showPreviewError(message) {
+    previewErrorStatus=message;status(message,true);
+  }
+  function previewRecovered(message) {
+    // Other operations share the header. Never erase a newer status.
+    if(previewErrorStatus && $('status').textContent===previewErrorStatus) status(message);
+    previewErrorStatus=null;
+  }
   function invalidateSelection(error) {
     selectionError=error.message || String(error);compositionError=null;
     ++compositionVersion;compositionKey=null;clearPending();cancel();
-    updateActions();previewHint();status(selectionError,true);
+    updateActions();previewHint();showPreviewError(selectionError);
   }
   function settingsHint(options=settings()) {
     const enabled=[];
@@ -320,11 +329,12 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         if(version===compositionVersion && !paused) {
           if(result && last?.result.image===result.image) last.presented=true;
           displayed={sourceKey:selected.info.sourceKey,key:shownKey,composition:key};previewHint();
+          previewRecovered(backdrop?'当前预览星点与背景合成。':'当前仅预览星点。');
           if(shownKey===desired?.key) warm(selected,result,exact);
         }
       } catch(e) {
         if(version===compositionVersion) compositionKey=null;
-        if(!e.stale && version===compositionVersion && !paused) {compositionError=e.message || String(e);status(compositionError,true);previewHint();}
+        if(!e.stale && version===compositionVersion && !paused) {compositionError=e.message || String(e);showPreviewError(compositionError);previewHint();}
       } finally {if(version===compositionVersion) pendingResultKey=null;}
     });
   }
@@ -454,6 +464,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(desired) background();
       if(selectionError) failedKey=null;
       selectionError=null;
+      if(!desired) previewRecovered('选择星点和可选背景，在 Photoshop 中自动预览。');
       if(changedTool!=='glow' || !desired?.options.reduction.enabled || last?.key===desired.key ||
          !quickPreview(desired)) compose();
       updateActions();previewHint();

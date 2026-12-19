@@ -132,7 +132,10 @@ function processingHarness(setupOverrides={}) {
     Date:{now:()=>harness.now??0},
     setTimeout(action,delay){const id=++timerID;timers.set(id,{action,delay});return id;},clearTimeout:id=>timers.delete(id)};
   vm.runInNewContext(fs.readFileSync('plugin/star-processing.js','utf8'),context);
-  const options={api,status:(message,error)=>calls.status.push({message,error}),report(){},selectedLayer,
+  const options={api,status:(message,error)=>{
+      calls.status.push({message,error});const label=elements.get('status');
+      label.textContent=message;label.className=error?'error':'';
+    },report(){},selectedLayer,
     useActive:id=>{values[id]=11;},value:id=>values[id],refresh(){},currentPage:()=>'process',ensureService:async()=>{},isBusy:()=>busy,
     job:async request=>{const {id}=await api('/jobs',request);harness.finish(id);return jobs.get(id).result;},
     run:async (action,applyStars)=>{
@@ -1886,6 +1889,35 @@ test('failed native preview updates keep the previous picture labeled as failed 
   assert.equal(h.calls.status.at(-1).error,true);
   h.host.canvasStarPreview=native;h.emit('processBlend','change','linearDodge');await h.flush();
   assert.match(h.elements.get('processPreviewHint').textContent,/未启用加工/);
+  assert.doesNotMatch(h.elements.get('status').textContent,/Native write failed/);
+});
+
+for(const [picker,layer,expected] of [['processBackground',12,'合成'],['processSource',12,'合成'],
+  ['processBackground',null,'星点'],['processSource',null,'选择星点']])
+test('resolving a same-layer error via '+picker+' '+layer+' updates the top status without a pixel job',async()=>{
+  const h=processingHarness();
+  h.emit('processSource','change',11);await h.flush();
+  h.emit('processBackground','change',11);await h.flush();
+  const label=h.elements.get('status');
+  assert.match(label.textContent,/不同图层/);assert.equal(label.className,'error');
+  h.emit(picker,'change',layer);await h.flush();
+  assert.ok(label.textContent.includes(expected),label.textContent);
+  assert.equal(label.className,'');assert.equal(h.calls.jobs.length,0);
+  assert.equal(h.elements.get('processExecute').disabled,picker==='processSource' && !layer);
+});
+
+test('a corrected selection does not overwrite a newer unrelated error or a failed replacement preview',async()=>{
+  const h=processingHarness();
+  h.emit('processSource','change',11);await h.flush();
+  const label=h.elements.get('status');
+  h.emit('processBackground','change',11);
+  label.textContent='Newer unrelated error';
+  h.emit('processBackground','change',12);await h.flush();
+  assert.equal(label.textContent,'Newer unrelated error');
+  h.emit('processBackground','change',11);
+  h.host.canvasStarPreview=async()=>{throw Error('Replacement failed');};
+  h.emit('processBackground','change',13);await h.flush();
+  assert.equal(label.textContent,'Replacement failed');assert.equal(label.className,'error');
 });
 
 test('an invalid background stops pixel work and cannot be applied before the selection is corrected',async()=>{
@@ -1934,6 +1966,8 @@ test('correcting an invalid background restores the cached result and never publ
   assert.equal(h.calls.native.at(-1).background,12);
   assert.equal(h.calls.jobs.length,1);assert.equal(h.calls.uploads.length,1);
   assert.match(h.elements.get('processPreviewHint').textContent,/已更新/);
+  assert.doesNotMatch(h.elements.get('status').textContent,/不同图层/);
+  assert.equal(h.elements.get('status').className,'');
 });
 
 test('invalid selection while a job is being created cancels that job as soon as its id arrives',async()=>{
