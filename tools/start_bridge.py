@@ -11,12 +11,12 @@ if not getattr(sys, 'frozen', False):
 from backend.paths import ROOT
 
 
-def main():
+def main(mutex_name="Local\\AstroStarLayersBridge"):
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
     kernel.CreateMutexW.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    mutex = kernel.CreateMutexW(None, False, "Local\\AstroStarLayersBridge")
+    mutex = kernel.CreateMutexW(None, False, mutex_name)
     if not mutex:
         raise ctypes.WinError(ctypes.get_last_error())
     if ctypes.get_last_error() == 183:
@@ -26,7 +26,8 @@ def main():
         config = json.loads((ROOT / "plugin/bridge.json").read_text(encoding="utf-8"))
         request = urllib.request.Request(config["url"] + "/health", headers={"X-Star-Token": config["token"]})
         try:
-            with urllib.request.urlopen(request, timeout=2) as response:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(request, timeout=2) as response:
                 if json.load(response).get("ok"):
                     return
         except OSError:

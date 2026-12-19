@@ -38,6 +38,23 @@ def archive(source, target):
                 z.write(file, file.relative_to(source).as_posix())
 
 
+def freeze(build, entry, *, console=False):
+    extra = []
+    if console:
+        for package in ('numpy', 'Pillow', 'scipy', 'tifffile', 'opencv-python-headless', 'ExifRead', 'rawpy', 'sep'):
+            extra.extend(['--copy-metadata', package])
+    subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
+                    '--onedir', '--console' if console else '--windowed', '--name', 'StarStudioBridge',
+                    '--paths', str(ROOT), '--distpath', str(build / 'frozen'),
+                    '--workpath', str(build / 'pyinstaller'), '--specpath', str(build),
+                    '--collect-all', 'rawpy', '--hidden-import', 'pywt',
+                    '--additional-hooks-dir', str(ROOT / 'tools/hooks'),
+                    '--exclude-module', 'pytest', '--exclude-module', 'pip',
+                    '--exclude-module', 'tkinter', '--exclude-module', 'matplotlib',
+                    '--exclude-module', 'colour', '--exclude-module', 'colour_demosaicing',
+                    *extra, str(ROOT / 'tools' / entry)], check=True, cwd=ROOT)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tag', default='v0.25.0-beta.1')
@@ -51,16 +68,7 @@ def main():
     DIST.mkdir(exist_ok=True)
     BUILD.mkdir(exist_ok=True)
     if not args.skip_freeze:
-        subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
-                        '--onedir', '--windowed', '--name', 'StarStudioBridge',
-                        '--paths', str(ROOT), '--distpath', str(BUILD / 'frozen'),
-                        '--workpath', str(BUILD / 'pyinstaller'), '--specpath', str(BUILD),
-                        '--collect-all', 'rawpy', '--hidden-import', 'pywt',
-                        '--additional-hooks-dir', str(ROOT / 'tools/hooks'),
-                        '--exclude-module', 'pytest', '--exclude-module', 'pip',
-                        '--exclude-module', 'tkinter', '--exclude-module', 'matplotlib',
-                        '--exclude-module', 'colour', '--exclude-module', 'colour_demosaicing',
-                        str(ROOT / 'tools/bridge_entry.py')], check=True, cwd=ROOT)
+        freeze(BUILD, 'bridge_entry.py')
     stage = BUILD / ('StarStudio-' + args.tag[1:])
     if stage.exists():
         # The only recursive removal is this known staging directory under build/.
@@ -80,7 +88,13 @@ def main():
     for name in ('KINOBLOOM-LICENSE.txt', 'COLOUR-DEMOSAICING-LICENSE.txt', 'siril-ght.c', 'stack-camera-calibrations.json'):
         shutil.copy2(ROOT / 'vendor' / name, stage / 'vendor' / name)
     compile_cs('BridgeLauncher.cs', stage / 'tools/StarStudioLauncher.exe')
+    components = runtime_licenses(stage)
+    sources = DIST / ('StarStudio-' + args.tag[1:] + '-third-party-sources.zip')
+    source_index = third_party_sources(sources)
+    finish_release(stage, args, components, sources, source_index)
 
+
+def runtime_licenses(stage):
     # Retain each installed runtime dependency's original license/notices, including
     # native libraries mentioned in wheel licenses. Development-only packages excluded.
     excluded = {'pip', 'pytest', 'iniconfig', 'pluggy', 'colorama', 'pygments', 'colour-science', 'colour-demosaicing'}
@@ -116,9 +130,12 @@ def main():
                 destination = stage / 'licenses' / str(file)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(distribution.locate_file(file), destination)
+    return components
+
+
+def third_party_sources(sources):
     import rawpy
     libraw_version = '.'.join(map(str, rawpy.libraw_version))
-    sources = DIST / ('StarStudio-' + args.tag[1:] + '-third-party-sources.zip')
     source_index = []
     # Include the actual LGPL source releases beside the binary download. rawpy's
     # source archive also carries the build scripts for its bundled LibRaw binding.
@@ -137,6 +154,10 @@ def main():
         z.writestr(f'LibRaw-{libraw_version}.tar.gz', data)
         source_index.append({'file': f'LibRaw-{libraw_version}.tar.gz', 'url': url, 'sha256': hashlib.sha256(data).hexdigest()})
         z.writestr('sources.json', json.dumps(source_index, indent=2))
+    return source_index
+
+
+def finish_release(stage, args, components, sources, source_index):
     (stage / 'licenses/components.json').write_text(json.dumps(components, indent=2), encoding='utf-8')
     (stage / 'licenses/sources.json').write_text(json.dumps(source_index, indent=2), encoding='utf-8')
     (stage / 'licenses/README.txt').write_text(
