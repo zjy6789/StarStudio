@@ -454,6 +454,20 @@ test('detached or leftover cloud previews cannot supply a temporary layer to any
   assert.equal(h.processOptions.selectedLayer('source').doc,tab);
 });
 
+test('cloud controls follow the actual visible star output copy only when blank or still on its original',async()=>{
+  for(const selected of [null,12,13]) {
+    const h=panel();await h.settle();
+    const sky={id:12,name:'无星'},other={id:13,name:'背景副本'},copy={id:14,name:'背景副本'};
+    h.doc.layers.push(sky,other);h.doc.activeHistoryState.id++;await h.tick(800);
+    h.get('backgroundSource').selectedIndex=selected==null?0:selected-10;
+    h.doc.layers.unshift(copy);h.doc.activeHistoryState.id++;
+    h.processOptions.refresh(h.doc,sky,copy);
+    assert.equal(h.processOptions.value('backgroundSource'),selected===13?13:14);
+    assert.equal(h.processOptions.value('processBackground'),null);
+    assert.equal(h.calls.uploads,0);
+  }
+});
+
 test('returning to an edited preview never offers its internal fast layers as sources',async()=>{
   const h=panel();await h.settle();
   h.doc.layers.push({id:12,name:'Sky'});h.doc.activeHistoryState.id++;

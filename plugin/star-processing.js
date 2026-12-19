@@ -889,6 +889,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         history:target.history,blend,result,meta,preview:previewState,previous:family.records.map(record=>record.rootID)},api,report));
       output=composition.layer;
       applied.push({docID:target.doc.id,originID:family.origin,layerID:output.id,rootID:composition.root.id,
+        sourceID:target.layer.id,skyID:backdrop?.layer.id,copyID:composition.background?.id,
         encoding:target.info.starEncoding,mode:blend,depth:target.doc.bitsPerChannel});
       // Writing a separate output changes source history, but not input pixels.
       const revised=selection();
@@ -900,7 +901,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(meta) meta.sourceKey=revised.info.sourceKey;
       if(temporary && !splitGlow) {await remove(last?.result.image);last={key:revised.key,sourceKey:revised.info.sourceKey,encoding:target.info.starEncoding,result};temporary=false;}
       else if(last?.key===target.key) {last.key=revised.key;last.sourceKey=revised.info.sourceKey;}
-      desired=revised;refresh();
+      desired=revised;refresh(target.doc,backdrop?.layer,composition.background);
       status('已创建 '+output.name+(splitGlow?' 和独立辉光层':backdrop?' 的独立合成组':' 星点层')+'。输入图层已保留，可在原文档一次撤销。'+(result?.reconstructedStars?' 重建 '+result.reconstructedStars+' 个星点。':''));
     } finally {
       if(temporary) await remove(result?.image);
@@ -909,6 +910,12 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   reset();updateActions();
   return {updateActions,forgetClosedPreview,previewDocumentID:()=>previewState?.docID,previewSourceID:()=>previewState?.sourceDocID,isModalBusy:()=>modalBusy,
     confirmedInputs:id=>id===confirmed?.docID?confirmed:null,
+    cloudApplied(doc,layer) {
+      // Carry the edited sky back only to the pair that created this copy.
+      if(confirmed?.docID===doc.id && applied.some(r=>r.docID===doc.id && r.copyID===layer.id &&
+         r.sourceID===confirmed.processSource && r.skyID===confirmed.processBackground))
+        confirmed.processBackground=layer.id;
+    },
     previewSourceFor:id=>previewSources.get(id),
     serviceSession(id) {
       if(!id || id===session) return;

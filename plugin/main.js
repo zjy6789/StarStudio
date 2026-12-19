@@ -183,6 +183,12 @@ function refresh(followActive=false) {
   $('documentName').textContent=doc.title+' · '+doc.width+' × '+doc.height;
   inputState();
 }
+function refreshAfterStars(doc,sky,copy) {
+  const selected=value('backgroundSource');
+  refresh();
+  if(copy && docID===doc.id && (selected==null || selected===sky.id))
+    choose('backgroundSource',pickerValues.backgroundSource,copy.id);
+}
 function refreshBlendModes(doc,restore=false) {
   const source=host.layers(doc).find(x=>x.id===value('processSource'))?.layer;
   const key=doc.id+':'+(source?.id || '');
@@ -606,11 +612,12 @@ $('extract').addEventListener('click',async()=>{
 stretchUI=require('./protected-stretch.js').setup({run,api,job,status,report,isBusy:()=>busy,onSource:doc=>{photoStages.set(doc.id,'linear');refresh();documentSnapshot=snapshot();},onApplied:(doc,nonlinear)=>{photoStages.set(doc.id,nonlinear?'developed':'linear');refresh();documentSnapshot=snapshot();}});
 prepareUI=require('./linear-preparation.js').setup({run,api,job,status,isBusy:()=>busy,onPrepared:file=>stretchUI.setLastPrepared(file),onOpened:doc=>{photoStages.set(doc.id,'linear');refresh();}});
 backgroundUI=require('./background.js').setup({run,api,job,status,report,selectedLayer,useActive,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
-detailUI=require('./sky-detail.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,refresh,ensureService});
+detailUI=require('./sky-detail.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,refresh,ensureService,
+  onApplied:(doc,layer)=>processUI.cloudApplied(doc,layer)});
 frameUI=require('./frame-panel.js').setup({run:action=>run(action,false,true),status,choose,value,workingDocument,isBusy:()=>busy,
   isPreview,refresh:()=>{documentSnapshot=null;syncLayers();},isVisible:()=>panelVisible && currentPage==='stack'});
 stackUI=require('./stack.js').setup({run,api,job,status,onSaved:(file,format)=>prepareUI.setLastMaster(file,format),onLayeredOpened:doc=>{photoStages.set(doc.id,'linear');refresh();documentSnapshot=snapshot();}});
-processUI=require('./star-processing.js').setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,starEncoding:(doc,layer)=>starRelation(doc,layer).encoding,refreshBlendModes:()=>refreshBlendModes(workingDocument()),ensureService,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,currentPage:()=>panelVisible?currentPage:null});
+processUI=require('./star-processing.js').setup({run,api,job,status,report,selectedLayer,useActive,value,refresh:refreshAfterStars,starEncoding:(doc,layer)=>starRelation(doc,layer).encoding,refreshBlendModes:()=>refreshBlendModes(workingDocument()),ensureService,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,currentPage:()=>panelVisible?currentPage:null});
 maskUI=require('./protection-masks.js').setup({run,api,job,status,report,selectedLayer,workingDocument,starRelation,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers});
 colorUI=require('./sky-color.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
 denoiseUI=require('./background-denoise.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});

@@ -2,7 +2,7 @@ const host=require('./host.js');
 const fs=require('uxp').storage.localFileSystem;
 const $=id=>document.getElementById(id);
 
-function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureService}) {
+function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureService,onApplied=()=>{}}) {
   const {app,constants}=host;
   const hint=$('detailSummary').textContent;
   const modes=['siril','milkyway','nebula','airglow-green','airglow-red'];
@@ -281,6 +281,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     });
     applied.set(doc.id+':'+added.id,{base:layer.id,mode:mode()});
     await discard();
+    onApplied(doc,layer);
     refresh();status('已保留无星底图。可调整云气组不透明度、复制分层或一次撤销。');
   }
 

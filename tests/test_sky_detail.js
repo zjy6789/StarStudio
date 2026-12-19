@@ -47,6 +47,7 @@ function harness(external=true) {
         medianResidualPx:.13,sourceICC:null}};
     },
     report(){},status:(message,error)=>{messages.push({message,error});get('status').textContent=message;},refresh(){},
+    onApplied:(doc,layer)=>{h.applied={doc,layer};},
     ensureService:async()=>{h.rechecked=true;},
     isBusy:()=>busy,selectedLayer:()=>({doc:h.source,layer:selected})
   });
@@ -218,7 +219,9 @@ for(const external of [true,false]) test('cloud detail stays inside a visible so
   await h.send('detailChoose');
   assert.equal(h.requests.length,1);
   assert.deepEqual(group.layers,[stars,h.original]);
+  assert.equal(h.applied,undefined);
   await h.send('detailApply');
+  assert.equal(h.applied.doc,h.source);assert.equal(h.applied.layer,h.original);
   assert.equal(h.source.layers.length,2);
   assert.equal(h.source.layers[0],group);
   assert.equal(group.layers[0],stars);

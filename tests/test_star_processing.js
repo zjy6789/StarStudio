@@ -1930,6 +1930,34 @@ test('a new source does not inherit an isolated glow selection or original bypas
   assert.equal(h.elements.get('processOriginal').checked,false);
 });
 
+test('cloud edits of the paired output follow the original stars back to the same preview',async()=>{
+  const h=processingHarness();
+  const apply=h.host.applyStarResult,copy={id:52,name:'背景副本'};
+  h.host.applyStarResult=async args=>({...await apply(args),background:copy});
+  h.values.processBackground=12;h.start();await h.flush();
+  const tab=h.ui.previewDocumentID();
+  await h.emit('processExecute','click');await h.flush();
+  h.layers.set(copy.id,copy);
+  assert.equal(h.values.processBackground,12);
+  for(const [doc,layer] of [[{id:8},copy],[h.doc,h.layers.get(13)]]) {
+    h.ui.cloudApplied(doc,layer);
+    assert.equal(h.ui.confirmedInputs(7).processBackground,12);
+  }
+  h.emit('processBackground','change',13);
+  h.ui.cloudApplied(h.doc,copy);
+  assert.equal(h.ui.confirmedInputs(7).processBackground,13);
+  h.emit('processBackground','change',12);await h.flush();
+  h.doc.activeHistoryState.id++;
+  h.ui.cloudApplied(h.doc,copy);
+  h.values.processBackground=h.ui.confirmedInputs(7).processBackground;
+  h.ui.pageChanged();await h.flush();
+  assert.equal(h.calls.native.at(-1).background,52);
+  assert.equal(h.ui.previewDocumentID(),tab);
+  await h.emit('processExecute','click');
+  assert.equal(h.calls.applied.at(-1).background,52);
+  assert.equal(h.calls.applied.at(-1).source,11);
+});
+
 test('repeated applications replace their own earlier results even after switching background or selecting an earlier output',async()=>{
   const h=processingHarness();await h.enableGlow();h.finish('job1');await h.tick(150);
   await h.emit('processExecute','click');await h.flush();

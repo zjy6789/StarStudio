@@ -1111,7 +1111,7 @@ async function applyStarResult({doc,source,background,skyState,blend,result,meta
     if(!placed()) root.move(anchor,constants.ElementPlacement.PLACEBEFORE);
     if(!placed()) throw new Error('无法保留图层顺序，已停止应用。');
     app.activeDocument=doc;
-    return {layer,root};
+    return {layer,root,background:copy?.layers?copy.layers[copy.layers.length-1]:copy};
   });
 }
 

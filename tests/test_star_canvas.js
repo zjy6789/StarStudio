@@ -148,6 +148,7 @@ for(const size of [8,16,32]) test(`${size}-bit application isolates the chosen p
   const first=await apply([]);
   assert.equal(h.source.layers[0],first.root);assert.equal(first.root.blendMode,'normal');
   assert.equal(first.root.layers[0],first.layer);assert.equal(first.root.layers[1].name,'背景副本');
+  assert.equal(first.background,first.root.layers[1]);
   assert.equal(first.root.layers[1].opacity,h.backdrop.opacity);assert.equal(first.root.layers[1].visible,true);
   assert.equal(h.original.visible,true);assert.equal(h.backdrop.visible,true);assert.equal(h.visible(h.original.id),false);assert.equal(h.visible(h.backdrop.id),false);assert.equal(unrelated.visible,true);
   assert.equal(h.original.opacity,75);assert.equal(h.backdrop.opacity,75);
@@ -324,6 +325,7 @@ test('a clipped sky stays editable and separate from stars, even when changing p
   const output=await h.host.applyStarResult({doc,source:h.original,background:h.backdrop,blend:'screen',
     result:h.result,meta:h.meta,preview},h.api,()=>{});
   check(output.root.layers[1]);
+  assert.equal(output.background,output.root.layers[1].layers[2]);
   const retained=doc.layers.find(g=>g.layers?.includes(h.backdrop));
   assert.equal(retained.opacity,0);check(retained);
   assert.equal(output.root.layers[0],output.layer);
