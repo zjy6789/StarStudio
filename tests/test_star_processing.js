@@ -1526,8 +1526,12 @@ test('16-bit gray Linear Light edits warm individual endpoints without requestin
   const first=h.jobs.get('job1').request;
   assert.equal(first.starEncoding,'gray');assert.equal(first.reductionBasis,true);assert.equal(first.alternateBasis,true);
   assert.ok(!first.jointBasis && !first.basisChanges);
+  const view=[112,40,128,48];
+  h.host.starView=async()=>view;
   h.drag(.49);await h.flush();assert.equal(h.calls.quick.at(-1).strength,.49);
-  await h.tick(180);await h.complete('job2');
+  await h.tick(180);
+  assert.deepEqual(h.jobs.get('job2').request.previewRegion,view);
+  h.finish('job2');await h.tick(50);
   h.elements.get('processSplitGlow').checked=true;
   await h.emit('processExecute','click');assert.equal(h.calls.jobs.at(-1).request.splitGlow,true);
 });

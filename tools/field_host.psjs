@@ -179,6 +179,36 @@ async function main(){
   owned.add(gs.docID);
   const grayTab=app.documents.find(d=>d.id===gs.docID);
   const expected=await capture(grayTab);
+  await step('gray viewport');
+  const valid=()=>doc.activeHistoryState.id===base.id;
+  const band=data=>{
+    const raw=new Uint16Array(doc.width*doc.height*3),src=new Uint16Array(data);
+    for(let i=0,j=0;i<src.length;i+=4){raw[j++]=src[i];raw[j++]=src[i+1];raw[j++]=src[i+2];}
+    return [{raw,y:0,rows:doc.height}];
+  };
+  gs.basis=await host.installStarBasis(gs,'gray',[band(disk.gray),band(disk.grayEffect)],grayMeta,valid);
+  check(!!gs.basis,'gray endpoints');
+  const {action,core}=require('photoshop');
+  await action.batchPlay([{_obj:'set',_target:[{_property:'zoom'},{_ref:'document',_id:grayTab.id}],
+    to:{_obj:'zoom',zoom:{_unit:'percentUnit',_value:8}},_options:{dialogOptions:'silent'}}],{});
+  await core.redrawDocument({documentID:grayTab.id});
+  const box=report.grayBox=await host.starView(gs);
+  check(!!box,'gray visible region');
+  const [l,t,r,b]=box,src=new Uint16Array(disk.gray),patch=new Uint16Array((r-l)*(b-t)*4);
+  const referenceGray=expected.slice();
+  for(let y=t;y<b;y++){
+    patch.set(src.subarray((y*doc.width+l)*4,(y*doc.width+r)*4),(y-t)*(r-l)*4);
+    referenceGray.set(basePixels.subarray((y*doc.width+l)*3,(y*doc.width+r)*3),(y*doc.width+l)*3);
+  }
+  check(diff(referenceGray,expected)>5,'gray update is measurable');
+  for(const quick of [false,true]){
+    if(quick)check(await host.showStarBasis(gs,1,valid),'gray quick group');
+    check(await host.showStarRegion(gs,box,patch.slice(),valid),'gray region inserted');
+    const delta=diff(await capture(grayTab),referenceGray);
+    report[quick?'grayQuickDelta':'grayClipDelta']=delta;
+    check(delta<=4,'no second Linear Light blend');
+    check(await host.hideStarRegion(gs) && diff(await capture(grayTab),expected)<=4,'gray exact restored');
+  }
   app.activeDocument=doc;
   const splitGray=await host.applyStarResult({doc,source:signed,background:sky,history:base.id,blend:'linearLight',
     result:{...grayResult,image:'grayStars',glowImage:'grayHalo'},meta:grayMeta},api,noop);

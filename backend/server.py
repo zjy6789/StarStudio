@@ -567,10 +567,10 @@ class Store:
                                     self.processing_cache.get('opaque16') is not pixels):
                                 raise ValueError('独立辉光需要完全不透明的 16 位 RGB 星点。请取消单独输出后重试。')
                             options['glow_output'] = np.empty((*pixels.shape[:2], 3), 'f4')
-                        if want_basis and not gray_basis and request.get('packed16') is True and box is not None:
+                        if want_basis and request.get('packed16') is True and box is not None:
                             try:
                                 patch = preview_region(pixels, box, request['settings'], self.path,
-                                                       self.processing_cache, options['canceled'])
+                                                       self.processing_cache, options['canceled'], encoding)
                             except (ValueError, MemoryError, cv2.error):
                                 patch = None  # A stale or costly view must not prevent full processing.
                             if patch is not None and not job.get('cancel'):

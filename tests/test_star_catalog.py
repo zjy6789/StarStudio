@@ -119,6 +119,27 @@ def test_adaptive_viewport_consults_the_full_catalog(tmp_path):
     assert preview_region(pixels, box, settings, tmp_path, cache, lambda: False) is None
 
 
+@pytest.mark.parametrize('adaptive',[0,1])
+def test_gray_viewport_preserves_negative_corrections_when_light_changes(tmp_path, adaptive):
+    pixels = field()
+    pixels[..., :3] = .5 + pixels[..., :3]*.5
+    pixels[129:134, 100:105, :3] = [.4, .41, .36]
+    pixels.flags.writeable = False
+    cache = processing_source({}, 'gray', encoding='gray')
+    cfg = effects(adaptive=adaptive)
+    box = [51,65,189,188]
+    args = (pixels,box,cfg,tmp_path,cache,lambda:False,'gray')
+    assert preview_region(*args) is None
+    cache['opaque16'] = pixels
+    process_stars(pixels,cfg,tmp_path,cache=cache,encoding='gray')
+    for change in ({'strength':.4},{'color':1.6,'selection':.15,'radius':3}):
+        cfg['glow'].update(change)
+        tile = preview_region(*args)
+        full, _ = process_stars(pixels,cfg,tmp_path,encoding='gray')
+        np.testing.assert_allclose(tile[32:-32,32:-32],encode16(full[97:156,83:157]),rtol=0,atol=1)
+        assert tile[66,50,0] < 32768
+
+
 def test_adaptive_stripe_boundaries_match_full_gaussian_support(tmp_path):
     from backend.star_processing import _diffuse, _restore_glow_source
     pixels = np.zeros((1031, 1960, 3), 'f4')

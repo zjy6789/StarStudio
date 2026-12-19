@@ -865,13 +865,13 @@ def _pack_region(pixels, box, shape, row=0):
     return encode16(pixels)
 
 
-def preview_region(image, box, settings, workdir, cache, canceled):
+def preview_region(image, box, settings, workdir, cache, canceled, encoding='black'):
     """Transient PS16 overlay. Its inner rectangle is at native scale.
 
     Leave a 32 px blend outside the view if a pan exposes the old boundary.
     This alpha is for display only and never enters the full-frame cache.
     """
-    if image.shape[2] != 4 or not isinstance(box, list):
+    if image.shape[2] != 4 or not isinstance(box, list) or encoding not in ('black','gray'):
         return None
     bounds = region_bounds(image.shape, box, settings)
     if bounds is None:
@@ -884,6 +884,8 @@ def preview_region(image, box, settings, workdir, cache, canceled):
     area = np.s_[top:b, left:r]
     tile = image[area]
     verified = _verified_opaque(image, cache)
+    if encoding == 'gray' and not verified:
+        return None
     if not verified and not np.all(tile[..., 3] == 1):
         return None
     # A change in strength can use exact slices of the full stages. Pass
@@ -925,7 +927,8 @@ def preview_region(image, box, settings, workdir, cache, canceled):
                 if 'glow' in sliced:
                     stage = sliced['glow']
                     stages['glow'] = dict(key=stage['key'], halo=stage['halo'][rows])
-                pixels, _ = process_stars(part, active, workdir, cache=stages, canceled=canceled, _display=display)
+                pixels, _ = process_stars(part, active, workdir, cache=stages, encoding=encoding,
+                                          canceled=canceled, _display=display)
                 packed[rows] = _pack_region(pixels, box, image.shape, rows.start)
 
             _pixel_blocks(tile.shape, 131072, render, canceled, parallel_at=500_000)
@@ -935,7 +938,7 @@ def preview_region(image, box, settings, workdir, cache, canceled):
     elif active.get('glow', {}).get('adaptive'):
         return None  # A tile cannot define the field's brightness distribution.
     elif (right-x)*(bottom-y) <= min(4_500_000, w*h//2):
-        out = process_region(image, box, settings, workdir, cache=cache, canceled=canceled, _display=True)
+        out = process_region(image, box, settings, workdir, cache=cache, encoding=encoding, canceled=canceled, _display=True)
     else:
         return None
     return _pack_region(out, box, image.shape)

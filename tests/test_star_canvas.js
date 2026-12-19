@@ -507,7 +507,17 @@ test('gray star endpoints interpolate encoded data inside their own Linear Light
   const bands=await h.host.readStarBasis('processed',meta,async()=>new Uint16Array(meta.width*8*3).buffer,()=>true);
   state.basis=await h.host.installStarBasis(state,'gray',bands,meta,()=>true);
   assert.equal(state.basis.group.blendMode,'linearLight');
+  const doc=h.host.app.activeDocument;
+  const {viewTransform,viewInfo}=fakeView(h,doc);
+  viewTransform[4]=124;viewTransform[5]=0;viewInfo.activeView.globalBounds.right=252;
+  const box=await h.host.starView(state);
+  assert.deepEqual(Array.from(box),[76,0,372,8]);
+  assert.ok(await h.host.showStarRegion(state,box,new Uint16Array(296*8*4),()=>true));
+  assert.ok(state.basis.region.isClippingMask);
   assert.equal(await h.host.showStarBasis(state,.4,()=>true),true);
+  assert.equal(state.basis.region,null);
+  assert.ok(await h.host.showStarRegion(state,box,new Uint16Array(296*8*4),()=>true));
+  assert.equal(state.basis.group.layers[0].id,state.basis.region.id);
   assert.equal(state.basis.high.opacity,40);assert.equal(state.basis.high.blendMode,'normal');
   assert.equal(state.basis.visible,true);
 });

@@ -590,7 +590,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const current=()=>frame===displayed && preview===previewState && version===compositionVersion &&
       !paused && !selectionError && !isBusy() && currentPage()==='process' && !$('processOriginal').checked &&
       desired?.key===key && target.doc.activeHistoryState.id===target.history;
-    if(host.starView && request.starEncoding==='black' && request.packed16 && (request.reductionBasis || request.glowBasis) &&
+    if(host.starView && request.packed16 && (request.reductionBasis || request.glowBasis) &&
        preview?.basis && frame?.sourceKey===target.info.sourceKey && frame.composition===compositionKey &&
        (frame.quick || frame.key) && current()) {
       const box=await host.starView(preview);

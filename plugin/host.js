@@ -442,7 +442,8 @@ async function showStarBasis(state,strength,isCurrent,glow,fromOriginal=false) {
 function activeBasis(state) {
   const doc=app.activeDocument,basis=state?.basis;
   if(!basis || !doc || !state.image || !ownsStarPreview(state,doc)) return null;
-  return basis.visible || basis.effect.blendMode===constants.BlendMode.SCREEN?doc:null;
+  const mode=state.blend==='linearLight'?constants.BlendMode.LINEARLIGHT:constants.BlendMode.SCREEN;
+  return basis.visible || basis.effect.blendMode===mode?doc:null;
 }
 
 async function starView(state) {
@@ -479,8 +480,8 @@ async function showStarRegion(state,box,raw,isCurrent) {
     const view=await starView(state);
     if(!view || !view.every((v,i)=>v===box[i]) || !isCurrent() || context.isCancelled ||
        state.basis!==basis || basis.region!==prior) return false;
-    // Replace the stars inside the Screen group or clip to the previous
-    // exact Screen layer. A second Screen above either would double them.
+    // Replace the encoded star pixels inside their group or clip to the
+    // exact layer. Apply Screen / Linear Light only once.
     const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'星点局部精算'});
     try {
       let layer=prior;
