@@ -122,10 +122,19 @@ def photoshop_doctor(root):
     spec = json.loads((plugin/'manifest.json').read_bytes())
     minimum = spec['host']['minVersion']
     info = dict(minVersion=minimum, panelVersion=spec['version'], listedVersions=[],
-                hostCheck='missingUPIA', panelMatch='notFound')
+                hostCheck='missingUPIA', panelMatch='notFound', installedVersions=[], loadedPanel='unverified')
     data = os.environ.get('APPDATA')
     if data:
         external = Path(data)/'Adobe/UXP/Plugins/External'/(spec['id']+'_'+spec['version'])
+        # These are registrations on disk. A running Photoshop can still
+        # hold a previous version, even when the newest files match exactly.
+        prefix = spec['id']+'_'
+        try:
+            info['installedVersions'] = sorted(
+                p.name[len(prefix):] for p in external.parent.glob(prefix+'*')
+                if p.is_dir() and re.fullmatch(r'\d+\.\d+\.\d+', p.name[len(prefix):]))
+        except OSError:
+            pass
         if external.is_dir():
             try:
                 # Same-version installs can still point at a different unpacked copy.
@@ -197,6 +206,8 @@ def execute(args, result):
                 result['warnings'].append('未能从 Adobe UPIA 确认满足最低版本的 Photoshop。可继续使用离线命令。')
             if host['panelMatch'] != 'same':
                 result['warnings'].append('未核实已安装面板与此目录一致。请查看使用说明中的面板安装排查。')
+            elif len(host['installedVersions']) > 1:
+                result['warnings'].append('磁盘上存在多个版本。请核对 Photoshop 面板上显示的版本，必要时保存工程后重启 Photoshop。')
         if not all(result['dependencies'].values()):
             raise ImportError('Missing dependency')
     elif args.command == 'inspect':

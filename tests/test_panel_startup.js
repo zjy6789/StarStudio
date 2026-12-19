@@ -494,6 +494,16 @@ for(const [health,reason] of [
   assert.equal(h.calls.writes.at(-1).executable,h.chosenFile.nativePath);
 });
 
+test('the running panel shows its own version and only confirms a matched live worker',async()=>{
+  const h=panel();await h.settle();
+  const badge=h.get('runtimeVersion');
+  assert.equal(badge.textContent,'面板与后台 '+manifest.version);
+  h.health={ok:true,version:'0.0.1',session:'wrong'};await h.tick(20000);
+  assert.equal(badge.textContent,'面板 '+manifest.version+' · 后台未匹配');
+  h.health={ok:true,version:manifest.version,session:'correct'};await h.emit('findExecutable');
+  assert.equal(badge.textContent,'面板与后台 '+manifest.version);
+});
+
 test('the heartbeat stops on a version conflict and a later job cannot use the stale backend',async()=>{
   const h=panel();await h.settle();
   h.health={ok:true,version:'0.0.1',session:'wrong'};

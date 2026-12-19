@@ -278,20 +278,28 @@ function useActive(id) {
   $(id).selectedIndex=index;
 }
 async function connectService() {
-  const info=await api('/health');
   const version=require('./manifest.json').version;
+  const badge=$('runtimeVersion');
+  if(!serviceReady) badge.textContent='面板 '+version;
+  const info=await api('/health');
   if(info.version!==version) throw serviceConflict('面板版本 '+version+' 与后台版本 '+(info.version || '未知')+' 不一致');
   processUI?.serviceSession(info.session);
   serviceReady=true;
+  badge.textContent='面板与后台 '+version;
+}
+function serviceOffline() {
+  serviceReady=false;
+  $('runtimeVersion').textContent='面板 '+require('./manifest.json').version+' · 后台未匹配';
 }
 async function ensureService() {
-  try { await connectService(); return; } catch(e) { serviceReady=false;if(e.conflict) throw e; }
+  try { await connectService(); return; } catch(e) { serviceOffline();if(e.conflict) throw e; }
   status('正在准备图像处理…');
   const error=await require('uxp').shell.openPath(config.launcher,'启动星点处理组件，仅在使用插件期间后台运行，不会设置开机自启。');
   if(error) throw new Error('未能启动图像处理组件：'+error);
   for(let i=0;i<30;i++) {
     try { await connectService(); return; }
     catch(e) {
+      if(e.conflict || i===29) serviceOffline();
       if(e.conflict) throw e;
       if(i===29) throw new Error('图像处理组件启动失败，请检查 artifacts/bridge-background.log。');
     }
@@ -604,7 +612,7 @@ document.addEventListener('uxpcommand',event=>{
 });
 setInterval(()=>{
   if(panelVisible && serviceReady && !busy) connectService().catch(e=>{
-    serviceReady=false;
+    serviceOffline();
     if(e.conflict) status(e.message,true);
   });
 },20000);

@@ -111,6 +111,7 @@ def test_photoshop_doctor_only_lists_and_reports_the_matching_panel(capsys, tmp_
     info = report['photoshop']
     assert info['hostCheck'] == 'meetsMinimum' and info['listedVersions'] == ['27.1.0']
     assert info['panelMatch'] == 'notFound'
+    assert info['installedVersions'] == [] and info['loadedPanel'] == 'unverified'
     plugin = commands.ROOT/'plugin'
     spec = json.loads((plugin/'manifest.json').read_bytes())
     installed = tmp_path/'Adobe/UXP/Plugins/External'/(spec['id']+'_'+spec['version'])
@@ -127,6 +128,11 @@ def test_photoshop_doctor_only_lists_and_reports_the_matching_panel(capsys, tmp_
         (folder/'bridge.json').write_text(json.dumps(dict(launcher=str(launcher), token='private')), encoding='utf8')
     report = commands.photoshop_doctor(local.parent)
     assert report['panelMatch'] == 'same' and 'private' not in str(report)
+    (installed.parent/(spec['id']+'_0.0.1')).mkdir()
+    (installed.parent/(spec['id']+'_private')).mkdir()
+    report = commands.photoshop_doctor(local.parent)
+    assert set(report['installedVersions']) == {'0.0.1', spec['version']}
+    assert report['loadedPanel'] == 'unverified' and 'private' not in str(report)
     (installed/'bridge.json').write_text('{}', encoding='utf8')
     assert commands.photoshop_doctor(local.parent)['panelMatch'] == 'different'
     (local/'bridge.json').write_text('{}', encoding='utf8')

@@ -30,6 +30,7 @@
 在解压目录打开 PowerShell，运行 `.\starstudio.cmd doctor --photoshop`。这一步只检查，不启动 PS、不改动安装。
 
 - `hostCheck` 为 `meetsMinimum` 表示 Adobe 的插件管理工具 UPIA 列出了符合最低版本的 Photoshop。若为 `missingUPIA`、`listFailed`、`timeout` 或 `unconfirmed`，先检查 Creative Cloud 是否识别了这台电脑上的 Photoshop。`belowMinimum` 表示列出的版本都偏低。
+- `installedVersions` 只列同一插件 ID 的本机安装目录版本。`loadedPanel` 为 `unverified` 表示命令行不能确认当前 Photoshop 已加载哪一版。以面板顶端「面板与后台」显示的版本为准。若显示「后台未匹配」，请先关闭其他试用面板并检查安装目录。
 - `panelMatch` 为 `same` 仅确认磁盘上的同版面板和该目录一致。Photoshop 已经打开时可能仍在运行旧版。RC25 起星点加工底部应有「开始预览」，旧的「使用刚分离的结果」已移除。若仍是旧界面，请在方便时自行保存工程、退出并重新打开 Photoshop，勿重复安装或强制结束进程。`notFound` 表示未发现该版本，`different` 表示未能核对一致。切勿通过卸载日用 Star Studio 解决试用版问题。
 
 如果双击报错、UPIA 识别出符合要求的 Photoshop 且尚未安装此试用版，可改用 [Adobe 官方 UPIA](https://developer.adobe.com/uxp/guides/how-to/distribution/install/)。先在固定目录完成「准备面板」。**下列第二行会安装试用版**，请确认这是自己刚刚生成的 CCX。
