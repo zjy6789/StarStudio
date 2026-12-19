@@ -6,7 +6,10 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   const {app,constants}=host;
   const hint=$('detailSummary').textContent;
   const modes=['siril','milkyway','nebula','airglow-green','airglow-red'];
-  const names=['云气增强','银河细节','发射星云候选','绿色气辉候选','红色气辉候选'];
+  const names=['Siril 细节','银河细节','发射星云候选','绿色气辉候选','红色气辉候选'];
+  const labels={structure:'银河明暗与暗带',texture:'云气细纹理',nebula:'红色星云候选',
+    'airglow-green':'绿色气辉候选','airglow-red':'红色气辉候选'};
+  const groupName=()=> '云气增强 · '+names[$('detailMode').selectedIndex];
   const applied=new Map();
   const duplicateMessage='此底图已有同类增强。请调整对应增强层的不透明度，或选择其他模式。';
   $('detailMode').selectedIndex=1;
@@ -42,12 +45,15 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     if(applied.has(doc.id+':'+layer.id))
       throw new Error('请选原无星底图，避免重复处理增强结果。');
     if(siblings.some(l=>applied.get(doc.id+':'+l.id)?.base===layer.id && !stack.some(s=>s.id===l.id)))
-      throw new Error('已有增强层未剪贴到此底图。请先在普通无星图层上处理，并保留剪贴关系。');
+      throw new Error('已有增强组被移动或改变了混合方式。请放回底图上方并使用穿透模式。');
     for(const item of stack.slice(0,-1)) {
       const prior=applied.get(doc.id+':'+item.id);
-      if(!prior || prior.base!==layer.id || item.blendMode!==prior.blend)
-        throw new Error('底图上方存在其他剪贴调整。请先在无星副本上处理，保留原剪贴关系。');
-      if(prior.mode===mode()) throw new Error(duplicateMessage);
+      if(item.isClippingMask) {
+        if(prior) throw Error('增强组不应剪贴到底图，请恢复穿透模式。');
+        continue;
+      }
+      if(prior && prior.base!==layer.id) throw new Error('此增强组来自其他底图，请核对图层顺序。');
+      if(prior?prior.mode===mode():item.name===groupName()) throw new Error(duplicateMessage);
     }
     return {doc,docID:doc.id,layer,parents:parents.join('/'),history:doc.activeHistoryState.id,top:stack[0],sky:host.skyVisibility(doc,layer)};
   }
@@ -62,7 +68,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     const i=p?.weights?1:0;
     return !!p && contains(p.tabID) && !p.tab.path && p.tab.activeHistoryState.id===p.history &&
       p.tab.layers.length===2+i && p.tab.layers[i].id===p.effect.id && p.effect.visible &&
-      p.tab.layers[i+1].visible && (!p.prior || p.prior.every(([l,visible])=>l.visible===visible)) &&
+      p.tab.layers[i+1].visible && host.visibilityOf(p.tab.layers)===p.visibility &&
       (!p.weights || p.tab.layers[0].id===p.weights.id && p.weights.visible);
   }
   function validate(p) {
@@ -121,7 +127,8 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   async function create(input,meta,result) {
     const {doc}=input;
     const valid=()=>!canceled && app.activeDocument?.id===doc.id && current(input);
-    const bands=await host.readPackedResult(result,meta,api,valid);
+    const rgb={...meta,components:3,packed16:true};
+    const bands=await host.readPackedResult(result,rgb,api,valid);
     return host.core.executeAsModal(async context=>{
       if(!valid()) throw new Error('底图或当前文档已变化，已停止创建云气预览。');
       const tab=await doc.duplicate('云气增强预览 · '+meta.name,true);
@@ -131,32 +138,44 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
             throw new Error('已停止创建云气预览。');
         };
         const copied=Array.from(tab.layers);
-        let base,prior;
+        let base;
         if(input.sky) {
           base=await host.copySky(doc,input.layer,tab,'已有云气增强');
-          prior=Array.from(base.layers,l=>[l,l.visible]);
         } else {
           base=await tab.createLayer({name:'原无星底图'});
           await host.copyOpaquePixels(tab,base,meta,check);
         }
         for(const layer of copied) await layer.delete();
         base.visible=true;base.opacity=100;base.blendMode=constants.BlendMode.NORMAL;
-        if(prior) tab.activeLayers=[base];
-        const effect=await host.write(tab,result.image,meta,'云气细节',api,report,context,null,bands);
-        check();
-        if(prior) base.sendToBack();
-        else effect.move(base,constants.ElementPlacement.PLACEBEFORE);
-        effect.visible=true;effect.blendMode=prior?constants.BlendMode.LINEARLIGHT:constants.BlendMode.NORMAL;
+        const parts=[];
+        for(const {role,image} of result.layers) {
+          tab.activeLayers=[parts[0] || base];
+          const part=await host.write(tab,image,rgb,labels[role],api,report,context,null,parts.length?null:bands);
+          check();
+          if(!parts.length && input.sky) base.sendToBack();
+          else if(tab.layers[0].id!==part.id) part.move(parts[0] || base,constants.ElementPlacement.PLACEBEFORE);
+          part.visible=true;part.opacity=100;part.blendMode=constants.BlendMode.LINEARLIGHT;
+          parts.unshift(part);
+        }
+        const effect=await tab.createLayerGroup({name:groupName(),fromLayers:parts,blendMode:constants.BlendMode.PASSTHROUGH});
+        if(!effect || effect.layers.length!==parts.length || effect.layers.some((l,i)=>l.id!==parts[i].id))
+          throw Error('无法保留云气分层，已停止预览。');
+        effect.visible=true;effect.blendMode=constants.BlendMode.PASSTHROUGH;
         effect.opacity=amount();
         let weights;
         if(result.weightImage) {
-          weights=await host.write(tab,result.weightImage,{...meta,components:3,weights:true},'作用范围',api,report,context);
+          tab.activeLayers=[effect];
+          weights=await host.write(tab,result.weightImage,rgb,'作用范围',api,report,context);
           check();
-          weights.move(effect,constants.ElementPlacement.PLACEBEFORE);
+          if(tab.layers[0].id!==weights.id) weights.move(effect,constants.ElementPlacement.PLACEBEFORE);
           weights.visible=true;weights.blendMode=constants.BlendMode.NORMAL;weights.opacity=0;
         }
         app.activeDocument=tab;
-        return {tab,tabID:tab.id,input,effect,weights,prior,history:tab.activeHistoryState.id,anchor:tab.activeHistoryState};
+        if(tab.layers.length!==(weights?3:2) || tab.layers[tab.layers.length-1].id!==base.id ||
+           tab.layers[weights?1:0].id!==effect.id || effect.blendMode!==constants.BlendMode.PASSTHROUGH)
+          throw Error('无法将增强组与底图分开，已停止预览。');
+        return {tab,tabID:tab.id,input,effect,weights,visibility:host.visibilityOf(tab.layers),
+          history:tab.activeHistoryState.id,anchor:tab.activeHistoryState};
       } catch(e) {
         await tab.closeWithoutSaving();
         if(contains(doc.id)) app.activeDocument=doc;
@@ -167,6 +186,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   async function choose() {
     const input=source();
     amount();
+    await host.checkCloudBase(input.doc,input.layer);
     const external=mode()==='siril';
     const file=external?await fs.getFileForOpening({types:['tif','tiff'],allowMultiple:false}):null;
     if(external && !file) return;
@@ -178,19 +198,22 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     canceled=false;
     try {
       status('正在读取无星底图…');
-      if(!external && $('detailProtect').checked) {
+      if($('detailProtect').checked) {
         protection=await host.core.executeAsModal(()=>host.uploadSelection(input.doc,api,report),
           {commandName:'读取云气保护选区'});
       }
       meta=await host.upload(input.doc,input.layer,api,report,{history:input.history,
         commandName:'读取无星底图',current:()=>current(input) && app.activeDocument?.id===input.doc.id});
       result=await job({op:'enhance',image:meta.id,mode:mode(),source:file?.nativePath,strength:1,
-        autoAlign:$('detailAuto').checked,protection,difference:!!input.sky},id=>{task=id;updateActions(true);});
+        autoAlign:$('detailAuto').checked,protection,layers:true},id=>{task=id;updateActions(true);});
       task=null;
       updateActions(true);
       if(canceled) return;
       const stats=result.alignment;
-      if(!result.packed16 || !!result.difference!==!!input.sky || (external?!stats:!result.weightImage || result.signal?.mode!==mode()))
+      const roles=external || mode()==='milkyway'?['structure','texture']:[mode()];
+      if(!result.packed16 || !Array.isArray(result.layers) || result.layers.length!==roles.length ||
+         result.layers.some((l,i)=>l.role!==roles[i] || !l.image) || result.layers[0].image!==result.image ||
+         (external?!stats:!result.weightImage || result.signal?.mode!==mode()))
         throw new Error('请使用配套的云气增强后台。');
       preview=await create(input,meta,result);
       $('detailSummary').textContent=external?file.name+' · '+(stats.alignment==='verified'?'原位核对通过':'已自动配准')+
@@ -198,7 +221,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
         ' 像素。未确认区域保留底图。'+(stats.sourceICC?'':'参考图无 ICC，仅取明暗。'):
         '作用范围约 '+(100*result.signal.coverage).toFixed(1)+'%'+(protection?' · 已保护选区。':'。')+
         '请检查灯光、地景和残星。取消预览后可切换模式。';
-      status('云气预览已生成。调整强度后可在原工程创建独立图层。');
+      status('云气预览已生成。应用后可调整整组强度，单独开关或复制线性光层。');
     } finally {
       task=null;
       await remove(result?.image);await remove(meta?.id);await remove(protection);
@@ -237,22 +260,21 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     const added=await host.transaction(doc,'云气增强',async context=>{
       validate(p);
       const output=await p.effect.duplicate(doc);
-      output.name=layer.name+'_'+names[$('detailMode').selectedIndex];
-      output.blendMode=p.effect.blendMode;output.opacity=opacity;output.visible=true;
+      output.name=groupName();
       output.move(top,constants.ElementPlacement.PLACEBEFORE);
-      if(!layer.isBackgroundLayer && !output.isClippingMask) output.isClippingMask=true;
+      output.blendMode=constants.BlendMode.PASSTHROUGH;output.opacity=opacity;output.visible=true;
       const siblings=layer.parent?.layers || doc.layers;
       const index=siblings.findIndex(item=>item.id===output.id);
-      if(index<0 || siblings[index+1]?.id!==top.id || !layer.isBackgroundLayer &&
-         (host.skyLayers(doc,layer)[0].id!==output.id || !output.isClippingMask))
-        throw new Error('无法在无星底图上方保留原蒙版范围，已停止应用。');
+      if(index<0 || siblings[index+1]?.id!==top.id || host.skyLayers(doc,layer)[0].id!==output.id ||
+         output.layers.length!==p.effect.layers.length || output.layers.some((l,i)=>!l.visible || l.name!==p.effect.layers[i].name))
+        throw new Error('无法在无星底图上方保留云气分层，已停止应用。');
       if(context.isCancelled) throw new Error('已取消云气增强。');
       app.activeDocument=doc;
       return output;
     });
-    applied.set(doc.id+':'+added.id,{base:layer.id,mode:mode(),blend:added.blendMode});
+    applied.set(doc.id+':'+added.id,{base:layer.id,mode:mode()});
     await discard();
-    refresh();status('云气增强已应用，保留原无星底图。可调整新图层不透明度或一次撤销。');
+    refresh();status('已保留无星底图。可调整云气组不透明度、复制分层或一次撤销。');
   }
 
   $('detailOptions').addEventListener('click',()=>{
@@ -264,7 +286,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   function showMode() {
     const external=mode()==='siril';
     $('detailAutoRow').classList.toggle('collapsed',!external);
-    for(const id of ['detailProtectRow','detailWeightsRow']) $(id).classList.toggle('collapsed',external);
+    $('detailWeightsRow').classList.toggle('collapsed',external);
     $('detailChoose').textContent=external?'选择无星 TIFF 并预览':'生成增强预览';
     $('detailSummary').textContent=instructions();
   }

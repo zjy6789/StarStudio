@@ -562,17 +562,33 @@ function setStarBlendMode(layer, mode, doc) {
   layer.blendMode=constants.BlendMode[names[mode]];
 }
 
+function cloudGroup(layer) {
+  return layer.name.startsWith('云气增强 · ') && layer.blendMode===constants.BlendMode.PASSTHROUGH &&
+    !layer.isClippingMask && layer.layers?.length &&
+    Array.from(layer.layers).every(l=>l.blendMode===constants.BlendMode.LINEARLIGHT && !l.isClippingMask);
+}
+
+async function checkCloudBase(doc,layer) {
+  // A pass-through group must not expose a correction on the far side of a masked sky.
+  const [info]=await action.batchPlay([{_obj:'get',_target:[{_ref:'layer',_id:layer.id},
+    {_ref:'document',_id:doc.id}],_options:{dialogOptions:'dontDisplay'}}],{});
+  if(!info || info._obj==='error') throw Error('无法核对底图蒙版，请重新选择无星底图。');
+  if(info.hasUserMask && info.userMaskEnabled!==false || info.hasVectorMask && info.vectorMaskEnabled!==false)
+    throw Error('底图自身有蒙版，请选未遮挡的无星底图。外层组的蒙版可以保留。');
+}
+
 function skyLayers(doc,base) {
   if(base.isClippingMask) throw Error('请选择剪贴组底部的无星底图，插件会带上它的剪贴调整。');
   const siblings=base.parent?.layers || doc.layers;
   const layers=[base];
-  for(let i=siblings.findIndex(l=>l.id===base.id)-1;i>=0 && siblings[i].isClippingMask;i--)
-    layers.unshift(siblings[i]);
+  let i=siblings.findIndex(l=>l.id===base.id)-1;
+  while(i>=0 && siblings[i].isClippingMask) layers.unshift(siblings[i--]);
+  while(i>=0 && cloudGroup(siblings[i])) layers.unshift(siblings[i--]);
   return layers;
 }
 
 function visibilityOf(layers) {
-  return Array.from(layers,l=>l.id+':'+Number(l.visible)).join(',');
+  return Array.from(layers,l=>l.id+':'+Number(l.visible)+(l.layers?'['+visibilityOf(l.layers)+']':'')).join(',');
 }
 
 function skyVisibility(doc,base) {
@@ -1105,4 +1121,6 @@ module.exports.readPackedResult=readStarResult;
 module.exports.copySky=copySky;
 module.exports.skyLayers=skyLayers;
 module.exports.skyVisibility=skyVisibility;
+module.exports.visibilityOf=visibilityOf;
+module.exports.checkCloudBase=checkCloudBase;
 module.exports.closeFloatPreview=closeFloatPreview;

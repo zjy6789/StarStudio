@@ -33,15 +33,17 @@ function harness(external=true) {
         assert.match(path,/format=rgb16/);
         return new Uint16Array(h.meta.width*h.meta.height*3).fill(26700).buffer;
       }
-      assert.match(path,/^\/images\/result\?/);
-      return new Float32Array(h.meta.width*h.meta.height*4).buffer;
+      assert.match(path,/^\/images\/(result|texture)\?.*format=rgb16/);
+      return new Uint16Array(h.meta.width*h.meta.height*3).fill(path.includes('texture')?32900:32500).buffer;
     },
     job:async(request,started)=>{
       requests.push(request);started('testing');if(h.wait)await h.wait;
       if(h.error)throw h.error;
-      if(request.mode!=='siril')return {image:'result',packed16:true,difference:!h.legacy && request.difference,weightImage:'weights',
+      const roles=['siril','milkyway'].includes(request.mode)?['structure','texture']:[request.mode];
+      const layers=h.legacy?undefined:roles.map((role,i)=>({role,image:i?role:'result'}));
+      if(request.mode!=='siril')return {image:'result',packed16:true,layers,weightImage:'weights',
         signal:{mode:request.mode,coverage:.08}};
-      return {image:'result',packed16:true,difference:request.difference,alignment:{alignment:'registered',verifiedRegions:18,totalRegions:20,
+      return {image:'result',packed16:true,layers,alignment:{alignment:'registered',verifiedRegions:18,totalRegions:20,
         medianResidualPx:.13,sourceICC:null}};
     },
     report(){},status:(message,error)=>{messages.push({message,error});get('status').textContent=message;},refresh(){},
@@ -95,12 +97,13 @@ test('a repeated cloud correction only labels the matching mode and layer, prese
   assert.equal(h.requests.length,1);assert.equal(h.source.layers.length,3);
 });
 
-test('Siril import uses an independent PS preview, changes only opacity, then commits one separate layer',async()=>{
+test('Siril preview changes only group opacity, then commits editable gray layers in one action',async()=>{
   const h=harness();
   await h.send('detailChoose');
   assert.equal(h.requests.length,1);
   assert.equal(h.requests[0].op,'enhance');assert.equal(h.requests[0].source,h.file.nativePath);
   assert.equal(h.requests[0].strength,1);assert.equal(h.requests[0].autoAlign,true);
+  assert.equal(h.requests[0].layers,true);
   const tab=h.app.activeDocument;
   assert.notEqual(tab,h.source);assert.equal(tab.id,h.ui.previewDocumentID());
   assert.equal(tab.layers.length,2);assert.equal(tab.layers[0].opacity,35);
@@ -114,8 +117,12 @@ test('Siril import uses an independent PS preview, changes only opacity, then co
   await h.send('detailApply');
   assert.equal(h.app.documents.length,1);assert.equal(h.app.activeDocument,h.source);
   assert.equal(h.source.layers[1],h.original);assert.ok(h.original.visible);
-  assert.equal(h.source.layers[0].isClippingMask,true);
-  assert.equal(h.source.layers[0].opacity,46);assert.equal(h.source.layers[0].blendMode,'normal');
+  const effect=h.source.layers[0];
+  assert.ok(!effect.isClippingMask);
+  assert.equal(effect.opacity,46);assert.equal(effect.blendMode,'passThrough');
+  assert.deepEqual(effect.layers.map(l=>[l.name,l.visible,l.blendMode,l.opacity]),
+    [['云气细纹理',true,'linearLight',100],['银河明暗与暗带',true,'linearLight',100]]);
+  assert.deepEqual(h.writes.map(w=>w.imageData.raw[0]),[32500,32900]);
   assert.equal(h.history.filter(x=>x.doc===h.source).length,1);
   assert.equal(h.ui.previewDocumentID(),null);
 });
@@ -217,7 +224,8 @@ for(const external of [true,false]) test('cloud detail stays inside a visible so
   assert.equal(group.layers[0],stars);
   assert.equal(group.layers[2],h.original);
   assert.equal(group.layers[1].opacity,35);
-  assert.ok(group.layers[1].isClippingMask);
+  assert.equal(group.layers[1].blendMode,'passThrough');
+  assert.deepEqual(group.layers[1].layers.map(l=>l.blendMode),['linearLight','linearLight']);
   assert.equal(h.history.length,1);
   await assert.rejects(h.send('detailChoose'),/同类增强/);
 });
@@ -245,12 +253,84 @@ test('reparenting or hiding an ancestor while the preview is open prevents any w
   }
 });
 
-test('Siril leaves an unconfirmed stack of clipped adjustments in place',async()=>{
+test('Siril preserves the existing clipped chain between the base and the new group',async()=>{
   const h=harness(),upper=h.layer(h.source,'局部曲线');
   upper.isClippingMask=true;h.source.layers.unshift(upper);
+  await h.send('detailChoose');
+  const copy=h.app.activeDocument.layers[1].layers[0];
+  assert.equal(copy.name,upper.name);assert.equal(copy.visible,false);assert.equal(copy.isClippingMask,true);
+  await h.send('detailApply');
+  assert.equal(h.source.layers[1],upper);assert.equal(h.source.layers[2],h.original);
+  assert.equal(upper.isClippingMask,true);assert.equal(upper.visible,false);
+  assert.equal(h.source.layers[0].blendMode,'passThrough');
+  assert.equal(h.history.length,1);
+});
+
+test('a broken copy of a clipping chain aborts the preview and never edits its source',async()=>{
+  const h=harness(false),upper=h.layer(h.source,'局部曲线');
+  upper.isClippingMask=true;h.source.layers.unshift(upper);
+  const before=h.source.layers.slice(),dup=h.source.duplicateLayers;
+  h.source.duplicateLayers=(items,target)=>dup(items.slice(1),target);
   await assert.rejects(h.send('detailChoose'),/剪贴/);
-  assert.equal(h.requests.length,0);
-  assert.equal(h.source.layers[0],upper);
+  assert.equal(h.app.documents.length,1);assert.equal(h.history.length,0);
+  assert.deepEqual(h.source.layers,before);
+});
+
+test('Siril accepts a protection selection, but refuses to spill through a masked sky',async()=>{
+  const h=harness();
+  for(const key of ['hasUserMask','hasVectorMask']) {
+    h.action.batchPlay=async()=>[{[key]:true}];
+    await assert.rejects(h.send('detailChoose'),/蒙版/);
+    assert.ok(!h.opened && !h.requests.length);
+  }
+  h.action.batchPlay=async()=>[{hasUserMask:true,userMaskEnabled:false}];
+  h.get('detailProtect').checked=true;
+  await h.send('detailChoose');
+  assert.equal(h.requests[0].protection,'protection');
+  assert.ok(h.deleted.includes('/images/protection'));
+});
+
+test('an eye toggle inside a detail group without history protects the modified preview',async()=>{
+  const h=harness();await h.send('detailChoose');
+  const tab=h.app.activeDocument;
+  tab.layers[0].layers[0].visible=false;
+  await assert.rejects(h.send('detailApply'),/变化/);
+  await h.send('detailCancel');
+  assert.ok(h.app.documents.includes(tab));assert.equal(h.history.length,0);
+});
+
+test('copied cloud bands survive star processing with opacity and eye state intact',async()=>{
+  const h=harness(false);
+  h.select(h.backdrop);
+  h.backdrop.visible=true;h.backdrop.opacity=h.backdrop.fillOpacity=100;
+  await h.send('detailChoose');await h.send('detailApply');
+  const group=h.source.layers[1];
+  group.layers[0].visible=false;
+  const copy=h.layer(h.source,'银河明暗与暗带 拷贝');
+  copy.visible=true;copy.blendMode='linearLight';copy.opacity=65;
+  group.layers.unshift(copy);
+  const check=g=>{
+    assert.equal(g.blendMode,'passThrough');assert.equal(g.opacity,35);
+    assert.deepEqual(g.layers.map(l=>[l.name,l.visible,l.opacity]),[
+      [copy.name,true,65],['云气细纹理',false,100],['银河明暗与暗带',true,100]]);
+  };
+  const preview=await h.host.canvasStarPreview(null,h.result,h.meta,h.background,'screen',h.api,()=>{});
+  check(preview.backdrop.layers[0]);
+  const {root}=await h.host.applyStarResult({doc:h.source,source:h.original,background:h.backdrop,
+    blend:'screen',result:h.result,meta:h.meta,preview},h.api,()=>{});
+  check(root.layers[1].layers[0]);check(group);
+  assert.equal(h.visible(h.backdrop.id),false);assert.equal(h.visible(group.id),false);
+});
+
+test('a true Background can keep separate nebula and Siril groups without being unlocked',async()=>{
+  const h=harness();
+  h.original.isBackgroundLayer=true;
+  await h.send('detailChoose');await h.send('detailApply');
+  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
+  await h.send('detailChoose');await h.send('detailApply');
+  assert.ok(h.original.isBackgroundLayer);
+  assert.deepEqual(h.source.layers.slice(0,2).map(x=>x.layers.length),[1,2]);
+  assert.equal(h.source.layers[2],h.original);
 });
 
 test('airglow adds its own change above existing Milky Way detail, retaining both strengths',async()=>{
@@ -261,28 +341,29 @@ test('airglow adds its own change above existing Milky Way detail, retaining bot
   h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
   h.get('detailAmount').value=25;
   await h.send('detailChoose');
-  assert.equal(h.requests.at(-1).difference,true);
+  assert.equal(h.requests.at(-1).layers,true);
   const tab=h.app.activeDocument;
-  assert.equal(tab.layers[1].blendMode,'linearLight');
+  assert.equal(tab.layers[1].blendMode,'passThrough');
   assert.equal(tab.layers[2].layers[0].opacity,40);
   await h.send('detailApply');
   const [second,prior,base]=h.source.layers;
-  assert.equal(second.opacity,25);assert.equal(second.blendMode,'linearLight');
-  assert.ok(second.isClippingMask && prior.isClippingMask);
+  assert.equal(second.opacity,25);assert.equal(second.blendMode,'passThrough');
+  assert.equal(second.layers[0].blendMode,'linearLight');
+  assert.ok(!second.isClippingMask && !prior.isClippingMask);
   assert.equal(prior,first);assert.equal(first.opacity,40);assert.equal(base,h.original);
   assert.equal(h.history.length,2);
   await assert.rejects(h.send('detailChoose'),/同类增强/);
 });
 
-test('a second enhancement stops if the first is unclipped or the bridge returns a full image',async()=>{
-  for(const reason of ['background','unclipped','oldBridge']) {
+test('a second enhancement stops if the first group was detached or a full image is returned',async()=>{
+  for(const reason of ['detached','modified','oldBridge']) {
     const h=harness();
-    h.original.isBackgroundLayer=reason==='background';
     await h.send('detailChoose');await h.send('detailApply');
     h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
-    if(reason==='unclipped') h.source.layers[0].isClippingMask=false;
+    if(reason==='detached') h.source.layers.push(h.source.layers.shift());
+    if(reason==='modified') h.source.layers[0].blendMode='normal';
     h.legacy=reason==='oldBridge';
-    await assert.rejects(h.send('detailChoose'),h.legacy?/配套/:/剪贴/);
+    await assert.rejects(h.send('detailChoose'),h.legacy?/配套/:/增强组/);
     assert.equal(h.app.documents.length,1);
     assert.equal(h.source.layers.length,3);
     assert.equal(h.history.length,1);

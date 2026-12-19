@@ -7,7 +7,7 @@ function setup(size=16) {
   const operations=[],writes=[],history=[];
   const constants={BitsPerChannelType:{EIGHT:8,SIXTEEN:16,THIRTYTWO:32},
     LayerKind:{NORMAL:'pixel',SMARTOBJECT:'smartObject'},
-    BlendMode:{NORMAL:'normal',LIGHTEN:'lighten',SCREEN:'screen',COLORDODGE:'colorDodge',LINEARDODGE:'linearDodge',LIGHTERCOLOR:'lighterColor',LINEARLIGHT:'linearLight'},
+    BlendMode:{NORMAL:'normal',LIGHTEN:'lighten',SCREEN:'screen',COLORDODGE:'colorDodge',LINEARDODGE:'linearDodge',LIGHTERCOLOR:'lighterColor',LINEARLIGHT:'linearLight',PASSTHROUGH:'passThrough'},
     ElementPlacement:{PLACEBEFORE:'placeBefore',PLACEAFTER:'placeAfter'}};
   const app={documents:[],activeDocument:null},action={batchPlay:async()=>[{colorSettings:{RGBBlendGamma:false}}]};
   function layer(doc,name,kind='pixel') {
@@ -20,7 +20,7 @@ function setup(size=16) {
       },
       duplicate:async target=>{
         operations.push('copyLayer');
-        const copy=layer(target,item.name,item.kind);copy.opacity=item.opacity;
+        const copy=clone(target,item);
         target.layers.unshift(copy);app.activeDocument=target;return copy;
       },
       sendToBack:()=>{doc.layers.splice(doc.layers.indexOf(item),1);doc.layers.push(item);},
@@ -30,6 +30,12 @@ function setup(size=16) {
         layers.splice(layers.indexOf(relative)+(where==='placeAfter'?1:0),0,item);
       }};
     return item;
+  }
+  function clone(doc,item) {
+    const {name,kind,visible,opacity,blendMode,isClippingMask}=item;
+    const copy=Object.assign(layer(doc,name,kind),{visible,opacity,blendMode,isClippingMask});
+    if(item.layers)copy.layers=item.layers.map(child=>clone(doc,child));
+    return copy;
   }
   function document(name) {
     const doc={id:nextID++,name,width:2048,height:8,bitsPerChannel:size,profile:'Unregistered embedded ICC',layers:[],activeHistoryState:{id:1},
@@ -41,7 +47,7 @@ function setup(size=16) {
         group.blendMode=options.blendMode;group.visible=true;group.opacity=options.opacity??100;doc.layers.splice(where,0,group);return group;
       },
       duplicateLayers:async(items,target)=>{
-        const copies=items.map(l=>Object.assign(layer(target,l.name,l.kind),{visible:l.visible,opacity:l.opacity,isClippingMask:l.isClippingMask}));
+        const copies=items.map(l=>clone(target,l));
         target.layers.unshift(...copies);
         return [original]; // Photoshop can return the source selection instead of the copies.
       },
