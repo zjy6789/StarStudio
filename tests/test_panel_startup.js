@@ -66,7 +66,9 @@ function panel(options={}) {
       if(name==='./host.js')return host;
       if(name==='./manifest.json')return manifest;
       if(name==='./bridge.json')return {url:'http://127.0.0.1:8765',token:'test-token',launcher:'D:\\StarStudio\\Start.exe',starnet:'D:\\engine\\starnet2.exe'};
-      if(name==='uxp')return {storage:{localFileSystem:storage},shell:{openPath:async(...args)=>{calls.launch.push(args);return h.launchError;},
+      if(name==='uxp')return {storage:{localFileSystem:storage},shell:{openPath:async(...args)=>{calls.launch.push(args);
+        if(options.launchGate)await options.launchGate;
+        return h.launchError;},
         openExternal:async(...args)=>{calls.external.push(args);return h.externalError||'';}}};
       if(name==='./stack.js')return {setup:options=>{stackSetups++;h.stackOptions=options;return {updateActions(){}};}};
       if(name==='./frame-panel.js')return {setup:options=>{h.frameOptions=options;return {updateLayers(){},updateActions(){},isRendering:()=>false,checkPreview(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.framePreviewID};}};
@@ -528,14 +530,29 @@ test('startup launches on demand and waits for health before enabling actions',a
   const h=panel({healthFailures:2});await h.settle();
   assert.equal(h.calls.launch.length,1);assert.equal(h.calls.launch[0][0],'D:\\StarStudio\\Start.exe');
   assert.equal(h.get('extract').disabled,true);assert.equal(h.calls.resume,0);
+  assert.equal(h.get('runtimeVersion').textContent,'面板 '+manifest.version+' · 后台启动中');
   await h.timeout(500);
   assert.equal(h.get('extract').disabled,false);assert.equal(h.calls.resume,1);
   assert.equal(h.session,'worker1');
   assert.equal(h.get('stride').selectedIndex,1);assert.equal(h.calls.errors.length,0);
 });
 
+test('a pending launch permission or a stopped worker is not a version mismatch',async()=>{
+  let approve;
+  const launchGate=new Promise(resolve=>{approve=resolve;});
+  const h=panel({healthFailures:1,launchGate});await h.settle();
+  const badge=h.get('runtimeVersion');
+  assert.equal(h.calls.launch.length,1);
+  assert.equal(badge.textContent,'面板 '+manifest.version+' · 后台启动中');
+  approve();await h.settle();
+  assert.equal(badge.textContent,'面板与后台 '+manifest.version);
+  h.online=false;await h.tick(20000);
+  assert.equal(badge.textContent,'面板 '+manifest.version+' · 后台未连接');
+});
+
 test('a launch error restores controls and showing the panel can retry successfully',async()=>{
   const h=panel({healthFailures:1,launchError:'launch denied'});await h.settle();
+  assert.equal(h.get('runtimeVersion').textContent,'面板 '+manifest.version+' · 后台未连接');
   assert.match(h.get('status').textContent,/未能启动.*launch denied/);assert.equal(h.get('status').className,'error');
   assert.equal(h.get('chooseExecutable').disabled,false);assert.equal(h.calls.pause,h.calls.resume);
   h.launchError='';h.healthFailures=1;await h.command('uxpshowpanel');
