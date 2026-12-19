@@ -635,7 +635,7 @@ test('undoing a star result never auto-selects an archived sky or a layer with t
   assert.equal(h.processOptions.value('backgroundSource'),null);
 });
 
-test('a manual choice of the previous copy and a different document both stop cloud tracking',async()=>{
+test('a manual choice stops cloud tracking and a later automatic choice stays with its own photo',async()=>{
   const h=panel();await h.settle();
   const sky={id:12,name:'无星',visible:true},copy={id:13,name:'背景副本',visible:true};
   h.doc.layers.push(sky,copy);
@@ -650,8 +650,102 @@ test('a manual choice of the previous copy and a different document both stop cl
   h.host.app.documents.push(other);h.host.app.activeDocument=other;await h.tick(800);
   assert.equal(h.processOptions.value('backgroundSource'),null);
   h.host.app.activeDocument=h.doc;await h.tick(800);
+  assert.equal(h.processOptions.value('backgroundSource'),copy.id);
+  h.doc.layers.pop();h.doc.activeHistoryState.id++;await h.tick(800);
+  assert.equal(h.processOptions.value('backgroundSource'),sky.id);
+});
+
+test('returning to an open project restores star, sky and blend by ID, not document name or picker index',async()=>{
+  const h=panel();await h.settle();await h.emit('processTab');
+  const sky={id:12,name:'背景副本',visible:true},copy={...sky,id:13};
+  h.doc.layers.push(sky,copy);h.doc.activeHistoryState.id++;await h.tick(800);
+  const second={...h.doc,id:8,layers:h.doc.layers.map(l=>({...l}))};
+  h.host.app.documents.push(second);
+  const pick=h.processOptions.value;
+  const inputs=()=>[pick('processSource'),pick('processBackground'),pick('backgroundSource'),
+    h.get('processRelation').selectedIndex,pick('processBlend')];
+  h.get('processSource').selectedIndex=1;h.get('processBackground').selectedIndex=2;
+  h.processOptions.refreshBlendModes();
+  h.get('processRelation').selectedIndex=3;await h.emit('processRelation','change');
+  h.processOptions.refresh(h.doc,sky,copy);
+  const first=inputs();
+  assert.deepEqual(first,[11,12,13,3,'linearLight']);
+  const reads=h.calls.requests.length;
+  h.host.app.activeDocument=second;await h.tick(800);
+  assert.deepEqual(inputs(),[null,null,null,0,'screen']);
+  h.get('processSource').selectedIndex=3;h.get('processBackground').selectedIndex=1;
+  h.get('backgroundSource').selectedIndex=2;await h.emit('backgroundSource','change');
+  h.processOptions.refreshBlendModes();
+  h.get('processRelation').selectedIndex=2;await h.emit('processRelation','change');
+  h.get('processBlend').selectedIndex=1;await h.emit('processBlend','change');
+  const other=inputs();
+  h.doc.layers.reverse();h.doc.title='另存.psd';
+  h.host.app.activeDocument=h.doc;await h.tick(800);
+  assert.deepEqual(inputs(),first);
+  h.host.app.activeDocument=second;await h.tick(800);
+  assert.deepEqual(inputs(),other);
+  assert.equal(h.calls.requests.length,reads);assert.equal(h.calls.uploads,0);
+});
+
+test('a stale panel click cannot use matching IDs from another photo before the layer tick',async()=>{
+  const h=panel();await h.settle();
+  const second={...h.doc,id:8,layers:h.doc.layers.map(l=>({...l}))};
+  h.host.app.documents.push(second);
+  for(const doc of [second,h.doc]) {
+    h.host.app.activeDocument=doc;await h.tick(800);
+    h.get('processSource').selectedIndex=1;h.get('backgroundSource').selectedIndex=1;
+  }
+  h.host.app.activeDocument=second;
+  for(const id of ['processSource','backgroundSource'])
+    assert.throws(()=>h.processOptions.selectedLayer(id),/文档已切换/);
+  await h.tick(800);
+  assert.equal(h.processOptions.selectedLayer('backgroundSource').doc,second);
+  assert.equal(h.calls.uploads,0);
+});
+
+test('redo in another tab restores only a known visible sky and never chooses an unrelated namesake',async()=>{
+  const h=panel();await h.settle();
+  const [sky,copy,other]=[12,13,14].map(id=>({id,name:'背景副本',visible:true}));
+  h.doc.layers.push(sky,copy,other);
+  h.processOptions.refresh(h.doc,sky,copy);
+  h.doc.layers.splice(2,1);h.doc.activeHistoryState.id++;await h.tick(800);
+  assert.equal(h.processOptions.value('backgroundSource'),12);
+  const second={...h.doc,id:8};h.host.app.documents.push(second);
+  h.host.app.activeDocument=second;await h.tick(800);
+  sky.parent={visible:true,opacity:0};h.doc.layers.push(copy);
+  h.host.app.activeDocument=h.doc;await h.tick(800);
+  assert.equal(h.processOptions.value('backgroundSource'),13);
+  h.host.app.activeDocument=second;await h.tick(800);
+  copy.visible=false;h.host.app.activeDocument=h.doc;await h.tick(800);
   assert.equal(h.processOptions.value('backgroundSource'),null);
 });
+
+for(const change of ['deleted','depth','size','closed','archive','hidden','clipped'])
+  test('recall rechecks the actual document and editable cloud source after '+change,async()=>{
+    const h=panel();await h.settle();
+    const sky={id:12,name:'背景副本',visible:true};
+    h.doc.layers.push(sky,{...sky,id:13});h.doc.activeHistoryState.id++;await h.tick(800);
+    h.get('processSource').selectedIndex=1;h.get('backgroundSource').selectedIndex=2;
+    h.processOptions.refreshBlendModes();h.get('processRelation').selectedIndex=3;
+    const second={...h.doc,id:8};h.host.app.documents.push(second);
+    h.host.app.activeDocument=second;await h.tick(800);
+    if(change==='deleted') h.doc.layers=h.doc.layers.slice(-1);
+    if(change==='archive') sky.parent={visible:true,opacity:0};
+    if(change==='hidden') sky.visible=false;
+    if(change==='clipped') sky.isClippingMask=true;
+    if(change==='depth') h.doc.bitsPerChannel=32;
+    if(change==='size') h.doc.width--;
+    if(change==='closed') {
+      h.host.app.documents=[second];await h.tick(800);
+      h.host.app.documents.push(h.doc);
+    }
+    h.host.app.activeDocument=h.doc;await h.tick(800);
+    assert.equal(h.processOptions.value('backgroundSource'),null);
+    const valid=['archive','hidden','clipped'].includes(change);
+    assert.equal(h.processOptions.value('processSource'),valid?11:null);
+    assert.equal(h.get('processRelation').selectedIndex,valid?3:0);
+    assert.equal(h.calls.uploads,0);
+  });
 
 test('an enhanced sky copy can prefill the closed star page without starting image work',async()=>{
   const h=panel();await h.settle();

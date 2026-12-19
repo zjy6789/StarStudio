@@ -18,6 +18,8 @@ const unknownStage='请先在「照片阶段」确认输入。DNG 经 Camera Raw
 const linearStage='当前是线性堆栈母版。请保留母版，在副本上完成显影，再选「已显影照片」。';
 const layerPairs=new Map();
 let suggestedPair=null;
+const photoChoices=new Map();
+let photoFormat=null;
 
 function separationPair(doc,starID) {
   const pairs=layerPairs.get(doc.id) || [];
@@ -152,6 +154,8 @@ function choose(id, values, selected) {
 function value(id) { const values=pickerValues[id]; return values?values[$(id).selectedIndex]?.value:$(id).selectedIndex; }
 function selectedLayer(id) {
   const doc=workingDocument();
+  if(doc.id!==docID && ['processSource','processBackground','backgroundSource'].includes(id))
+    throw Error('当前文档已切换，请核对图层后再操作。');
   if (doc.id!==docID) refresh();
   const layer=host.layers(doc).find(x=>x.id===value(id));
   if (!layer) throw new Error('请选择一个像素图层或智能对象。');
@@ -183,20 +187,35 @@ function workingDocument() {
   if(!doc) throw new Error('请打开源照片。');
   return host.documentInfo(doc);
 }
+function changePhoto(doc) {
+  if(docID!=null && host.app.documents.some(d=>d.id===docID)) {
+    photoChoices.set(docID,{format:photoFormat,processSource:value('processSource'),processBackground:value('processBackground'),
+      backgroundSource:value('backgroundSource'),relation:$('processRelation').selectedIndex,blend:value('processBlend'),
+      skyTrail,suggestedPair});
+  }
+  const saved=photoChoices.get(doc?.id);
+  photoChoices.delete(doc?.id);
+  const choices=saved && saved.format===formatOf(doc)?saved:null;
+  skyTrail=choices?.skyTrail || [];
+  suggestedPair=choices?.suggestedPair || null;
+  return choices;
+}
+function formatOf(doc) {return [doc.width,doc.height,doc.bitsPerChannel,doc.mode].join(':');}
+function visibleSky(id) {
+  const item=layerList.find(l=>l.id===id);
+  if(!item || item.archived || item.layer.isClippingMask) return false;
+  for(let layer=item.layer;layer;layer=layer.parent)
+    if(layer.visible===false || layer.opacity===0) return false;
+  return true;
+}
 function skyAfterHistory(selected,oldLayers) {
   // Undo removes the copy. Redo brings it back. Follow only the actual IDs
   // selected by the panel, never names or changes in visibility alone.
   const index=skyTrail.indexOf(selected);
   if(index<0) {skyTrail=[];return selected;}
-  const restored=skyTrail.slice(index+1).some(key=>!oldLayers.some(l=>l.id===key) && layerList.some(l=>l.id===key));
+  const restored=oldLayers?skyTrail.slice(index+1).some(key=>!oldLayers.some(l=>l.id===key) && layerList.some(l=>l.id===key)):!visibleSky(selected);
   if(!restored && layerList.some(l=>l.id===selected)) return selected;
-  for(let i=skyTrail.length-1;i>=0;i--) {
-    const layer=layerList.find(l=>l.id===skyTrail[i])?.layer;
-    if(!layer || layer.isClippingMask) continue;
-    let parent=layer;
-    while(parent && parent.visible && parent.opacity!==0) parent=parent.parent;
-    if(!parent) return layer.id;
-  }
+  for(let i=skyTrail.length-1;i>=0;i--) if(visibleSky(skyTrail[i])) return skyTrail[i];
   return null;
 }
 function layerOptions(items) {
@@ -213,20 +232,23 @@ function layerOptions(items) {
 function refresh(followActive=false) {
   const doc=workingDocument();
   const previous=doc.id===docID;
-  const oldLayers=layerList;
+  const saved=previous?null:changePhoto(doc);
+  const oldLayers=previous?layerList:null;
   layerList=host.layers(doc); docID=doc.id;
+  photoFormat=formatOf(doc);
   const options=layerOptions(layerList);
   const inputs=processUI?.confirmedInputs?.(doc.id,layerList);
   for (const id of ['source','processSource','processBackground','backgroundSource','residualOriginal','residualModel']) {
-    let old=inputs && (id==='processSource' || id==='processBackground')?inputs[id]:previous?value(id):null;
+    let old=inputs && (id==='processSource' || id==='processBackground')?inputs[id]:previous?value(id):saved?.[id];
     if(id==='backgroundSource' && skyTrail.length) old=skyAfterHistory(old,oldLayers);
+    if(id==='backgroundSource' && saved && !visibleSky(old)) old=null;
     if(id==='source') {
       const active=doc.activeLayers[0]?.id;
       choose(id,options,followActive?active:options.some(x=>x.value===old)?old:active);
     } else choose(id,[{label:id==='processBackground'?'不使用背景图层':id==='backgroundSource'?'选择照片或背景图层':id==='residualOriginal'?'选择分离前原图':id==='residualModel'?'未提供模型参考':'选择星点图层',value:null},...options],options.some(x=>x.value===old)?old:null);
   }
   if(currentPage==='process' && !previous) suggestPair(doc);
-  refreshBlendModes(doc);
+  refreshBlendModes(doc,false,saved);
   frameUI?.updateLayers(doc);
   $('documentName').textContent=doc.title+' · '+doc.width+' × '+doc.height;
   inputState();
@@ -244,15 +266,18 @@ function refreshAfterStars(doc,sky,copy,priorCopies=[]) {
     choose('backgroundSource',pickerValues.backgroundSource,copy.id);
   }
 }
-function refreshBlendModes(doc,restore=false) {
+function refreshBlendModes(doc,restore=false,saved=null) {
   const source=host.layers(doc).find(x=>x.id===value('processSource'))?.layer;
   const key=doc.id+':'+(source?.id || '');
-  if(key!==blendSourceKey) $('processRelation').selectedIndex=0;
+  const recall=saved && source && saved.processSource===source.id;
+  if(recall) $('processRelation').selectedIndex=saved.relation;
+  else if(key!==blendSourceKey) $('processRelation').selectedIndex=0;
   const relation=starRelation(doc,source),encoding=relation.encoding;
   const labels={normal:'正常',lighten:'变亮',screen:'滤色',colorDodge:'颜色减淡',linearDodge:'线性减淡（添加）',lighterColor:'浅色',linearLight:'线性光（灰底修正星点）'};
   const modes=encoding==='gray'?['linearLight']:host.starBlendModes(doc).filter(mode=>mode!=='linearLight');
   let selected=value('processBlend');
-  if(restore || key!==blendSourceKey) selected=relation.known?relation.mode:source?.blendMode===host.constants.BlendMode.LINEARDODGE?'linearDodge':relation.mode;
+  if(recall) selected=saved.blend;
+  else if(restore || key!==blendSourceKey) selected=relation.known?relation.mode:source?.blendMode===host.constants.BlendMode.LINEARDODGE?'linearDodge':relation.mode;
   blendSourceKey=key;
   choose('processBlend',modes.map(mode=>({label:labels[mode],value:mode})),modes.includes(selected)?selected:modes.includes('screen')?'screen':encoding==='gray'?'linearLight':'linearDodge');
   const current=value('processBlend');
@@ -307,12 +332,17 @@ function syncLayers() {
     if(currentPage==='process' || processUI?.previewDocumentID()!=null) processUI?.forgetClosedPreview();
     const detailTab=detailUI?.previewDocumentID();
     const next=snapshot(), old=documentSnapshot;
-    if (JSON.stringify(next)===JSON.stringify(old)) {
+    if(photoChoices.size) {
+      const open=new Set(host.app.documents.map(d=>d.id));
+      for(const id of photoChoices.keys()) if(!open.has(id)) photoChoices.delete(id);
+    }
+    if ((next?.id ?? null)===docID && JSON.stringify(next)===JSON.stringify(old)) {
       if(detailTab!=null && !host.app.documents.some(d=>d.id===detailTab)) detailUI.updateActions();
       inputState();return;
     }
     documentSnapshot=next;
     if (!next) {
+      changePhoto(null);
       docID=null; layerList=[];
       frameUI?.updateLayers(null);
       for (const id of ['source','processSource','processBackground','backgroundSource','residualOriginal','residualModel']) choose(id,[],null);
