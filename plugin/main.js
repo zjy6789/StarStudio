@@ -6,6 +6,7 @@ let docID = null, layerList = [], busy = false, updatingPickers=false;
 let currentPage='stack', serviceReady=false, documentSnapshot=null, panelVisible=true;
 let settingsFile=null, settingsWrite=Promise.resolve();
 let modelInfo=null, acceptedLicenses=[];
+let extraction=null;
 let stackUI=null, processUI=null, prepareUI=null, backgroundUI=null, stretchUI=null, maskUI=null, colorUI=null, denoiseUI=null, residualUI=null;
 const pickerValues = {};
 let blendSourceKey=null;
@@ -186,7 +187,7 @@ function updateActions() {
   const doc=host.app.documents.find(d=>d.id===docID),pair=doc?separationPair(doc):null;
   for(const id of ['useSeparation','useLastSeparation','viewStarless']) $(id).disabled=busy || !pair;
   $('restoreMatchedBlend').disabled=busy || value('processSource')==null;
-  $('extract').disabled=busy || !layerList.length;
+  $('extract').disabled=extraction?extraction.canceled:busy || !layerList.length;
   $('acceptModelLicense').disabled=busy || !modelInfo?.license_sha256;
   const float=doc?.bitsPerChannel===host.constants.BitsPerChannelType.THIRTYTWO;
   if(float) $('decomposition').selectedIndex=1;
@@ -344,7 +345,8 @@ async function job(request, started=()=>{}) {
     }
     if (state.state==='canceled') throw Object.assign(new Error('处理已取消。'),{jobState:state.state});
     if (state.state==='done') return state.result;
-    status(state.state==='queued'?'等待本地处理…':(state.message || '本地处理…')+' '+Math.round(state.progress*100)+'%');
+    if(request.op==='extract' && extraction?.canceled) status('正在取消星点分离…');
+    else status(state.state==='queued'?'等待本地处理…':(state.message || '本地处理…')+' '+Math.round(state.progress*100)+'%');
     await new Promise(resolve=>setTimeout(resolve, 700));
   }
 }
@@ -357,7 +359,10 @@ async function run(action,applyStars=false,localOnly=false) {
     if(!localOnly) await ensureService();
     if(applyStars) await action(snapshot);else await action();
   }
-  catch(e) { status(e.message || String(e), true); console.error(e); }
+  catch(e) {
+    if(e.jobState==='canceled') status(e.message);
+    else { status(e.message || String(e), true); console.error(e); }
+  }
   finally { busy=false; for (const e of document.querySelectorAll('button,input,sp-picker')) e.disabled=false; updateActions(); processUI?.resume(); }
 }
 async function extract(expectedDoc=docID,expectedLayer=value('source')) {
@@ -400,9 +405,13 @@ async function extract(expectedDoc=docID,expectedLayer=value('source')) {
   const mode=meta.size===32 || value('decomposition')===1?'add':'screen';
   const preserveModelBackground=$('preserveModelBackground').checked;
   const starEncoding=meta.size===32?'signed':'gray';
+  const task={canceled:false};
   let result;
   try {
-    result=await job({op:'extract',image:meta.id,executable:modelExecutable(),license_sha256:modelInfo.license_sha256,stride,mode,preserveModelBackground,starEncoding});
+    result=await job({op:'extract',image:meta.id,executable:modelExecutable(),license_sha256:modelInfo.license_sha256,stride,mode,preserveModelBackground,starEncoding},id=>{
+      task.id=id;extraction=task;
+      $('extract').textContent='取消星点分离';$('extract').disabled=false;
+    });
   } catch(error) {
     // A lost HTTP reply does not prove that the worker stopped using this input.
     if(error.jobState==='error' || error.jobState==='canceled') {
@@ -410,11 +419,16 @@ async function extract(expectedDoc=docID,expectedLayer=value('source')) {
       catch(cleanup) {console.error('释放分离缓存失败',cleanup);}
     }
     throw error;
+  } finally {
+    extraction=null;
+    $('extract').textContent='执行星点分离';$('extract').disabled=true;
   }
   const writeStarted=Date.now();
-  status('写回背景和星点图层…');
   let bg,stars;
   try {
+  // A click can race the final poll. Never write the completed pair after cancel.
+  if(task.canceled) {status('已取消星点分离，未写回图层。');return;}
+  status('写回背景和星点图层…');
   checkSource();
   await host.transaction(doc,'星点分离',async context=>{
     checkSource();
@@ -518,7 +532,16 @@ $('acceptModelLicense').addEventListener('change',()=>{
   modelState();
   if(settingsFile) saveModelSettings();
 });
-$('extract').addEventListener('click',()=>{
+$('extract').addEventListener('click',async()=>{
+  if(extraction) {
+    const task=extraction;
+    if(task.canceled) return;
+    task.canceled=true;$('extract').disabled=true;
+    status('正在取消星点分离…');
+    try {await api('/jobs/'+task.id,undefined,false,'DELETE');}
+    catch(e) {if(extraction===task) status('未能通知引擎，将丢弃本次结果。',true);}
+    return;
+  }
   const target=docID,source=value('source');
   return run(()=>extract(target,source));
 });

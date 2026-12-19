@@ -51,7 +51,7 @@ async function separation(doc,layer,read) {
   const modelExecutable=()=>true,modelState=noop,$=control,selectedLayer=()=>({doc,layer});
   const report=noop,status=noop,refresh=noop,snapshot=noop,updateActions=noop;
   const value=id=>id==='source'?layer.id:0;
-  let modelInfo,documentSnapshot;
+  let modelInfo,documentSnapshot,extraction;
   const job=async()=>({background:'enhanced',stars:'input',provider:'fixture'});
   async function api(path,body,binary,method) {
     if(path==='/starnet-info')return {installation:{ready:true},modern:false};

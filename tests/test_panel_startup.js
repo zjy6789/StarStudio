@@ -427,6 +427,25 @@ test('switching developed documents during startup cannot redirect extraction',a
   assert.equal(h.calls.uploads,0);assert.match(h.get('status').textContent,/分离来源/);
 });
 
+for(const done of [false,true])test('cancel extraction before Photoshop writes even if engine '+(done?'just finished':'is running'),async()=>{
+  const h=panel({saved:{executable:'D:\\engine\\starnet2.exe',acceptedLicenses:['revision-1']}});await h.settle();
+  h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');
+  h.jobState={state:'running',progress:.45};
+  const pending=h.emit('extract');await h.settle();
+  assert.equal(h.get('extract').textContent,'取消星点分离');
+  assert.equal(h.get('extract').disabled,false);
+  await h.emit('extract');assert.equal(h.get('extract').disabled,true);
+  h.jobState=done?null:{state:'canceled',progress:.45};
+  await h.timeout(700);await pending;
+  const deleted=h.calls.requests.filter(r=>r.options.method==='DELETE').map(r=>r.route);
+  assert.deepEqual(deleted,['/jobs/extract-job','/images/input',...(done?['/images/bg','/images/stars']:[])]);
+  assert.equal(h.doc.layers.length,1);assert.match(h.get('status').textContent,/已取消/);
+  assert.equal(h.get('extract').textContent,'执行星点分离');assert.equal(h.get('extract').disabled,false);
+  assert.equal(h.get('useSeparation').disabled,true);
+  h.jobState=null;await h.emit('extract');
+  assert.equal(h.doc.layers.length,3);assert.match(h.get('status').textContent,/分离完成/);
+});
+
 test('startup timeout reports the failure and releases the panel',async()=>{
   const h=panel({online:false});await h.settle();
   for(let retry=0;retry<29;retry++)await h.timeout(500);
