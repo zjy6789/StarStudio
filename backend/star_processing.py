@@ -935,21 +935,12 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
     if encoding not in ('black', 'gray', 'signed'):
         raise ValueError('未知星点编码。')
     original = image
-    correction = None
-    if encoding == 'gray':
-        validate_image(image)
-    if encoding != 'black':
-        n = color_count(image)
-        signed = image[..., :n]*2-1 if encoding == 'gray' else image[..., :n]
-        if signed.min() < -1:
-            raise ValueError('修正星点差值必须在 -1..1 内。')
-        correction = np.minimum(signed, 0)
-        image = image.copy()
-        image[..., :n] = np.maximum(signed, 0)
     # Only internal region calls inherit the exact immutable upload's
     # verification. A client flag or matching shape cannot substitute for it.
-    verified = encoding == 'black' and _verified_opaque(image, cache)
-    if not verified:
+    verified = encoding in ('black', 'gray') and _verified_opaque(image, cache)
+    if encoding == 'signed':
+        validate_star_source(image)
+    elif not verified:
         validate_image(image)
     if encoding != 'black' and not any(p.get('enabled') for p in settings.values()):
         progress(1)
@@ -957,6 +948,15 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         return original.copy(), {'reconstructedStars': 0}
     if not np.isfinite(scale) or not 0 < scale <= 1:
         raise ValueError('无效预览比例。')
+    n = color_count(image)
+    if encoding != 'black':
+        # Decode in bounded stripes. The immutable source already holds the
+        # correction, so don't keep separate signed and negative full frames.
+        image = original.copy()
+        def decode(area):
+            src = original[area, :, :n]
+            np.maximum(src*2-1 if encoding == 'gray' else src, 0, out=image[area, :, :n])
+        _pixel_blocks(image.shape, 131072, decode, canceled)
     glow = settings.get('glow', {})
     if glow_output is not None and not glow:
         raise ValueError('请先启用亮星辉光，再输出独立辉光图层。')
@@ -966,14 +966,12 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         if selection_only:
             key = _glow_key(settings, scale)[0]
             selection = _adaptive_selection(image, glow, key, cache, canceled)
-            n = color_count(image)
             output = np.ones_like(image, order='C')
             output[..., :n] = _restore_glow_source(image[..., :n], selection['blocks'], canceled)
             np.clip(output, 0, 1, out=output)
             return output, dict(selectionOnly=True, selectedStars=selection['count'],
                                 detectedStars=(cache['catalog'] or {}).get('count', 0))
         _adaptive_halo(image, glow, _glow_key(settings, scale), cache, canceled)
-    n = color_count(image)
     alpha = image[..., n:] if image.shape[2] != n else None
     rgba = image.shape[2] == 4 and image.dtype == np.float32
     rgb = cv2.cvtColor(image, cv2.COLOR_RGBA2RGB) if rgba else image[..., :n].copy()
@@ -1087,18 +1085,21 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
     progress(.95)
     check_cancel(canceled)
     np.clip(rgb, 0, 1, out=rgb)
-    if opaque and encoding == 'black' and (rgba or alpha is None):
+    if encoding != 'black':
+        output = image
+        def restore(area):
+            src = original[area, :, :n]
+            correction = np.minimum(src*2-1 if encoding == 'gray' else src, 0)
+            signed = rgb[area]+correction
+            encoded = (signed+1)/2 if encoding == 'gray' else signed
+            output[area, :, :n] = encoded if opaque else np.where(visible[area, :, None], encoded, src)
+        _pixel_blocks(image.shape, 131072, restore, canceled)
+    elif opaque and (rgba or alpha is None):
         # In this case no hidden pixels or negative corrections need restoring.
         output = cv2.cvtColor(rgb, cv2.COLOR_RGB2RGBA) if rgba else rgb
     else:
         output = image.copy()
         output[..., :n] = rgb if opaque else np.where(visible[..., None], rgb, image[..., :n])
-    if correction is not None:
-        signed = output[..., :n]+correction
-        encoded = (signed+1)/2 if encoding == 'gray' else signed
-        # Process the positive star signal; retain the negative edge correction
-        # and all invisible source pixels, without blurring or clipping them.
-        output[..., :n] = encoded if opaque else np.where(visible[..., None], encoded, original[..., :n])
     progress(1)
     check_cancel(canceled)
     return output, details
