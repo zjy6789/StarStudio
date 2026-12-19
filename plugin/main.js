@@ -220,8 +220,12 @@ function refresh(followActive=false) {
 }
 function refreshAfterStars(doc,sky,copy,priorCopies=[]) {
   const selected=value('backgroundSource');
+  const tracked=doc.id===docID && skyTrail.includes(selected) && layerList.find(l=>l.id===selected)?.archived===false;
   refresh();
-  if(copy && docID===doc.id && (selected==null || selected===sky.id || priorCopies.includes(selected))) {
+  // A different backdrop can retire the entire previous composition. Only
+  // follow an automatic choice that entered an archive during this apply.
+  const retired=tracked && layerList.find(l=>l.id===selected)?.archived;
+  if(copy && docID===doc.id && (selected==null || selected===sky.id || priorCopies.includes(selected) || retired)) {
     const index=skyTrail.indexOf(selected);
     skyTrail=index<0?[sky.id,copy.id]:[...skyTrail.slice(0,index+1),copy.id];
     choose('backgroundSource',pickerValues.backgroundSource,copy.id);

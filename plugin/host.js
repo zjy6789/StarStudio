@@ -6,11 +6,11 @@ function layers(doc) {
     for (const layer of items) {
       if (layer.layers && layer.layers.length) {
         const name=layer.name;
-        walk(layer.layers, prefix + name + ' / ', name, archived || name.endsWith(' · 保留原层（不参与合成）'));
+        walk(layer.layers, prefix + name + ' / ', name, archived || name.endsWith(' · 保留原层（不参与合成）') && layer.opacity===0);
       } else if (layer.kind === constants.LayerKind.NORMAL || layer.kind === constants.LayerKind.SMARTOBJECT) {
         const leaf=layer.name;
         const label=(archived?'[保留] ':'')+leaf+(parent && parent!==leaf && !archived?' · '+parent:'');
-        result.push({ id: layer.id, name: prefix + leaf, label, layer });
+        result.push({ id: layer.id, name: prefix + leaf, label, layer, archived });
       }
     }
   }

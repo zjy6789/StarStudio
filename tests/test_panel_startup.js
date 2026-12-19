@@ -470,7 +470,7 @@ test('narrow pickers lead with the layer name and distinguish archived and ident
   const group=(name,...layers)=>({name,layers});
   const first=pixel(61,'背景副本 拷贝');
   h.doc.layers=[group(root.slice(0,-3),group('背景副本',first),
-    group('背景副本 · 保留原层（不参与合成）',group('天空',pixel(62,'背景副本')))),
+    {...group('背景副本 · 保留原层（不参与合成）',group('天空',pixel(62,'背景副本'))),opacity:0}),
     group('左',pixel(63,'北方')),group('右',pixel(64,'北方')),group('左',pixel(65,'北方')),
     pixel(66,'独立 / 名字')];
   h.doc.activeLayers=[first];
@@ -517,6 +517,31 @@ test('the cloud picker follows a second star output only along the same sky line
   h.processOptions.refresh(h.doc,sky,second,[13]);
   assert.equal(h.processOptions.value('backgroundSource'),14);
   assert.equal(h.calls.uploads,0);
+});
+
+test('a change of sky follows a newly archived automatic choice, never a manual or still active copy',async()=>{
+  for(const state of ['auto','manual','visible','restored','already archived']) {
+    const h=panel();await h.settle();
+    const [old,first,sky,copy]=[12,13,14,15].map(id=>({id,kind:'pixel',name:'天空',visible:true,opacity:100}));
+    const archived={name:'上一组合 · 保留原层（不参与合成）',visible:true,opacity:state==='restored'?100:0,layers:[first]};
+    h.host.layers=require('./star_canvas_host.js')().host.layers;
+    h.doc.layers=[first,old,sky];h.doc.activeLayers=[first];
+    h.processOptions.refresh(h.doc,old,first);
+    const selected=()=>h.processOptions.value('backgroundSource');
+    assert.equal(selected(),first.id);
+    if(state==='manual') await h.emit('backgroundSource','change');
+    if(state!=='visible') h.doc.layers[0]=archived;
+    if(state==='already archived') {h.doc.activeHistoryState.id++;await h.tick(800);}
+    h.doc.layers.unshift(copy);h.doc.activeHistoryState.id++;
+    h.processOptions.refresh(h.doc,sky,copy);
+    assert.equal(selected(),state==='auto'?copy.id:first.id,state);
+    if(state!=='auto') continue;
+    h.doc.layers=[first,old,sky];h.doc.activeHistoryState.id++;await h.tick(800);
+    assert.equal(selected(),first.id);
+    h.doc.layers=[copy,archived,old,sky];h.doc.activeHistoryState.id++;await h.tick(800);
+    assert.equal(selected(),copy.id);
+    assert.equal(h.calls.uploads,0);
+  }
 });
 
 test('cloud undo and redo follow only the visible sky copies created for that photo',async()=>{
