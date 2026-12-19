@@ -174,18 +174,28 @@ def _smooth(image, sigma, valid):
     return cv2.resize(numerator, (w, h), interpolation=cv2.INTER_CUBIC) if factor > 1 else numerator
 
 
-def _transfer(base, signal, mask, strength, check, layers, protection):
-    # Use neither the stretched image's DC component nor its chroma.
+def _limit_protected(fields, reference, check):
+    """Dropping foreground samples must not create contrast at the mask edge."""
+    for y in range(0, len(next(iter(fields.values()))), 128):
+        check()
+        rows = slice(y, y+128)
+        for key, band in fields.items():
+            limit = reference[key][rows]
+            np.clip(band[rows], np.minimum(limit, 0), np.maximum(limit, 0), out=band[rows])
+        if 'structure' in fields:
+            # Opposite signs may cancel in the original composite. Reduce
+            # only the dominant band when exclusion breaks that cancellation.
+            a, b = fields['structure'][rows], fields['texture'][rows]
+            limit = reference['structure'][rows]+reference['texture'][rows]
+            total = a+b
+            excess = total-np.clip(total, np.minimum(limit, 0), np.maximum(limit, 0))
+            dominant = np.abs(a) >= np.abs(b)
+            np.subtract(a, excess, out=a, where=dominant)
+            np.subtract(b, excess, out=b, where=~dominant)
+
+
+def _detail_fields(signal, valid, sample, check):
     h, w = signal.shape
-    valid = ((signal > .003) & (signal < .98)).astype('f4')
-    coverage = None
-    if mask.min() < 1:
-        coverage = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST).astype('u1')
-        valid *= coverage
-    margin = cv2.erode(valid, np.ones((13, 13), 'u1'))
-    margin *= cv2.GaussianBlur(margin, (0, 0), 5.)
-    if protection is not None:
-        valid *= 1-protection
     # The two historic field edits used 3, 16 and 125–139 px at half of
     # 6064 × 4040. Scale by frame size, with a noise floor for small crops.
     side = min(h, w)
@@ -199,23 +209,6 @@ def _transfer(base, signal, mask, strength, check, layers, protection):
     middle -= _smooth(clean, max(60., side*.065), valid)
     del clean
     check()
-    # No contribution across a clipped or out-of-frame edge. Fade unreliable
-    # areas, and downweight the finest scale near the local noise floor.
-    del valid
-    if coverage is not None:
-        fade = cv2.distanceTransform(coverage, cv2.DIST_L2, 3)
-        fade = np.minimum(fade/min(96, .35*w/mask.shape[1]), 1.)
-        margin *= fade*fade*(3-2*fade)
-        del coverage, fade
-    sample = margin[::4, ::4] > .75
-    if not sample.any():
-        raise InvalidInput(ALIGN_ERROR)
-    if protection is not None:
-        # A feathered selection controls the final effect exactly once.
-        usable = sample & (protection[::4, ::4] < 1)
-        if usable.any():
-            sample = usable
-        margin *= 1-protection
     for field, amount, floor in [(fine, .042, .5), (middle, .09, .12)]:
         subset = field[::4, ::4][sample]
         q = float(np.quantile(np.abs(subset), .9))
@@ -231,9 +224,45 @@ def _transfer(base, signal, mask, strength, check, layers, protection):
             part *= np.maximum(0, 1-noise/np.maximum(np.abs(part), 1e-8))
             part[:] = amount*np.tanh(part/scale)
         field -= float(np.mean(field[::4, ::4][sample]))
+    return dict(structure=middle, texture=fine)
+
+
+def _transfer(base, signal, mask, strength, check, layers, protection):
+    # Use neither the stretched image's DC component nor its chroma.
+    h, w = signal.shape
+    valid = ((signal > .003) & (signal < .98)).astype('f4')
+    coverage = None
+    if mask.min() < 1:
+        coverage = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST).astype('u1')
+        valid *= coverage
+    margin = cv2.erode(valid, np.ones((13, 13), 'u1'))
+    margin *= cv2.GaussianBlur(margin, (0, 0), 5.)
+    # No contribution across a clipped or out-of-frame edge. Fade unreliable
+    # areas, and downweight the finest scale near the local noise floor.
+    if coverage is not None:
+        fade = cv2.distanceTransform(coverage, cv2.DIST_L2, 3)
+        fade = np.minimum(fade/min(96, .35*w/mask.shape[1]), 1.)
+        margin *= fade*fade*(3-2*fade)
+        del coverage, fade
+    sample = margin[::4, ::4] > .75
+    if not sample.any():
+        raise InvalidInput(ALIGN_ERROR)
+    fields = _detail_fields(signal, valid, sample, check)
+    if protection is not None:
+        if protection.max() != protection.min():
+            # Reuse the same registration and geometric support. Constrain
+            # each band and their composite before applying the feather once.
+            valid *= 1-protection
+            usable = sample & (protection[::4, ::4] < 1)
+            masked = _detail_fields(signal, valid, usable if usable.any() else sample, check)
+            _limit_protected(masked, fields, check)
+            fields = masked
+        margin *= 1-protection
+    del valid
+    middle, fine = fields['structure'], fields['texture']
     # Keep local bright cores on the target out of both frequency bands.
     mono = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
-    mono -= _smooth(mono, max(3., side*.0025), np.ones_like(mono))
+    mono -= _smooth(mono, max(3., min(h, w)*.0025), np.ones_like(mono))
     margin *= 1-smooth((mono-.02)/.09)
     del mono
     result = base.copy()
@@ -246,7 +275,7 @@ def _transfer(base, signal, mask, strength, check, layers, protection):
         fine[y:y+128] *= keep
         pixel *= (1+strength*(middle[y:y+128]+fine[y:y+128]))[..., None]
     if layers is not None:
-        layers.update(structure=middle, texture=fine)
+        layers.update(fields)
     return result
 
 

@@ -151,6 +151,29 @@ def test_protected_foreground_cannot_generate_a_band_in_the_sky(mode):
     assert not weights.any()
 
 
+@pytest.mark.parametrize('mode', ['nebula','airglow-green','airglow-red','milkyway'])
+def test_moving_feather_across_gradient_cannot_invent_a_signal(mode):
+    y, x = np.indices((392, 583), dtype='f4')
+    base = np.full((*y.shape, 3), .30, 'f4')
+    channel = 1 if mode == 'airglow-green' else 0
+    base[...,channel] += .0004*y + .065*np.exp(-((x-205)**2+(y-85)**2)/(2*19**2))
+    reference = {}
+    full, weights, _ = local_enhance(base, mode, .4, layers=reference)
+    for edge in (205, 245):
+        protect = np.clip((y-edge)/12, 0, 1)
+        bands = {}
+        out, scope, _ = local_enhance(base, mode, .4, protection=protect[...,None], layers=bands)
+        for name, signal in bands.items():
+            limit = reference[name]*(1-protect)
+            assert np.all(signal >= np.minimum(0, limit)-1e-7)
+            assert np.all(signal <= np.maximum(0, limit)+1e-7)
+        limit = (full-base)*(1-protect[...,None])
+        assert np.all(out-base >= np.minimum(0, limit)-1e-7)
+        assert np.all(out-base <= np.maximum(0, limit)+1e-7)
+        assert np.all(scope <= weights+1e-6)
+        assert out[85,205,channel]-base[85,205,channel] > .9*(full[85,205,channel]-base[85,205,channel]) > 0
+
+
 def test_input_limits():
     v = field(0)
     for mode, strength in [('nebula', 1.1), ('green', .2), ('milkyway', True), ('nebula', float('nan'))]:

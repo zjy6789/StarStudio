@@ -81,6 +81,23 @@ def test_siril_soft_protection_attenuates_once_and_full_protection_leaves_the_ba
         np.testing.assert_allclose(out, base+(1-weight)*(full-base), atol=2e-7)
 
 
+def test_siril_feather_cannot_invert_or_amplify_layers_or_their_sum():
+    base, ref = field()
+    original, masked = {}, {}
+    full, _ = enhance(base, ref, .4, layers=original)
+    ramp = np.clip((np.arange(len(base), dtype='f4')-298)/24, 0, 1)
+    protect = np.broadcast_to(ramp[:,None], base.shape[:2])
+    out, _ = enhance(base, ref, .4, layers=masked, protection=protect[...,None])
+    for key, band in masked.items():
+        limit = original[key]*(1-protect)
+        assert np.all(band >= np.minimum(0, limit)-1e-7)
+        assert np.all(band <= np.maximum(0, limit)+1e-7)
+    limit = (full-base)*(1-protect[...,None])
+    assert np.all(out-base >= np.minimum(0, limit)-1e-7)
+    assert np.all(out-base <= np.maximum(0, limit)+1e-7)
+    assert np.std(out[:100]-base[:100]) > .001
+
+
 def test_mismatch_fails_closed_but_robust_alignment_can_recover_a_crop():
     base, signal = field(shape=(768, 1024))
     matrix = cv2.getRotationMatrix2D((512, 384), 1.7, 1.015)

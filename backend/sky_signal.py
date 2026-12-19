@@ -4,7 +4,7 @@ import numpy as np
 
 from .background import mask_data
 from .cli_files import InvalidInput, LOCAL_MODES
-from .sky_detail import _smooth, validate_base
+from .sky_detail import _limit_protected, _smooth, validate_base
 from .star_processing import smooth
 
 
@@ -94,12 +94,18 @@ def local_enhance(base, mode, strength, *, protection=None, layers=None, cancele
     h, w = base.shape[:2]
     protect = mask_data(protection, (h, w))
     progress(.1)
-    fields, valid = _bands(base, mode, check, protect)
-    check()
+    def estimate(excluded):
+        fields, valid = _bands(base, mode, check, excluded)
+        check()
+        for key, signal in fields.items():
+            signal *= valid
+            fields[key] = cv2.resize(signal, (w, h), interpolation=cv2.INTER_LINEAR)
+        return fields
+    fields = estimate(protect)
+    # Only fully excluded samples change the neighborhood estimates.
+    if protect is not None and protect.max() == 1 and protect.min() < 1:
+        _limit_protected(fields, estimate(None), check)
     progress(.55)
-    for key, signal in fields.items():
-        signal *= valid
-        fields[key] = cv2.resize(signal, (w, h), interpolation=cv2.INTER_LINEAR)
     mask = np.empty((h, w), 'f4')
     out = base.copy()
     channel = 1 if mode == 'airglow-green' else 0
