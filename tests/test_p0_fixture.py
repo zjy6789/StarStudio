@@ -45,6 +45,41 @@ def test_panel_to_bridge_preserves_final_pixels_through_gesture_and_apply(tmp_pa
     assert report['photoshop'] is False
 
 
+@pytest.mark.skipif(not shutil.which('node'), reason='Panel flow requires Node.js')
+@pytest.mark.parametrize('immediate', [True, False])
+def test_radius_flow_uses_the_last_setting_and_compares_exact_rgb16(tmp_path, immediate):
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    pixels = np.zeros((704, 968, 3), np.uint16)
+    pixels[13::20, 12::20] = [59000, 61600, 43000]
+    path = tmp_path/'星点 半径.tif'
+    tifffile.imwrite(path, pixels, iccprofile=icc, photometric='rgb')
+    report = measure_flow(path, True, verify=True, radius_ms=145, region_delay_ms=4,
+                          release_ms=54, immediate_full=immediate)
+    drag = report['radius']
+    assert drag['inputs'][-1]['value'] == report['settings']['glow']['radius'] == 18
+    assert len(drag['inputs']) == 9 and drag['inputs'][-1]['ms'] <= drag['release']
+    assert report['photoshop'] is False and report['counts']['uploads'] == 1
+    assert len(drag['jobs']) == report['counts']['posted']
+    assert drag['jobs'][-1]['value'] == 18 and drag['jobs'][-1]['state'] == 'done'
+    assert drag['beforeRelease'] <= len(drag['patches'])
+    if immediate:
+        assert not drag['finish'] and not any(job['deferred'] for job in drag['jobs'])
+    assert all(patch['latency'] >= 0 and 10 <= patch['value'] <= 18 for patch in drag['patches'])
+    assert report['counts']['posted'] == report['jobs']['done'] + report['jobs'].get('canceled', 0)
+    assert report['immediateFull'] == immediate
+    raw = np.ones((*pixels.shape[:2], 4), np.float32)
+    raw[..., :3] = pixels.astype(np.float32)/65535
+    exact, _ = process_stars(raw, dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=18)), tmp_path)
+    assert report['lastHash'] == sha256(encode16(exact)).hexdigest()
+
+
+@pytest.mark.parametrize('kwargs', [dict(radius_ms=10, glow=False), dict(radius_ms=1, switch_tools=True),
+                                    dict(radius_ms=-1), dict(release_ms=1), dict(immediate_full=True)])
+def test_radius_flow_rejects_conflicting_modes_before_opening_a_file(kwargs):
+    with pytest.raises(ValueError):
+        measure_flow(None, **dict({'glow': True}, **kwargs))
+
+
 def test_probe_uses_formal_algorithm_across_tile_seams_and_preserves_icc(tmp_path):
     profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
     rng = np.random.default_rng(72)

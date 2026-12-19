@@ -2,7 +2,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const {createHash}=require('node:crypto');
 const {setTimeout:delay}=require('node:timers/promises');
-const {port,token,width,height,input,offset,glow,verify,switchTools}=JSON.parse(fs.readFileSync(0,'utf8'));
+const {port,token,width,height,input,offset,glow,verify,switchTools,radiusMs,regionDelayMs,releaseMs}=JSON.parse(fs.readFileSync(0,'utf8'));
 const fd=fs.openSync(input,'r');
 const {host,constants,source:doc,original,backdrop,action}=require('./star_canvas_host')();
 constants.DocumentMode={RGB:'rgb'};
@@ -34,7 +34,11 @@ const counts={uploads:0,posted:0,patches:0,basis:0,full:0,received:0,sourceBytes
 const started=performance.now(),marks={};
 const endpointHashes=[];
 let endpoint,renderingFull=false;
-const mark=name=>marks[name]=Math.round(performance.now()-started);
+const elapsed=()=>Math.round(performance.now()-started);
+const mark=name=>marks[name]=elapsed();
+const radius=radiusMs?{inputs:[],patches:[],clears:[],finish:[],jobs:[]}:undefined;
+const byJob=new Map();
+let finalJob,finalImage;
 host.imaging.getPixels=async({sourceBounds,documentID,layerID})=>{
   assert.ok(modal && documentID===doc.id && layerID===original.id);
   const {top,bottom}=sourceBounds;
@@ -68,9 +72,21 @@ host.canvasStarPreview=async(...args)=>{
 };
 const region=host.showStarRegion;
 host.showStarRegion=async(...args)=>{
+  const input=radius?.inputs.at(-1);
+  if(regionDelayMs) await delay(regionDelayMs);
   const result=await region(...args);
-  if(result) mark('patch');
+  if(result) {
+    mark('patch');
+    if(radius) radius.patches.push({ms:marks.patch,layer:args[0].basis.region.id,box:args[1],
+      value:input.value,latency:marks.patch-input.ms});
+  }
   return result;
+};
+const clear=host.hideStarRegion;
+host.hideStarRegion=async state=>{
+  const removed=await clear(state);
+  if(radius && removed) radius.clears.push({ms:elapsed(),value:radius.inputs.at(-1)?.value});
+  return removed;
 };
 const show=host.showStarBasis;
 let frames=0;
@@ -81,15 +97,35 @@ host.showStarBasis=async(...args)=>{
 };
 async function api(path,body,binary,method='GET'){
   assert.ok(!modal,'network during modal');
+  const started=elapsed();
   if(path==='/images') counts.uploads++;
   if(path==='/jobs') counts.posted++;
+  if(radius && path.endsWith('/finish')) radius.finish.push(elapsed());
   if(path.includes('/region')) counts.patches++;
   if(path.startsWith('/star-basis/')) counts.basis++;
   if(body instanceof ArrayBuffer) counts.sourceBytes+=body.byteLength;
   const response=await fetch('http://127.0.0.1:'+port+path,{method:body===undefined?method:'POST',
     headers:{'X-Star-Token':token},redirect:'error',body:body instanceof ArrayBuffer?body:JSON.stringify(body)});
   if(!response.ok) throw Error('HTTP '+response.status+' '+path.split('/')[1]);
-  if(!binary) return response.json();
+  if(!binary) {
+    const reply=await response.json();
+    if(radius && path==='/jobs') {
+      const item={ms:started,value:body.settings.glow.radius,deferred:!!reply.deferFull};
+      radius.jobs.push(item);
+      byJob.set(reply.id,item);
+      if(item.value===18) finalJob=reply.id;
+    }
+    if(byJob.has(reply.id) && reply.state) {
+      const item=byJob.get(reply.id);
+      if(reply.region && item.region===undefined) item.region=elapsed();
+      if(method==='DELETE') item.cancel=started;
+      if(['done','error','canceled'].includes(reply.state)) {
+        item.state=reply.state;item.end=elapsed();
+      }
+    }
+    if(finalJob && reply.id===finalJob && reply.state==='done') finalImage=reply.result.image;
+    return reply;
+  }
   const data=await response.arrayBuffer();
   counts.received+=data.byteLength;
   return data;
@@ -109,6 +145,19 @@ async function until(done) {
     if(errors.length || performance.now()>end) throw Error(errors.join(', ')||'Timeout '+JSON.stringify({counts,marks}));
     await delay(5);
   }
+}
+async function dragRadius(){
+  const slider=get('process_glow_radius_range'),start=performance.now();
+  for(let value=10;value<=18;value++) {
+    if(value>10) await delay(Math.max(1,start+(value-10)*radiusMs-performance.now()));
+    radius.inputs.push({value,ms:elapsed()});
+    slider.value=value;slider.listeners.input();
+  }
+  if(releaseMs) await delay(releaseMs);
+  radius.release=elapsed();slider.listeners.pointerup();
+  await until(()=>finalImage && preview?.image===finalImage && preview.basis?.image===finalImage);
+  radius.fullAfterRelease=marks['write'+(counts.full-1)]-radius.release;
+  radius.beforeRelease=radius.patches.filter(p=>p.ms<radius.release).length;
 }
 async function main(){
   const ensureService=async()=>ui.serviceSession((await api('/health')).session);
@@ -141,6 +190,28 @@ async function main(){
     for(const key of ['uploads','posted','full']) assert.equal(counts[key],base[key]);
     assert.equal(preview.basis.image,preview.image);
   }
+  if(radius) await dragRadius();
+  else await dragStrength();
+  mark('refined');
+  const before={...counts};
+  for(const checked of [true,false]) {
+    get('processOriginal').checked=checked;
+    await get('processOriginal').listeners.change();
+    assert.equal(preview.effect.visible,!checked);
+  }
+  assert.deepEqual(counts,before);
+  mark('compared');
+  await get('processExecute').listeners.click();
+  mark('applied');
+  assert.equal(doc.activeHistoryState.id,2);
+  assert.equal(counts.received,before.received);
+  assert.equal(counts.uploads,1);assert.equal(counts.posted,radius?before.posted:2);
+  assert.deepEqual(errors,[]);
+  await ui.pause();
+  console.log(JSON.stringify({marks,counts,frames,lastHash,endpointHashes,radius,client:process.version,
+    joint:preview?.basis?.mode==='joint'}));
+}
+async function dragStrength(){
   const slider=get('process_reduction_strength_range'),base={...counts},start=frames;
   for(const value of [.36,.43,.51,.42,.38]){
     slider.value=value;slider.listeners.input();
@@ -158,23 +229,5 @@ async function main(){
   assert.equal(preview.basis.low.visible,true);
   (start?get('process_glow_strength_range'):slider).listeners.pointerup();
   await until(()=>counts.full===2 && (!glow || preview?.basis?.image===preview?.image));
-  mark('refined');
-  const before={...counts};
-  for(const checked of [true,false]) {
-    get('processOriginal').checked=checked;
-    await get('processOriginal').listeners.change();
-    assert.equal(preview.effect.visible,!checked);
-  }
-  assert.deepEqual(counts,before);
-  mark('compared');
-  await get('processExecute').listeners.click();
-  mark('applied');
-  assert.equal(doc.activeHistoryState.id,2);
-  assert.equal(counts.received,before.received);
-  assert.equal(counts.uploads,1);assert.equal(counts.posted,2);
-  assert.deepEqual(errors,[]);
-  await ui.pause();
-  console.log(JSON.stringify({marks,counts,frames,lastHash,endpointHashes,client:process.version,
-    joint:preview?.basis?.mode==='joint'}));
 }
 main().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fs.closeSync(fd));
