@@ -254,6 +254,21 @@ function refresh(followActive=false) {
   frameUI?.updateLayers(doc);
   $('documentName').textContent=doc.title+' · '+doc.width+' × '+doc.height;
   inputState();
+  return saved;
+}
+function photoHint(saved) {
+  if(currentPage==='process') {
+    if(value('processSource')==null) return '请选择星点和可选背景。';
+    if(saved?.processBackground!=null && value('processBackground')==null)
+      return '原背景图层已失效，请重新选择或确认只加工星点。';
+    return (saved?.processSource===value('processSource')?'已恢复此图的星点设置。':'')+'确认图层后点击「开始预览」。';
+  }
+  if(currentPage==='background') {
+    if(saved?.backgroundSource!=null && value('backgroundSource')==null) return '请重新选择可见的无星底图。';
+    if(saved && value('backgroundSource')!=null) return '已恢复此图的云气设置，请核对底图和选区。';
+    return '选择可见的无星底图，预览后再应用。';
+  }
+  return '选择图层后即可处理。';
 }
 function refreshAfterStars(doc,sky,copy,priorCopies=[]) {
   const selected=value('backgroundSource');
@@ -361,14 +376,14 @@ function syncLayers() {
       updateActions(); return;
     }
     const changed=!old || old.id!==next.id;
-    refresh(changed || old.active!==next.active);
+    const saved=refresh(changed || old.active!==next.active);
+    if (changed && !['stack','prepare','stretch'].includes(currentPage)) status(photoHint(saved));
     if(processUI) processUI.sync(next,old);
     if(backgroundUI) backgroundUI.sync(next,old);
     if(maskUI) maskUI.sync(next,old);
     if(colorUI) colorUI.sync(next,old);
     if(denoiseUI) denoiseUI.sync(next,old);
     if(residualUI) residualUI.sync(next,old);
-    if (changed && !['stack','prepare','stretch'].includes(currentPage)) status('选择图层后即可处理。');
     updateActions();
   } catch(e) { status(e.message,true); updateActions(); }
 }

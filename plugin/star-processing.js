@@ -726,7 +726,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     $('processExecute').disabled=busy || !active || !selected || !!selectionError || retry || !!desired?.selectionOnly;
     $('processOriginal').disabled=busy || !active || !selected || !!selectionError || !!desired?.selectionOnly;
     $('processCompareLabel').classList.toggle('unavailable',$('processOriginal').disabled);
-    $('processBlend').disabled=busy || desired?.info.starEncoding==='gray';
+    $('processBlend').disabled=busy || value('processBlend')==='linearLight';
     forgetClosedPreview();
   }
   async function clearImages() {

@@ -740,6 +740,7 @@ test('live star and sky pages recall different processing choices without a prev
   for(const second of [false,true,false]){
     h.host.app.activeDocument=second?b:h.doc;await h.tick(800);
     const value=h.processOptions.value;
+    assert.match(h.get('status').textContent,/已恢复.*云气/);
     assert.equal(value('backgroundSource'),second?13:14);
     assert.equal(Number(h.get('detailRange').value),second?35:52);
     assert.equal(h.get('detailMode').selectedIndex,second?0:2);
@@ -748,6 +749,7 @@ test('live star and sky pages recall different processing choices without a prev
     assert.equal(value('processSource'),second?11:12);
     assert.equal(value('processBackground'),second?14:13);
     assert.equal(value('processBlend'),second?'linearDodge':'linearLight');
+    assert.equal(h.get('processBlend').disabled,!second);
     assert.equal(h.get('process_reduction_strength').value,second?'0':'0.3275');
     assert.equal(h.get('glowEnabled').checked,second);
     assert.equal(h.get('processSplitGlow').checked,second);
@@ -757,6 +759,29 @@ test('live star and sky pages recall different processing choices without a prev
   }
   assert.deepEqual(h.calls.errors,[]);assert.equal(h.calls.requests.length,count);
   assert.equal(h.calls.uploads,0);
+});
+
+test('layer recall reports missing inputs and does not call an incomplete pair ready',async()=>{
+  const h=panel();await h.settle();await h.emit('processTab');
+  const sky={id:12,name:'Sky',visible:true};
+  h.doc.layers.push(sky);h.doc.activeHistoryState.id++;await h.tick(800);
+  h.get('processSource').selectedIndex=1;h.get('processBackground').selectedIndex=2;
+  h.get('backgroundSource').selectedIndex=2;
+  const other={...h.doc,id:8};h.host.app.documents.push(other);
+  h.host.app.activeDocument=other;await h.tick(800);
+  h.host.app.activeDocument=h.doc;await h.tick(800);
+  assert.match(h.get('status').textContent,/已恢复.*星点.*开始预览/);
+  h.host.app.activeDocument=other;await h.tick(800);
+  h.doc.layers.pop();h.host.app.activeDocument=h.doc;await h.tick(800);
+  assert.match(h.get('status').textContent,/背景.*重新选择/);
+  assert.equal(h.processOptions.value('processBackground'),null);
+  assert.equal(h.processOptions.value('processSource'),11);
+  h.doc.layers.push(sky);h.doc.activeHistoryState.id++;await h.tick(800);
+  await h.emit('backgroundTab');h.get('backgroundSource').selectedIndex=2;
+  h.host.app.activeDocument=other;await h.tick(800);
+  sky.visible=false;h.host.app.activeDocument=h.doc;await h.tick(800);
+  assert.match(h.get('status').textContent,/重新选择.*可见.*底图/);
+  assert.equal(h.processOptions.value('backgroundSource'),null);
 });
 
 test('a stale panel click cannot use matching IDs from another photo before the layer tick',async()=>{
