@@ -901,7 +901,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(meta) meta.sourceKey=revised.info.sourceKey;
       if(temporary && !splitGlow) {await remove(last?.result.image);last={key:revised.key,sourceKey:revised.info.sourceKey,encoding:target.info.starEncoding,result};temporary=false;}
       else if(last?.key===target.key) {last.key=revised.key;last.sourceKey=revised.info.sourceKey;}
-      desired=revised;refresh(target.doc,backdrop?.layer,composition.background);
+      desired=revised;
+      const priorCopies=family.records.filter(r=>r.sourceID===target.layer.id && r.skyID===backdrop?.layer.id);
+      refresh(target.doc,backdrop?.layer,composition.background,priorCopies.map(r=>r.copyID));
       status('已创建 '+output.name+(splitGlow?' 和独立辉光层':backdrop?' 的独立合成组':' 星点层')+'。输入图层已保留，可在原文档一次撤销。'+(result?.reconstructedStars?' 重建 '+result.reconstructedStars+' 个星点。':''));
     } finally {
       if(temporary) await remove(result?.image);

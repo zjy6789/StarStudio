@@ -468,6 +468,18 @@ test('cloud controls follow the actual visible star output copy only when blank 
   }
 });
 
+test('the cloud picker follows a second star output only along the same sky lineage',async()=>{
+  const h=panel();await h.settle();
+  const sky={id:12,name:'无星'},first={id:13,name:'背景副本'},second={id:14,name:'背景副本'};
+  h.doc.layers.unshift(first,sky);h.doc.activeHistoryState.id++;
+  h.processOptions.refresh(h.doc,sky,first);
+  assert.equal(h.processOptions.value('backgroundSource'),13);
+  h.doc.layers.unshift(second);h.doc.activeHistoryState.id++;
+  h.processOptions.refresh(h.doc,sky,second,[13]);
+  assert.equal(h.processOptions.value('backgroundSource'),14);
+  assert.equal(h.calls.uploads,0);
+});
+
 test('returning to an edited preview never offers its internal fast layers as sources',async()=>{
   const h=panel();await h.settle();
   h.doc.layers.push({id:12,name:'Sky'});h.doc.activeHistoryState.id++;

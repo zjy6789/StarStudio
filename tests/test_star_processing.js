@@ -1958,6 +1958,19 @@ test('cloud edits of the paired output follow the original stars back to the sam
   assert.equal(h.calls.applied.at(-1).source,11);
 });
 
+test('a repeated application identifies previous copies only for the selected sky and star',async()=>{
+  let prior;
+  const h=processingHarness({refresh:(_doc,_sky,_copy,ids)=>{prior=Array.from(ids);}});
+  const apply=h.host.applyStarResult;
+  h.host.applyStarResult=async args=>({...await apply(args),background:{id:50+h.calls.applied.length}});
+  h.values.processBackground=12;h.start();await h.flush();
+  for(const [id,ids] of [[12,[]],[12,[51]],[13,[]],[12,[51,52]]]) {
+    h.emit('processBackground','change',id);await h.flush();
+    await h.emit('processExecute','click');await h.flush();
+    assert.deepEqual(prior,ids);
+  }
+});
+
 test('undoing a paired star output recovers its surviving sky without guessing from titles',async()=>{
   const h=processingHarness();
   const apply=h.host.applyStarResult;

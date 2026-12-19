@@ -183,10 +183,10 @@ function refresh(followActive=false) {
   $('documentName').textContent=doc.title+' · '+doc.width+' × '+doc.height;
   inputState();
 }
-function refreshAfterStars(doc,sky,copy) {
+function refreshAfterStars(doc,sky,copy,priorCopies=[]) {
   const selected=value('backgroundSource');
   refresh();
-  if(copy && docID===doc.id && (selected==null || selected===sky.id))
+  if(copy && docID===doc.id && (selected==null || selected===sky.id || priorCopies.includes(selected)))
     choose('backgroundSource',pickerValues.backgroundSource,copy.id);
 }
 function refreshBlendModes(doc,restore=false) {
