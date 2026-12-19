@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -40,6 +42,72 @@ def test_prepare_refuses_another_plugin_without_writing(tmp_path):
     with pytest.raises(ValueError, match='身份'):
         prepare(tmp_path)
     assert not (tmp_path/CCX).exists() and not (directory/'bridge.json').exists()
+
+
+@pytest.fixture
+def trial(tmp_path, monkeypatch):
+    root = tmp_path/'试用 A & B'
+    root.mkdir()
+    panel(root/'plugin')
+    monkeypatch.setattr(candidate_entry, 'EXPECTED_PANEL', candidate_entry.panel_digest(root/'plugin'))
+    for path in ('tools/StarStudioLauncher.exe', 'runtime/StarStudioBridge.exe'):
+        file = root/path
+        file.parent.mkdir()
+        file.touch()
+    monkeypatch.setenv('APPDATA', str(tmp_path/'profile'))
+    monkeypatch.setenv('COMMONPROGRAMFILES', str(tmp_path))
+    agent = tmp_path/'Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.exe'
+    agent.parent.mkdir(parents=True)
+    agent.touch()
+    monkeypatch.setattr(sys, 'stdin', type('Terminal', (), {'isatty': lambda self: True})())
+    return root
+
+
+@pytest.mark.parametrize('case', ['cancel', 'noninteractive', 'noHost', 'matched', 'different', 'failed', 'stale', 'installed'])
+def test_manual_setup_only_installs_own_trial_after_confirmation(trial, monkeypatch, capsys, case):
+    import os
+    from pathlib import Path
+    import shutil
+
+    target = Path(os.environ['APPDATA'])/'Adobe/UXP/Plugins/External'
+    installed = target/(PANEL_ID+'_'+candidate_entry.panel_version(trial))
+    daily = target/'local.astro.starlayers_0.5.1'
+    daily.mkdir(parents=True)
+    (daily/'bridge.json').write_bytes(b'daily settings')
+    if case == 'matched':
+        prepare(trial)
+        shutil.copytree(trial/'plugin', installed)
+    if case == 'different':
+        installed.mkdir(parents=True)
+    calls = []
+    def upia(args, **kwargs):
+        calls.append(args[1])
+        assert str(args[0]).endswith('UnifiedPluginInstallerAgent.exe')
+        if args[1] == '/list':
+            return subprocess.CompletedProcess(args, 0, b'' if case == 'noHost' else b'Photoshop (ver 27.1.0)')
+        assert args[1:] == ['/install', str(trial/CCX)]
+        with zipfile.ZipFile(trial/CCX) as z:
+            assert json.loads(z.read('manifest.json'))['id'] == PANEL_ID
+        if case == 'installed':
+            shutil.copytree(trial/'plugin', installed)
+        return subprocess.CompletedProcess(args, 2**32-456 if case == 'failed' else 0, b'private')
+
+    monkeypatch.setattr(subprocess, 'run', upia)
+    monkeypatch.setattr('builtins.input', lambda prompt: '' if case == 'cancel' else 'Y')
+    if case == 'noninteractive':
+        monkeypatch.setattr(sys, 'stdin', None)
+    result = candidate_entry.setup_panel(trial)
+    assert calls.count('/install') == int(case in ('failed','stale','installed'))
+    assert (result == 0) == (case in ('matched','installed'))
+    assert (daily/'bridge.json').read_bytes() == b'daily settings'
+    text = capsys.readouterr().out
+    assert 'private' not in text and 'daily settings' not in text
+    if case == 'failed':
+        assert '-456' in text
+    if case in ('cancel','noninteractive','noHost','different'):
+        assert not (trial/CCX).exists()
+    if case == 'installed':
+        assert '面板与后台' in text and candidate_entry.panel_version(trial) in text
 
 
 def test_qa_build_has_a_distinct_menu_socket_mutex_and_pinned_pair(tmp_path, monkeypatch):

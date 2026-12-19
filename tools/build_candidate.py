@@ -126,6 +126,8 @@ def main():
             '@echo off\nchcp 65001 >nul\nif "%~1"=="" (\n"%~dp0runtime\\StarStudioBridge.exe" --help\n) else (\n'
             '"%~dp0runtime\\StarStudioBridge.exe" %*\n)\nexit /b %errorlevel%\n', encoding='ascii')
         (stage/'准备面板.cmd').write_text(cli+'--prepare\npause\n', encoding='ascii')
+        (stage/'安装试用面板.cmd').write_text(
+            cli+'--setup-panel\nset "rc=%errorlevel%"\npause\nexit /b %rc%\n', encoding='ascii')
         head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
         (stage/'BUILD.txt').write_text(name+'\n'+head+'\n', encoding='ascii')
         archive(stage, stage.parent/(stage.name+'.zip'))

@@ -115,6 +115,15 @@ def doctor():
                 dependencies=deps, optional=dict(sirilFound=siril_path().is_file(), starNet=starnet))
 
 
+def upia_path():
+    import os
+    common = os.environ.get('COMMONPROGRAMFILES')
+    if not common:
+        return None
+    agent = Path(common)/'Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.exe'
+    return agent if agent.is_absolute() and agent.is_file() else None
+
+
 def photoshop_doctor(root):
     import os
     import re
@@ -147,11 +156,8 @@ def photoshop_doctor(root):
                 info['panelMatch'] = 'same' if matches else 'different'
             except (OSError, ValueError, KeyError, TypeError):
                 info['panelMatch'] = 'different'
-    common = os.environ.get('COMMONPROGRAMFILES')
-    if not common:
-        return info
-    agent = Path(common)/'Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.exe'
-    if not agent.is_absolute() or not agent.is_file():
+    agent = upia_path()
+    if not agent:
         return info
     try:
         check = subprocess.run([str(agent), '/list', 'all'], capture_output=True, timeout=10)

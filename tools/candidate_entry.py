@@ -34,7 +34,7 @@ def panel_version(root):
     return manifest['version']
 
 
-def prepare(root):
+def prepare(root, *, quiet=False):
     version = panel_version(root)
     plugin = root/'plugin'
     path = plugin/'bridge.json'
@@ -54,9 +54,52 @@ def prepare(root):
         z.writestr(path.name, json.dumps(config, ensure_ascii=False))
     path.write_text(json.dumps(config, ensure_ascii=False), encoding='utf8')
     (root/(CCX+'.tmp')).replace(root/CCX)
+    if quiet:
+        return
     print(f'已生成 {PANEL_NAME} {version}，尚未安装。')
     print(root/CCX)
-    print('双击 CCX 安装。若 Adobe 提示没有兼容的应用程序，请查看使用说明.md 的「面板安装排查」。')
+    print('双击 CCX 安装。如提示没有兼容的应用程序，可运行「安装试用面板.cmd」。')
+
+
+def setup_panel(root):
+    """Interactive opt-in for this candidate alone. Never uninstall an existing panel."""
+    import subprocess
+    from backend.cli import photoshop_doctor, upia_path
+
+    version = panel_version(root)
+    if not sys.stdin or not sys.stdin.isatty():
+        print('仅支持本人在终端确认安装。未安装。')
+        return 2
+    info = photoshop_doctor(root)
+    agent = upia_path()
+    print(f'{PANEL_NAME} {version} · {root}')
+    if info['panelMatch'] != 'same':
+        if not agent or info['hostCheck'] != 'meetsMinimum':
+            print(f'未能通过 Adobe UPIA 确认 Photoshop {info["minVersion"]} 或更高版本。'
+                  f'（{info["hostCheck"]}）未安装。请查看使用说明.md 的「面板安装排查」。')
+            return 4
+        if info['panelMatch'] == 'different':
+            print('已检测到同版试用面板，但安装文件或目录不同。未更新，请核对原试用目录和面板版本。')
+            return 4
+        print('将使用 Adobe UPIA 安装此未签名的试用面板，可能更新旧试用版。请保留此目录。')
+        print('不会卸载日用版或关闭 Photoshop。若 PS 正在运行，安装后可能需要自行保存并重启。')
+        if input('确认安装请输入 Y，直接回车取消。 ').strip().upper() != 'Y':
+            print('已取消，未安装。')
+            return 2
+        prepare(root, quiet=True)
+        result = subprocess.run([str(agent), '/install', str(root/CCX)], capture_output=True)
+        code = result.returncode
+        if code:
+            code = code-2**32 if code >= 2**31 else code
+            print(f'Adobe UPIA 返回 {code}。请查看使用说明.md 的「面板安装排查」。')
+            if code == -456:
+                print('请先自行保存工作并正常退出相关 Adobe 应用后重试。')
+            return 4
+        if photoshop_doctor(root)['panelMatch'] != 'same':
+            print('Adobe 已返回，但未能确认面板与当前目录一致。请勿重复安装，先查看使用说明.md。')
+            return 4
+    print(f'试用面板文件与本目录一致。请在增效工具中打开「{PANEL_NAME}」，确认顶栏显示「面板与后台 {version}」。')
+    return 0
 
 
 def main():
@@ -75,6 +118,15 @@ def main():
         return 4
     if sys.argv[1:] == ['--prepare']:
         prepare(ROOT)
+    elif sys.argv[1:] == ['--setup-panel']:
+        try:
+            return setup_panel(ROOT)
+        except (EOFError, KeyboardInterrupt):
+            print('已中断。若 Adobe 已启动安装，请先核对安装状态。')
+            return 2
+        except (ValueError, OSError) as error:
+            print(f'无法准备或安装试用面板。{error}')
+            return 4
     elif sys.argv[1:]:
         from backend.cli import main as cli
         return cli()

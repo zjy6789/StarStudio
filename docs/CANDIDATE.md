@@ -3,8 +3,8 @@
 ## 在 Photoshop 中试用
 
 1. 将整个 ZIP 解压到固定、可写的新文件夹。请保留文件夹，面板需要从这里启动配套后台。
-2. 双击 `准备面板.cmd`，生成此目录专用的 `StarStudio-Candidate.ccx`。此步不会安装、更新或移除任何 Photoshop 插件。
-3. 如需试用，双击生成的 CCX，在 Adobe 安装界面确认名称为 **Star Studio 试用版**。若出现「没有安装兼容的应用程序」，见下文「面板安装排查」。安装后进入 Photoshop 25 或更高版本的「增效工具 → Star Studio 试用版」。首次打开可能需要允许启动此目录中的 StarStudioLauncher.exe。
+2. 双击 `安装试用面板.cmd`。核对 **Star Studio 试用版**、版本和文件夹后输入 Y，按回车。程序通过 Adobe UPIA 安装并核对本地面板文件。直接回车取消。只想生成 CCX 时用 `准备面板.cmd`，这一步不会安装。仅使用命令行可跳过面板安装。
+3. 进入 Photoshop 25 或更高版本的「增效工具 → Star Studio 试用版」。首次打开可能需要允许启动此目录中的 StarStudioLauncher.exe。检查面板顶部「面板与后台」两个版本是否一致。还在使用旧面板时，请自行保存工程后正常重启 Photoshop。
 4. 在照片副本中进入「星点加工」。刚分离且两层都在时，空白选择会自动填入本次配对。确认星点和可选的无星背景，点一次「开始预览」。可以先勾效果再确认。外来星点请在高级混合与分离关系中确认编码。联合调整时直接勾选「自然缩星」「亮星辉光」等，两个快捷预设会重置其他效果。
 5. 右移筛选滑块让更少的亮星发光。勾选「查看筛选结果」可单看这些星，取消勾选恢复合成并允许应用。辉光色彩从 0 纯白，经 1 原星色，到 2 浓郁星色。高级参数可切回手动亮度筛选。若画面在计算中，等状态显示全分辨率更新后再判断。
 6. 在同一个 Photoshop 预览标签里调参。用底部的「查看原星点」或「查看原合成」勾选对比，取消勾选回到加工结果。应用后仍可用这个勾选项切回预览对比。原工程保留输入，可一次撤销，不自动保存。
@@ -37,7 +37,9 @@
 - `installedVersions` 只列同一插件 ID 的本机安装目录版本。`loadedPanel` 为 `unverified` 表示命令行不能确认当前 Photoshop 已加载哪一版。以面板顶端「面板与后台」显示的版本为准。若显示「后台未匹配」，请先关闭其他试用面板并检查安装目录。
 - `panelMatch` 为 `same` 仅确认磁盘上的同版面板和该目录一致。Photoshop 已经打开时可能仍在运行旧版。RC25 起星点加工底部应有「开始预览」，旧的「使用刚分离的结果」已移除。若仍是旧界面，请在方便时自行保存工程、退出并重新打开 Photoshop，勿重复安装或强制结束进程。`notFound` 表示未发现该版本，`different` 表示未能核对一致。切勿通过卸载日用 Star Studio 解决试用版问题。
 
-如果双击报错、UPIA 识别出符合要求的 Photoshop 且尚未安装此试用版，可改用 [Adobe 官方 UPIA](https://developer.adobe.com/uxp/guides/how-to/distribution/install/)。先在固定目录完成「准备面板」。**下列第二行会安装试用版**，请确认这是自己刚刚生成的 CCX。
+双击 CCX 提示「没有安装兼容的应用程序」时，优先用上面的「安装试用面板」。它调用 [Adobe 官方 UPIA](https://developer.adobe.com/uxp/guides/how-to/distribution/install/)。如果没有 UPIA，可尝试双击「准备面板」生成的 `StarStudio-Candidate.ccx` 通过 Creative Cloud 安装。遇到 -456 时，先自行保存工作并正常退出相关 Adobe 应用再重试。其他错误见 [Adobe 安装错误说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)。
+
+若要手动调用已确认兼容的 UPIA，先在固定目录完成「准备面板」。**下列第二行会安装试用版**，请确认这是自己刚刚生成的 CCX，已安装时无需重复执行。
 
 ```powershell
 $upia = Join-Path $env:CommonProgramFiles 'Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe'
