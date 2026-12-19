@@ -36,15 +36,21 @@
 </section>
 <section id="backgroundPage" class="page" role="tabpanel">
   <label>照片或无星背景图层</label><div class="row"><sp-picker id="backgroundSource"><sp-menu></sp-menu></sp-picker><button id="backgroundUseActive">用当前图层</button></div>
-  <button id="detailOptions" class="disclosure" aria-expanded="false" aria-controls="detailSettings">云气增强 · Siril 无星图 ▾</button>
+  <button id="detailOptions" class="disclosure" aria-expanded="false" aria-controls="detailSettings">云气增强 ▾</button>
   <div id="detailSettings" class="collapsed">
-    <div class="hint">上方选择可见的 16 位 RGB 无星底图。仅融合明暗细节，保留底图颜色。</div>
+    <div class="row"><label>增强模式</label><sp-picker id="detailMode"><sp-menu>
+      <sp-menu-item>导入 Siril 无星图</sp-menu-item><sp-menu-item>银河细节</sp-menu-item>
+      <sp-menu-item>发射星云 · 红色候选</sp-menu-item><sp-menu-item>气辉 · 绿色候选</sp-menu-item><sp-menu-item>气辉 · 红色候选</sp-menu-item>
+    </sp-menu></sp-picker></div>
+    <div class="hint">上方选择可见的 16 位 RGB 无星底图。</div>
+    <label id="detailAutoRow" class="processCompare"><input id="detailAuto" type="checkbox" checked>自动配准参考图</label>
+    <div id="detailProtectRow" class="collapsed"><label class="processCompare"><input id="detailProtect" type="checkbox">保护当前 Photoshop 选区</label></div>
     <button id="detailChoose">选择无星 TIFF 并预览</button>
-    <label class="processCompare"><input id="detailAuto" type="checkbox" checked>自动配准参考图</label>
     <div id="detailSummary" class="hint">取消自动配准时只检查原位置。无法确认配准时不融合。</div>
     <div class="row"><label>增强强度（%）</label><input id="detailAmount" type="number" min="0" max="100" step="1" value="35"></div>
     <input id="detailRange" type="range" min="0" max="100" step="1" value="35">
     <label class="processCompare"><input id="detailBefore" type="checkbox">查看原底图</label>
+    <div id="detailWeightsRow" class="collapsed"><label class="processCompare"><input id="detailWeights" type="checkbox">查看作用范围</label></div>
     <div class="row"><button id="detailApply" class="primary execute">应用云气增强</button><button id="detailCancel">取消</button></div>
   </div>
   <div class="hint">先确认「照片阶段」为已显影。大尺度渐变校正不会降噪，不代替平场；满幅星云或没有可靠天空时请跳过。</div>

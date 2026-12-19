@@ -164,6 +164,9 @@ async function write(doc, key, meta, name, api, report, context, existingLayer, 
       raw=bands[y/rowsPerBlock];
       // Keep the full-range reference independent of PS16 conversion.
       if(meta.basisChanges) raw=raw.slice();
+    } else if(meta.weights) {
+      raw=new Uint16Array(await api('/images/'+key+'?y='+y+'&rows='+rows+'&format=rgb16',undefined,true));
+      if(raw.length!==meta.width*rows*3) throw Error('云气作用范围尺寸不符。');
     }
     else {
       const response = await api('/images/'+key+'?y='+y+'&rows='+rows, undefined, true);

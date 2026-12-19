@@ -5,6 +5,12 @@ const $=id=>document.getElementById(id);
 function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureService}) {
   const {app,constants}=host;
   const hint=$('detailSummary').textContent;
+  const modes=['siril','milkyway','nebula','airglow-green','airglow-red'];
+  const names=['云气增强','银河细节','发射星云候选','绿色气辉候选','红色气辉候选'];
+  $('detailMode').selectedIndex=0;
+  const mode=()=>modes[$('detailMode').selectedIndex];
+  const instructions=()=>mode()==='siril'?hint:mode()==='milkyway'?'只提取局部明暗。可选中地景或亮星加以保护。':
+    '按局部颜色筛选，不能区分所有灯光与真实信号。可选中地景或灯光加以保护。';
   let preview=null,task=null,canceled=false,adjusting=null,revision=0;
   const contains=id=>app.documents.some(d=>d.id===id);
   const remove=key=>key?api('/images/'+key,undefined,false,'DELETE').catch(()=>{}):Promise.resolve();
@@ -35,27 +41,33 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     } catch(_) {return false;}
   }
   function owned(p) {
+    const i=p?.weights?1:0;
     return !!p && contains(p.tabID) && !p.tab.path && p.tab.activeHistoryState.id===p.history &&
-      p.tab.layers.length===2 && p.tab.layers[0].id===p.effect.id && p.effect.visible && p.tab.layers[1].visible;
+      p.tab.layers.length===2+i && p.tab.layers[i].id===p.effect.id && p.effect.visible &&
+      p.tab.layers[i+1].visible && (!p.weights || p.tab.layers[0].id===p.weights.id && p.weights.visible);
   }
   function validate(p) {
     if(!owned(p) || !current(p.input) || ![p.input.docID,p.tabID].includes(app.activeDocument?.id))
-      throw new Error('底图、文档或预览已变化。请回到原工程重新选择无星 TIFF。');
+      throw new Error('底图、文档或预览已变化。请回到原工程重新生成预览。');
   }
   function clearPreview() {
     preview=null;
     $('detailBefore').checked=false;
-    $('detailSummary').textContent=hint;
+    $('detailWeights').checked=false;
+    $('detailSummary').textContent=instructions();
   }
   function updateActions(busy=isBusy()) {
     if(preview && !contains(preview.tabID)) clearPreview();
     let selected=false;
     try {selected=!!selectedLayer('backgroundSource').layer;} catch(_) {}
     $('detailChoose').disabled=busy || !selected;
-    $('detailApply').disabled=busy || !preview || !selected;
+    $('detailMode').disabled=busy || !!preview;
+    $('detailApply').disabled=busy || !preview || !selected || $('detailWeights').checked;
     $('detailAuto').disabled=busy || !!preview;
+    $('detailProtect').disabled=busy || !!preview;
+    $('detailWeights').disabled=busy || !preview?.weights;
     $('detailCancel').disabled=!task && (busy || !preview);
-    $('detailBefore').disabled=busy || !preview;
+    $('detailBefore').disabled=busy || !preview || $('detailWeights').checked;
   }
   async function discard() {
     await adjusting;
@@ -93,8 +105,15 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
         check();
         effect.move(base,constants.ElementPlacement.PLACEBEFORE);
         effect.visible=true;effect.blendMode=constants.BlendMode.NORMAL;effect.opacity=amount();
+        let weights;
+        if(result.weightImage) {
+          weights=await host.write(tab,result.weightImage,{...meta,components:3,weights:true},'作用范围',api,report,context);
+          check();
+          weights.move(effect,constants.ElementPlacement.PLACEBEFORE);
+          weights.visible=true;weights.blendMode=constants.BlendMode.NORMAL;weights.opacity=0;
+        }
         app.activeDocument=tab;
-        return {tab,tabID:tab.id,input,effect,history:tab.activeHistoryState.id,anchor:tab.activeHistoryState};
+        return {tab,tabID:tab.id,input,effect,weights,history:tab.activeHistoryState.id,anchor:tab.activeHistoryState};
       } catch(e) {
         await tab.closeWithoutSaving();
         if(contains(doc.id)) app.activeDocument=doc;
@@ -105,33 +124,41 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   async function choose() {
     const input=source();
     amount();
-    const file=await fs.getFileForOpening({types:['tif','tiff'],allowMultiple:false});
-    if(!file) return;
+    const external=mode()==='siril';
+    const file=external?await fs.getFileForOpening({types:['tif','tiff'],allowMultiple:false}):null;
+    if(external && !file) return;
     await discard();
     await ensureService();
     if(!current(input) || app.activeDocument?.id!==input.doc.id)
-      throw new Error('请回到无星底图所在的原工程再选择 TIFF。');
-    let meta,result;
+      throw new Error('请回到无星底图所在的原工程再生成预览。');
+    let meta,result,protection;
     canceled=false;
     try {
       status('正在读取无星底图…');
+      if(!external && $('detailProtect').checked) {
+        protection=await host.core.executeAsModal(()=>host.uploadSelection(input.doc,api,report),
+          {commandName:'读取云气保护选区'});
+      }
       meta=await host.upload(input.doc,input.layer,api,report,{history:input.history,
         commandName:'读取无星底图',current:()=>current(input) && app.activeDocument?.id===input.doc.id});
-      result=await job({op:'enhance',image:meta.id,source:file.nativePath,strength:1,
-        autoAlign:$('detailAuto').checked},id=>{task=id;updateActions(true);});
+      result=await job({op:'enhance',image:meta.id,mode:mode(),source:file?.nativePath,strength:1,
+        autoAlign:$('detailAuto').checked,protection},id=>{task=id;updateActions(true);});
       task=null;
       updateActions(true);
       if(canceled) return;
       const stats=result.alignment;
-      if(!stats || !result.packed16) throw new Error('请使用配套的云气增强后台。');
+      if(!result.packed16 || (external?!stats:!result.weightImage || result.signal?.mode!==mode()))
+        throw new Error('请使用配套的云气增强后台。');
       preview=await create(input,meta,result);
-      $('detailSummary').textContent=file.name+' · '+(stats.alignment==='verified'?'原位核对通过':'已自动配准')+
+      $('detailSummary').textContent=external?file.name+' · '+(stats.alignment==='verified'?'原位核对通过':'已自动配准')+
         ' · '+stats.verifiedRegions+'/'+stats.totalRegions+' 区域 · 中位偏差 '+stats.medianResidualPx+
-        ' 像素。未确认区域保留底图。'+(stats.sourceICC?'':'参考图无 ICC，仅取明暗。');
+        ' 像素。未确认区域保留底图。'+(stats.sourceICC?'':'参考图无 ICC，仅取明暗。'):
+        '作用范围约 '+(100*result.signal.coverage).toFixed(1)+'%'+(protection?' · 已保护选区。':'。')+
+        '请检查灯光、地景和残星。取消预览后可切换模式。';
       status('云气预览已生成。调整强度后可在原工程创建独立图层。');
     } finally {
       task=null;
-      await remove(result?.image);await remove(meta?.id);
+      await remove(result?.image);await remove(meta?.id);await remove(protection);
     }
   }
 
@@ -149,6 +176,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
           if(context.isCancelled) throw new Error('已取消云气预览。');
           if(p.history!==p.anchor.id) p.tab.activeHistoryState=p.anchor;
           p.effect.opacity=$('detailBefore').checked?0:amount();
+          if(p.weights) p.weights.opacity=$('detailWeights').checked?100:0;
           p.history=p.tab.activeHistoryState.id;
         },{commandName:'调整云气强度'});
       } while(applied!==revision && preview===p);
@@ -158,13 +186,14 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
 
   async function apply() {
     await adjusting;
+    if($('detailWeights').checked) throw new Error('请先关闭查看作用范围。');
     const p=preview;
     validate(p);
     const {doc,layer}=p.input,opacity=amount();
     await host.transaction(doc,'云气增强',async context=>{
       validate(p);
       const output=await p.effect.duplicate(doc);
-      output.name=layer.name+'_云气增强';
+      output.name=layer.name+'_'+names[$('detailMode').selectedIndex];
       output.blendMode=constants.BlendMode.NORMAL;output.opacity=opacity;output.visible=true;
       output.move(layer,constants.ElementPlacement.PLACEBEFORE);
       if(!layer.isBackgroundLayer) output.isClippingMask=true;
@@ -181,7 +210,19 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   $('detailOptions').addEventListener('click',()=>{
     const opened=$('detailSettings').classList.toggle('expanded');
     $('detailOptions').setAttribute('aria-expanded',String(opened));
-    $('detailOptions').textContent='云气增强 · Siril 无星图 '+(opened?'▴':'▾');
+    $('detailOptions').textContent='云气增强 '+(opened?'▴':'▾');
+  });
+  $('detailMode').addEventListener('change',()=>{
+    const external=mode()==='siril';
+    $('detailAutoRow').classList.toggle('collapsed',!external);
+    for(const id of ['detailProtectRow','detailWeightsRow']) $(id).classList.toggle('collapsed',external);
+    $('detailChoose').textContent=external?'选择无星 TIFF 并预览':'生成增强预览';
+    $('detailSummary').textContent=instructions();
+    updateActions();
+  });
+  $('detailWeights').addEventListener('change',()=>{
+    if($('detailWeights').checked) $('detailBefore').checked=false;
+    updateActions();return adjust();
   });
   $('detailChoose').addEventListener('click',()=>run(choose));
   $('detailRange').addEventListener('input',()=>{$('detailAmount').value=$('detailRange').value;return adjust();});

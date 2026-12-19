@@ -15,23 +15,30 @@ function harness() {
   }
   const get=id=>nodes.get(id);
   const context={module:{exports:{}},document:{getElementById:get},console,require:name=>name==='uxp'?
-    {storage:{localFileSystem:{getFileForOpening:async()=>h.file}}}:h.host};
+    {storage:{localFileSystem:{getFileForOpening:async()=>{h.opened=true;return h.file;}}}}:h.host};
   vm.runInNewContext(fs.readFileSync('plugin/sky-detail.js','utf8'),context);
   h.host.upload=async(doc,layer,api,report,snapshot)=>{
     assert.ok(snapshot.current());return {...h.meta,id:'input'};
   };
   h.host.copyOpaquePixels=async(doc,layer,meta,check)=>check();
+  h.host.uploadSelection=async()=> 'protection';
   h.host.readPackedResult=async()=>null;
   const ui=context.module.exports.setup({
     run:async action=>{if(busy)return;busy=true;try{return await action();}finally{busy=false;ui.updateActions();}},
     api:async(path,data,raw,method)=>{
       if(method==='DELETE'){deleted.push(path);return;}
+      if(path.startsWith('/images/weights?')) {
+        assert.match(path,/format=rgb16/);
+        return new Uint16Array(h.meta.width*h.meta.height*3).fill(26700).buffer;
+      }
       assert.match(path,/^\/images\/result\?/);
       return new Float32Array(h.meta.width*h.meta.height*4).buffer;
     },
     job:async(request,started)=>{
       requests.push(request);started('testing');if(h.wait)await h.wait;
       if(h.error)throw h.error;
+      if(request.mode!=='siril')return {image:'result',packed16:true,weightImage:'weights',
+        signal:{mode:request.mode,coverage:.08}};
       return {image:'result',packed16:true,alignment:{alignment:'registered',verifiedRegions:18,totalRegions:20,
         medianResidualPx:.13,sourceICC:null}};
     },
@@ -67,6 +74,31 @@ test('Siril import uses an independent PS preview, changes only opacity, then co
   assert.equal(h.source.layers[0].opacity,46);assert.equal(h.source.layers[0].blendMode,'normal');
   assert.equal(h.history.filter(x=>x.doc===h.source).length,1);
   assert.equal(h.ui.previewDocumentID(),null);
+});
+
+test('direct modes reuse the original sky, protect the selection and never apply the weight view',async()=>{
+  for(const [index,mode] of ['milkyway','nebula','airglow-green','airglow-red'].entries()) {
+    const h=harness();h.get('detailMode').selectedIndex=index+1;await h.send('detailMode','change');
+    h.get('detailProtect').checked=true;
+    await h.send('detailChoose');
+    assert.equal(h.requests[0].mode,mode);assert.equal(h.requests[0].protection,'protection');
+    assert.equal(h.requests[0].source,undefined);assert.ok(!h.opened);
+    assert.ok(h.deleted.includes('/images/protection'));assert.equal(h.get('detailMode').disabled,true);
+    const tab=h.app.activeDocument;
+    assert.equal(tab.layers.length,3);assert.equal(tab.layers[0].opacity,0);
+    assert.equal(h.writes.at(-1).imageData.raw[0],26700);
+    h.get('detailWeights').checked=true;await h.send('detailWeights','change');
+    assert.equal(tab.layers[0].opacity,100);assert.equal(h.get('detailApply').disabled,true);
+    await assert.rejects(h.send('detailApply'),/作用范围/);
+    assert.equal(h.source.layers.length,2);
+    h.get('detailWeights').checked=false;await h.send('detailWeights','change');
+    h.get('detailRange').value=40;await h.send('detailRange','input');
+    assert.equal(h.requests.length,1);
+    await h.send('detailApply');
+    assert.equal(h.source.layers.length,3);assert.equal(h.source.layers[0].opacity,40);
+    assert.equal(h.source.layers[1],h.original);assert.equal(h.history.length,1);
+    assert.equal(h.get('detailMode').disabled,false);
+  }
 });
 
 test('closing the PS tab manually clears comparison controls before reopening a reference',async()=>{
