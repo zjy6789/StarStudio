@@ -23,7 +23,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
 
   function amount() {
     const value=$('detailAmount').value;
-    if(value==='' || !Number.isFinite(Number(value)) || value<0 || value>100)
+    if(!String(value).trim() || !Number.isFinite(Number(value)) || value<0 || value>100)
       throw new Error('请输入 0 到 100 的增强强度。');
     return Number(value);
   }
@@ -76,6 +76,11 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     if(!owned(p) || !current(p.input) || ![p.input.docID,p.tabID].includes(app.activeDocument?.id))
       throw new Error('底图、文档或预览已变化。请回到原工程重新生成预览。');
   }
+  function checkedStrength(p) {
+    const value=amount();
+    if(p.adjustError || p.strength!==value) throw Error('预览尚未更新，请重新调整强度后应用。');
+    return value;
+  }
   function clearPreview() {
     preview=null;
     $('detailBefore').checked=false;
@@ -93,6 +98,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     let reason=!selected?'请先选择无星底图。':!preview?'请先生成增强预览。':scope?'关闭「查看作用范围」后可应用。':'';
     if(!busy && !reason) {
       try {validate(preview);} catch(_) {reason='文档或预览已变化，请取消后回到源照片重新生成预览。';}
+      if(!reason) try {checkedStrength(preview);} catch(e) {reason=e.message;}
     }
     const applyButton=$('detailApply');
     applyButton.disabled=busy || !!reason;
@@ -166,7 +172,8 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
         if(!effect || effect.layers.length!==parts.length || effect.layers.some((l,i)=>l.id!==parts[i].id))
           throw Error('无法保留云气分层，已停止预览。');
         effect.visible=true;effect.blendMode=constants.BlendMode.PASSTHROUGH;
-        effect.opacity=amount();
+        const strength=amount();
+        effect.opacity=strength;
         let weights;
         if(result.weightImage) {
           tab.activeLayers=[effect];
@@ -179,7 +186,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
         if(tab.layers.length!==(weights?3:2) || tab.layers[tab.layers.length-1].id!==base.id ||
            tab.layers[weights?1:0].id!==effect.id || effect.blendMode!==constants.BlendMode.PASSTHROUGH)
           throw Error('无法将增强组与底图分开，已停止预览。');
-        return {tab,tabID:tab.id,input,effect,weights,visibility:host.visibilityOf(tab.layers),
+        return {tab,tabID:tab.id,input,effect,weights,strength,visibility:host.visibilityOf(tab.layers),
           history:tab.activeHistoryState.id,anchor:tab.activeHistoryState};
       } catch(e) {
         await tab.closeWithoutSaving();
@@ -253,18 +260,26 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     adjusting=(async()=>{
       let applied;
       do {
-        applied=revision;
         validate(p);
         await host.core.executeAsModal(async context=>{
           validate(p);
           if(context.isCancelled) throw new Error('已取消云气预览。');
+          // Several slider events may have arrived while Photoshop was busy.
+          applied=revision;
+          const strength=amount();
           if(p.history!==p.anchor.id) p.tab.activeHistoryState=p.anchor;
-          p.effect.opacity=$('detailBefore').checked?0:amount();
+          p.effect.opacity=$('detailBefore').checked?0:strength;
           if(p.weights) p.weights.opacity=$('detailWeights').checked?100:0;
           p.history=p.tab.activeHistoryState.id;
+          p.strength=strength;
         },{commandName:'调整云气强度'});
+        if(p.adjustError && $('status').textContent===p.adjustError) status('云气预览已更新。');
+        p.adjustError=null;
       } while(applied!==revision && preview===p);
-    })().catch(e=>status(e.message,true)).finally(()=>{adjusting=null;});
+    })().catch(e=>{p.adjustError=e.message || String(e);status(p.adjustError,true);}).finally(()=>{
+      adjusting=null;
+      if(preview===p && (p.adjustError || $('detailApply').disabled)) updateActions();
+    });
     return adjusting;
   }
 
@@ -274,7 +289,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     if($('detailWeights').checked) throw new Error('请先关闭查看作用范围。');
     const p=preview;
     validate(p);
-    const {doc,layer,top}=p.input,opacity=amount();
+    const {doc,layer,top}=p.input,opacity=checkedStrength(p);
     const added=await host.transaction(doc,'云气增强',async context=>{
       validate(p);
       const output=await p.effect.duplicate(doc);
@@ -318,13 +333,16 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   $('detailChoose').addEventListener('click',()=>run(choose));
   function slide() {
     const value=$('detailRange').value;
-    if(Number($('detailAmount').value)===Number(value))return;
+    if(!preview?.adjustError && String($('detailAmount').value).trim() && Number($('detailAmount').value)===Number(value))return;
     $('detailAmount').value=value;return adjust();
   }
   $('detailRange').addEventListener('input',slide);
   $('detailRange').addEventListener('change',slide);
   $('detailAmount').addEventListener('change',()=>{
-    try {$('detailRange').value=amount();return adjust();} catch(e) {status(e.message,true);}
+    try {$('detailRange').value=amount();return adjust();} catch(e) {
+      if(preview) preview.adjustError=e.message;
+      status(e.message,true);updateActions();
+    }
   });
   $('detailBefore').addEventListener('change',adjust);
   $('detailApply').addEventListener('click',()=>run(apply));

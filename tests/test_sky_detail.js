@@ -129,6 +129,60 @@ test('Siril preview changes only group opacity, then commits editable gray layer
   assert.equal(h.ui.previewDocumentID(),null);
 });
 
+for(const control of ['detailRange','detailWeights']) test('a failed '+control+' update cannot commit stale clouds, then recovers without rereading the photo',async()=>{
+  const h=harness(false);await h.send('detailChoose');
+  const tab=h.app.activeDocument,apply=h.get('detailApply'),modal=h.host.core.executeAsModal;
+  const scope=control==='detailWeights';
+  if(scope) {h.get('detailWeights').checked=true;await h.send('detailWeights','change');}
+  h.host.core.executeAsModal=async()=>{throw Error('Photoshop busy');};
+  if(scope) h.get(control).checked=false;
+  else h.get(control).value=62;
+  await h.send(control,'change');
+  h.host.core.executeAsModal=modal;
+  assert.equal(tab.layers[0].opacity,scope?100:0);
+  assert.equal(tab.layers[1].opacity,35);
+  await assert.rejects(h.send('detailApply'),/请.*调整/);
+  assert.equal(apply.disabled,true);assert.match(h.get('detailApplyHint').textContent,/请.*调整/);
+  assert.equal(h.history.length,0);assert.equal(h.app.activeDocument,tab);
+  h.get('detailRange').value=56;await h.send('detailRange','input');
+  assert.equal(tab.layers[0].opacity,0);assert.equal(tab.layers[1].opacity,56);
+  assert.equal(apply.disabled,false);
+  await h.send('detailApply');
+  assert.equal(h.source.layers[0].opacity,56);assert.equal(h.history.length,1);
+  assert.equal(h.requests.length,1);
+});
+
+test('an empty cloud intensity cannot be applied and the 0% slider restores a valid preview',async()=>{
+  const h=harness();await h.send('detailChoose');
+  h.get('detailAmount').value='';await h.send('detailAmount','change');
+  assert.equal(h.get('detailApply').disabled,true);
+  await assert.rejects(h.send('detailApply'),/0 到 100/);
+  h.get('detailRange').value=0;await h.send('detailRange','input');
+  assert.equal(String(h.get('detailAmount').value),'0');
+  assert.equal(h.app.activeDocument.layers[0].opacity,0);
+  assert.equal(h.get('detailApply').disabled,false);
+});
+
+test('cloud Apply while Photoshop is busy waits for the final slider value and never flashes the queued strength',async()=>{
+  const h=harness();await h.send('detailChoose');
+  const modal=h.host.core.executeAsModal,group=h.app.activeDocument.layers[0],shown=[];
+  let release;
+  const wait=new Promise(resolve=>{release=resolve;});
+  h.host.core.executeAsModal=async(action,options)=>{
+    if(options.commandName!=='调整云气强度')return modal(action,options);
+    await wait;
+    const result=await modal(action,options);shown.push(group.opacity);return result;
+  };
+  for(const value of [42,53,88,55]) {
+    h.get('detailRange').value=value;h.send('detailRange','input');
+  }
+  const done=h.send('detailApply');
+  assert.equal(h.source.layers.length,2);release();await done;
+  assert.deepEqual(shown,[55]);
+  assert.equal(h.source.layers[0].opacity,55);assert.equal(h.history.length,1);
+  assert.equal(h.requests.length,1);
+});
+
 test('direct modes reuse the original sky, protect the selection and never apply the weight view',async()=>{
   for(const [index,mode] of ['milkyway','nebula','airglow-green','airglow-red'].entries()) {
     const h=harness();h.get('detailMode').selectedIndex=index+1;await h.send('detailMode','change');
