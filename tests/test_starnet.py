@@ -141,6 +141,23 @@ def test_legacy_rejects_384_before_start(tmp_path, monkeypatch):
         starnet(np.zeros((512, 512, 1), dtype=np.float32), tmp_path, exe, 384)
 
 
+def test_cancel_stops_running_engine_and_closes_log(tmp_path, monkeypatch):
+    exe = make_engine(tmp_path)
+    process = FakeProcess(lines='started')
+    waits = []
+    def wait(timeout=None):
+        if timeout is not None:
+            assert 0 < timeout <= .5
+            waits.append(timeout)
+            raise subprocess.TimeoutExpired('StarNet', timeout)
+        return -1
+    process.wait = wait
+    monkeypatch.setattr('backend.algorithms.subprocess.Popen', lambda *args, **kwargs: process)
+    with pytest.raises(InterruptedError, match='取消'):
+        starnet(np.zeros((256, 256, 1), dtype=np.float32), tmp_path, exe, canceled=lambda: bool(waits))
+    assert len(waits) == 1 and process.killed and process.stdout.closed
+
+
 @pytest.mark.parametrize('error', [subprocess.TimeoutExpired('StarNet', 7200), KeyboardInterrupt()])
 def test_timeout_or_user_interrupt_terminates_engine_and_drains_log(tmp_path, monkeypatch, error):
     exe = make_engine(tmp_path)

@@ -26,7 +26,7 @@ def color_count(image):
 
 
 def starnet(image, workdir, executable, stride=256, progress=lambda x: None, license_sha256=None,
-            report=lambda state: None):
+            report=lambda state: None, canceled=None):
     started = time.perf_counter()
     report({"message": "准备引擎输入…"})
     info = starnet_info(executable)
@@ -58,6 +58,8 @@ def starnet(image, workdir, executable, stride=256, progress=lambda x: None, lic
                          photometric="minisblack" if c == 1 else "rgb", metadata=None)
         command = [str(exe), str(source), str(output), str(stride)]
     progress(0.05)
+    if canceled and canceled():
+        raise InterruptedError('星点分离已取消。')
     report({"prepareSeconds": time.perf_counter()-started, "message": "启动 StarNet 推理…"})
     engine_started = time.perf_counter()
     with (workdir / "starnet.log").open("w", encoding="utf-8") as log:
@@ -90,8 +92,20 @@ def starnet(image, workdir, executable, stride=256, progress=lambda x: None, lic
         reader = threading.Thread(target=read_log, daemon=True)
         reader.start()
         try:
-            result.wait(timeout=7200)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            if canceled is None:
+                result.wait(timeout=7200)
+            else:
+                deadline = time.monotonic()+7200
+                while not canceled():
+                    try:
+                        result.wait(timeout=.25)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() >= deadline:
+                            raise
+                else:
+                    raise InterruptedError('星点分离已取消。')
+        except (subprocess.TimeoutExpired, KeyboardInterrupt, InterruptedError):
             result.kill()
             result.wait()
             raise

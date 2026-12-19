@@ -65,8 +65,12 @@ class Store:
     def save(self, image):
         h, w, c = image.shape
         key = self.create(w, h, c)
-        self.images[key]["data"][:] = image
-        self.images[key]["data"].flush()
+        try:
+            self.images[key]["data"][:] = image
+            self.images[key]["data"].flush()
+        except Exception:
+            self.delete(key)
+            raise
         self.images[key].update(ready=True, rows=h)
         return key
 
@@ -286,7 +290,7 @@ class Store:
 
         def run():
             try:
-                reader = self._star_reader(request["image"], job) if operation in ("processStars", "enhance") else nullcontext()
+                reader = self._star_reader(request["image"], job) if operation in ("processStars", "enhance", "extract") else nullcontext()
                 with self.worker, reader:
                     job["state"] = "running"
                     def progress(x):
@@ -677,6 +681,10 @@ class Store:
                             job["state"] = "canceled"
                             return
                     elif operation == "extract":
+                        def canceled():
+                            return job.get('cancel', False)
+                        if canceled():
+                            raise InterruptedError()
                         original = self.get(request["image"])
                         validate_image(original)
                         colors = np.asarray(original[..., :color_count(original)])
@@ -688,15 +696,36 @@ class Store:
                         def engine_report(state):
                             timings.update({name: value for name, value in state.items() if name.endswith("Seconds")})
                             job.update({name: value for name, value in state.items() if name in ("message", "provider")})
-                        bg = starnet(colors, folder, request.get("executable", str(ROOT / "engines/starnet/starnet++.exe")),
-                                     int(request.get("stride", 256)), progress, request.get("license_sha256"), engine_report)
+                        try:
+                            bg = starnet(colors, folder, request.get("executable", str(ROOT / "engines/starnet/starnet++.exe")),
+                                         int(request.get("stride", 256)), progress, request.get("license_sha256"), engine_report, canceled)
+                        finally:
+                            # Only disposable engine pixels in this unique job directory. Keep the log.
+                            for name in ('input.tif', 'input.fits', 'starless.tif', 'starless.fits'):
+                                try:
+                                    (folder/name).unlink(missing_ok=True)
+                                except OSError as error:
+                                    print('StarNet temporary file cleanup:', error, flush=True)
+                        if canceled():
+                            raise InterruptedError()
                         job["message"] = "生成背景和星点图层…"
                         separate_started = time.perf_counter()
                         preserve_model = request.get("preserveModelBackground", False)
                         encoding = request.get("starEncoding", "gray") if preserve_model else "black"
                         bg, stars = separate(original, bg, request.get("mode", "screen"), preserve_model, encoding)
-                        job["result"] = {"background": self.save(bg), "stars": self.save(stars),
-                                         "starEncoding": encoding,
+                        saved = {}
+                        try:
+                            for name, data in (('background', bg), ('stars', stars)):
+                                if canceled():
+                                    raise InterruptedError()
+                                saved[name] = self.save(data)
+                            if canceled():
+                                raise InterruptedError()
+                        except Exception:
+                            for image_id in saved.values():
+                                self.delete(image_id)
+                            raise
+                        job["result"] = {**saved, "starEncoding": encoding,
                                          "timings": timings, "provider": job.get("provider", "CPU（旧版）")}
                         timings["separateSeconds"] = time.perf_counter()-separate_started
                     elif operation == "mix":
@@ -718,7 +747,7 @@ class Store:
                     failed = job.pop("result")["image"]
                     if failed in self.images:
                         self.delete(failed)
-                if operation in ("fitsInspect", "fitsImport", "denoiseFit", "denoiseRender", "colorFit", "colorRender", "maskGenerate", "maskSave", "stackCrop", "processStars", "enhance", "prepareInspect", "prepareLinear", "backgroundFit", "backgroundRender", "stretchInspect", "stretchRender", "stretchSave") and job.get("cancel"):
+                if operation in ("fitsInspect", "fitsImport", "denoiseFit", "denoiseRender", "colorFit", "colorRender", "maskGenerate", "maskSave", "stackCrop", "processStars", "enhance", "extract", "prepareInspect", "prepareLinear", "backgroundFit", "backgroundRender", "stretchInspect", "stretchRender", "stretchSave") and job.get("cancel"):
                     job["state"] = "canceled"
                 else:
                     if operation == "stack" and getattr(e,"failed_file",None):

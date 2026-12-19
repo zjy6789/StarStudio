@@ -18,8 +18,11 @@ from backend.algorithms import combine
 
 def test_extract_defaults_to_external_starnet(tmp_path, monkeypatch):
     calls = []
-    def engine(colors, folder, executable, stride, progress, license_sha256, report):
+    def engine(colors, folder, executable, stride, progress, license_sha256, report, canceled):
         calls.append((folder, executable, stride, license_sha256))
+        (folder/'input.fits').write_bytes(b'input')
+        (folder/'starless.fits').write_bytes(b'output')
+        (folder/'starnet.log').write_text('ok')
         report({"provider": "DirectML", "message": "推理", "engineSeconds": 2.5})
         progress(1)
         return colors * .8
@@ -36,6 +39,7 @@ def test_extract_defaults_to_external_starnet(tmp_path, monkeypatch):
     job = store.jobs[job_id]
     assert job['state'] == 'done', job
     assert calls == [(tmp_path / job_id, 'test-starnet.exe', 128, 'accepted')]
+    assert [x.name for x in (tmp_path/job_id).iterdir()] == ['starnet.log']
     assert job['result']['provider'] == 'DirectML'
     assert job['result']['timings']['engineSeconds'] == 2.5
     b, s = [store.get(job['result'][name]) for name in ('background', 'stars')]
@@ -636,6 +640,62 @@ def test_starnet_http_reports_incomplete_installation_and_preserves_current_cpu(
         assert server.store.jobs == {}
     finally:
         server.shutdown(); server.server_close(); thread.join(timeout=3)
+
+
+def test_extract_write_error_reclaims_both_results(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    key = store.save(np.full((6, 8, 4), .4, 'f4'))
+    monkeypatch.setattr('backend.server.starnet', lambda colors, *args: colors * .9)
+    flush = np.memmap.flush
+    def fail_second(image):
+        if len(store.images) == 3:
+            raise OSError('disk full')
+        flush(image)
+    monkeypatch.setattr(np.memmap, 'flush', fail_second)
+    job = wait_for_job(store, store.job(dict(op='extract', image=key)))
+    assert job['state'] == 'error' and 'disk full' in job['error']
+    assert set(store.images) == {key} and list(tmp_path.glob('*.npy')) == [tmp_path/f'{key}.npy']
+
+
+@pytest.mark.parametrize('when', ['queued', 'running', 'saving', 'discard'])
+def test_extract_cancellation_releases_only_job_artifacts(tmp_path, monkeypatch, when):
+    store = Store(tmp_path)
+    key = store.save(np.full((6, 8, 4), .6, 'f4'))
+    launched, resume = threading.Event(), threading.Event()
+    def engine(colors, folder, *args):
+        (folder/'input.tif').write_bytes(b'input')
+        launched.set()
+        assert resume.wait(3)
+        (folder/'starless.tif').write_bytes(b'output')
+        if when in ('running', 'discard'):
+            assert args[-1]()
+        return colors * .8
+    monkeypatch.setattr('backend.server.starnet', engine)
+    request = dict(op='extract', image=key)
+    with store.worker:
+        job_id = store.job(request)
+        if when == 'queued':
+            store.signal_job(job_id, cancel=True)
+    if when != 'queued':
+        assert launched.wait(3)
+        if when == 'discard':
+            store.delete(key)
+            assert key in store.images
+        elif when == 'saving':
+            save = store.save
+            def cancel_on_save(image):
+                store.signal_job(job_id, cancel=True)
+                return save(image)
+            monkeypatch.setattr(store, 'save', cancel_on_save)
+        else:
+            store.signal_job(job_id, cancel=True)
+    resume.set()
+    job = wait_for_job(store, job_id)
+    assert job['state'] == 'canceled' and 'result' not in job
+    assert launched.is_set() == (when != 'queued')
+    assert not list((tmp_path/job_id).glob('*.tif'))
+    assert set(store.images) == (set() if when == 'discard' else {key})
+    assert len(list(tmp_path.glob('*.npy'))) == len(store.images)
 
 
 def test_extract_preserved_model_runs_engine_once_and_returns_signed_values(tmp_path, monkeypatch):
