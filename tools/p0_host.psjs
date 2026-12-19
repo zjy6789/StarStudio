@@ -336,6 +336,17 @@ async function exercise() {
     check(await host.showStarRegion(state,box,patch,current),'Region inserted');
     report.patchMs=Date.now()-time;
     local=await capture(preview);
+    report.replaceMs=[];
+    async function replacePatch(rect,data,shown,under) {
+      const id=state.basis.region.id;
+      const start=Date.now();
+      check(await host.showStarRegion(state,rect,new Uint16Array(data.length),current),'Replace with transparent region');
+      report.replaceMs.push(Date.now()-start);
+      check(diff(await capture(preview),under).max===0,'No old pixels under transparent replacement');
+      check(await host.showStarRegion(state,rect,data,current),'Restore region pixels');
+      check(state.basis.region.id===id && diff(await capture(preview),shown).max===0,'Reused region and exact appearance');
+    }
+    await replacePatch(box,patch,local,quick);
     check(await host.hideStarRegion(state),'Region removed');
     check(diff(await capture(preview),quick).max===0,'Quick restored on pan');
     check(await host.showStarRegion(state,box,patch,current),'Region reinserted');
@@ -353,6 +364,7 @@ async function exercise() {
     const clippedPixels=pixels(fixedBox);
     check(await host.showStarRegion(state,fixedBox,clippedPixels,current),'Clipped region inserted');
     clipped=await capture(preview);
+    await replacePatch(fixedBox,clippedPixels,clipped,formal);
     check(await host.hideStarRegion(state),'Clipped region removed');
     check(diff(await capture(preview),formal).max===0,'Full result restored');
     check(await host.showStarRegion(state,fixedBox,clippedPixels,current),'Clipped region reinserted');

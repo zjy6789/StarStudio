@@ -689,6 +689,45 @@ test('an exact region replaces stars inside the quick group and never survives A
   assert.equal(await h.host.hideStarRegion(next),false);
 });
 
+for(const quick of [false,true]) test('successive patches on '+(quick?'quick':'exact')+' stars replace one layer, including its faded edges',async()=>{
+  const h=setup(),{doc,state}=await warmBasis(h),current=()=>true;
+  if(quick) await h.host.showStarBasis(state,.45,current);
+  doc.height=1024;
+  const {viewTransform,viewInfo}=fakeView(h,doc);
+  viewTransform[4]=124;viewTransform[5]=148;
+  Object.assign(viewInfo.activeView.globalBounds,{right:252,bottom:216});
+  const box=await h.host.starView(state),raw=new Uint16Array(296*196*4);
+  assert.deepEqual(Array.from(box),[76,100,372,296]);
+  assert.ok(await h.host.showStarRegion(state,box,raw,current));
+  const first=state.basis.region,depth=doc.layers.length,steps=h.history.length;
+  const second=raw.slice();second[0]=3072;
+  assert.ok(await h.host.showStarRegion(state,box,second,current));
+  const write=h.writes.at(-1);
+  assert.equal(write.layerID,first.id);
+  assert.equal(write.targetBounds.top,100);
+  assert.equal(write.replace,true);
+  assert.equal(write.imageData.raw,second);
+  assert.equal(doc.layers.length,depth);
+  assert.equal(h.history.length,steps+1);
+  assert.equal(state.basis.region,first);
+  const put=h.host.imaging.putPixels;
+  let valid=true;
+  h.host.imaging.putPixels=async()=>{valid=false;};
+  await assert.rejects(h.host.showStarRegion(state,box,raw,()=>valid),/已停止局部更新/);
+  h.host.imaging.putPixels=put;
+  assert.equal(h.operations.at(-1),'rollback');
+  assert.equal(state.basis.region,first);
+  assert.equal(h.host.ownsStarPreview(state,doc),true);
+  viewTransform[4]+=30;
+  assert.equal(await h.host.showStarRegion(state,box,raw,current),false);
+  assert.equal(await h.host.showStarRegion(state,await h.host.starView(state),raw,current),false);
+  viewTransform[4]-=30;
+  assert.equal(await h.host.showStarRegion(state,box,raw,()=>false),false);
+  doc.activeHistoryState.id++;
+  assert.equal(await h.host.showStarRegion(state,box,raw,current),false);
+  assert.equal(h.writes.at(-1),write);
+});
+
 test('non-affine edits clip only a preview patch onto the prior full star result and release it on a drag',async()=>{
   const h=setup(),{doc,state}=await warmBasis(h),current=()=>true;
   const {viewTransform,viewInfo}=fakeView(h,doc);

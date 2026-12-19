@@ -186,12 +186,12 @@ async function write(doc, key, meta, name, api, report, context, existingLayer, 
   return layer;
 }
 
-async function putBand(doc,layer,meta,raw,y,rows,left=0) {
+async function putBand(doc,layer,meta,raw,y,rows,left=0,replace=y===0) {
   const imageData=await imaging.createImageDataFromBuffer(raw,{
     width:meta.width,height:rows,components:meta.components,colorSpace:meta.colorSpace,
     // Inherit the document's ICC, including profiles unavailable by name.
     colorProfile:'',fullRange:true});
-  try {await imaging.putPixels({documentID:doc.id,layerID:layer.id,imageData,replace:y===0,targetBounds:{left,top:y}});}
+  try {await imaging.putPixels({documentID:doc.id,layerID:layer.id,imageData,replace,targetBounds:{left,top:y}});}
   finally {imageData.dispose();}
 }
 
@@ -466,34 +466,40 @@ async function starView(state) {
 
 async function showStarRegion(state,box,raw,isCurrent) {
   const doc=activeBasis(state);
-  if(!doc || state.basis.region || !isCurrent()) return false;
+  if(!doc || !isCurrent()) return false;
+  const basis=state.basis,prior=basis.region;
+  if(prior && !basis.regionBox?.every((v,i)=>v===box[i])) return false;
   const [left,top,right,bottom]=box,width=right-left;
   if(!(raw instanceof Uint16Array) || raw.length!==width*(bottom-top)*4) return false;
-  const basis=state.basis;
   return core.executeAsModal(async context=>{
     const view=await starView(state);
-    if(!view || !view.every((v,i)=>v===box[i]) || !isCurrent() || context.isCancelled) return false;
+    if(!view || !view.every((v,i)=>v===box[i]) || !isCurrent() || context.isCancelled ||
+       state.basis!==basis || basis.region!==prior) return false;
     // Replace the stars inside the Screen group or clip to the previous
     // exact Screen layer. A second Screen above either would double them.
     const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'星点局部精算'});
     try {
-      const below=basis.visible?(basis.light || basis.high):basis.effect;
-      doc.activeLayers=[below];
-      const layer=await doc.createLayer({name:'星点局部精算'});
-      if(basis.visible) {
-        if(basis.group.layers[0].id!==layer.id) layer.move(below,constants.ElementPlacement.PLACEBEFORE);
-        if(basis.group.layers[0].id!==layer.id) throw Error('星点预览层级已变化。');
-      } else {
-        layer.move(below,constants.ElementPlacement.PLACEBEFORE);
-        layer.isClippingMask=true;
-        if(!layer.isClippingMask || doc.layers[doc.layers.findIndex(l=>l.id===layer.id)+1]?.id!==below.id)
-          throw Error('无法剪贴局部预览。');
+      let layer=prior;
+      if(!layer) {
+        const below=basis.visible?(basis.light || basis.high):basis.effect;
+        doc.activeLayers=[below];
+        layer=await doc.createLayer({name:'星点局部精算'});
+        if(basis.visible) {
+          if(basis.group.layers[0].id!==layer.id) layer.move(below,constants.ElementPlacement.PLACEBEFORE);
+          if(basis.group.layers[0].id!==layer.id) throw Error('星点预览层级已变化。');
+        } else {
+          layer.move(below,constants.ElementPlacement.PLACEBEFORE);
+          layer.isClippingMask=true;
+          if(!layer.isClippingMask || doc.layers[doc.layers.findIndex(l=>l.id===layer.id)+1]?.id!==below.id)
+            throw Error('无法剪贴局部预览。');
+        }
+        layer.blendMode=constants.BlendMode.NORMAL;layer.opacity=100;layer.visible=true;
       }
-      layer.blendMode=constants.BlendMode.NORMAL;layer.opacity=100;layer.visible=true;
-      await putBand(doc,layer,{width,components:4,colorSpace:'RGB'},raw,top,bottom-top,left);
+      // The whole layer is the patch. Never accumulate its translucent edges.
+      await putBand(doc,layer,{width,components:4,colorSpace:'RGB'},raw,top,bottom-top,left,true);
       if(!isCurrent() || context.isCancelled || app.activeDocument?.id!==doc.id) throw Error('已停止局部更新。');
       await context.hostControl.resumeHistory(history);
-      basis.region=layer;basis.history=doc.activeHistoryState.id;
+      basis.region=layer;basis.regionBox=box.slice();basis.history=doc.activeHistoryState.id;
     } catch(e) {await context.hostControl.resumeHistory(history,false);throw e;}
     // A redraw timeout must not lose track of a committed display layer.
     if(core.redrawDocument && !context.isCancelled && isCurrent())
