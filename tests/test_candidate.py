@@ -42,6 +42,31 @@ def test_prepare_refuses_another_plugin_without_writing(tmp_path):
     assert not (tmp_path/CCX).exists() and not (directory/'bridge.json').exists()
 
 
+def test_qa_build_has_a_distinct_menu_socket_mutex_and_pinned_pair(tmp_path, monkeypatch):
+    directory = tmp_path/'plugin'
+    version = panel(directory, qa=25)
+    spec = json.loads((directory/'manifest.json').read_bytes())
+    assert spec['id'] == 'local.astro.starstudioqa25'
+    assert spec['name'] == spec['entrypoints'][0]['label']['default'] == 'Star Studio QA 25'
+    assert spec['entrypoints'][0]['id'] == 'starStudioQA25'
+    script = (directory/'main.js').read_text('utf8')
+    assert '127.0.0.1:18766' in script and URL not in script and '127.0.0.1:8765' not in script
+    with pytest.raises(ValueError, match='身份'):
+        prepare(tmp_path)
+    frozen = {}
+    def freeze(folder, entry, console):
+        source = entry.read_text('utf8')
+        exec(compile(source, str(entry), 'exec'), frozen)
+    monkeypatch.setattr(build_candidate, 'freeze', freeze)
+    build_candidate.build_runtime(tmp_path, directory, False, qa=25)
+    assert frozen['PANEL_ID'] == spec['id'] and frozen['PORT'] == 18766
+    assert frozen['MUTEX'] == 'Local\\StarStudioQABridge' != candidate_entry.MUTEX
+    assert frozen['panel_version'](tmp_path) == version
+    assert frozen['EXPECTED_PANEL'] == candidate_entry.panel_digest(directory)
+    with pytest.raises(ValueError, match='--skip-freeze'):
+        build_candidate.build_runtime(tmp_path, directory, True, qa=26)
+
+
 @pytest.mark.parametrize('change', ['main.js', 'manifest.json', 'star-parameters.json', 'frame-panel.js'])
 def test_mixed_candidate_files_are_rejected_before_writing(tmp_path, monkeypatch, change):
     directory = tmp_path/'plugin'

@@ -12,10 +12,10 @@ import zipfile
 
 from tools.build_release import (ROOT, BUILD, DIST, archive, compile_cs, freeze,
                                  runtime_licenses, third_party_sources)
-from tools.candidate_entry import PANEL_ID, PORT, panel_digest
+from tools.candidate_entry import PANEL_ID, PANEL_NAME, PORT, panel_digest
 
 
-def panel(dest):
+def panel(dest, qa=None):
     dest.mkdir()
     tracked = subprocess.check_output(['git', 'ls-files', 'plugin'], cwd=ROOT, text=True).splitlines()
     for file in tracked:
@@ -23,14 +23,15 @@ def panel(dest):
             shutil.copy2(ROOT/file, dest/Path(file).name)
     manifest = dest/'manifest.json'
     spec = json.loads(manifest.read_text(encoding='utf8'))
-    spec.update(id=PANEL_ID, name='Star Studio 试用版')
-    spec['entrypoints'][0].update(id='starStudioCandidate', label={'default': spec['name']})
+    spec.update(id=f'local.astro.starstudioqa{qa}' if qa else PANEL_ID,
+                name=f'Star Studio QA {qa}' if qa else PANEL_NAME)
+    spec['entrypoints'][0].update(id=f'starStudioQA{qa}' if qa else 'starStudioCandidate', label={'default': spec['name']})
     manifest.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding='utf8')
     script = dest/'main.js'
     code = script.read_text(encoding='utf8')
     if "127.0.0.1:8765" not in code or "if(info.version!==version)" not in code:
         raise ValueError('检查试用版后台连接与版本校验。')
-    code = code.replace('127.0.0.1:8765', f'127.0.0.1:{PORT}')
+    code = code.replace('127.0.0.1:8765', f'127.0.0.1:{18766 if qa else PORT}')
     script.write_text(code, encoding='utf8')
     return spec['version']
 
@@ -54,13 +55,17 @@ def licenses(stage, sources):
     shutil.copy2(sources, target)
 
 
-def build_runtime(build, plugin, reuse):
+def build_runtime(build, plugin, reuse, qa=None):
     entry = build/'candidate_entry.py'
     template = (ROOT/'tools/candidate_entry.py').read_text(encoding='utf8')
     stamp = "EXPECTED_PANEL = ''"
     if template.count(stamp) != 1:
         raise ValueError('请核对试用后台的面板检查。')
     source = template.replace(stamp, "EXPECTED_PANEL = '"+panel_digest(plugin)+"'")
+    if qa:
+        if source.count('QA_NUMBER = None') != 1:
+            raise ValueError('请核对独立验收版身份。')
+        source = source.replace('QA_NUMBER = None', f'QA_NUMBER = {int(qa)}')
     digest = sha256(source.encode('utf8'))
     for path in [ROOT/'tools/start_bridge.py', *sorted((ROOT/'backend').rglob('*.py'))]:
         digest.update(path.read_bytes())
@@ -78,23 +83,25 @@ def build_runtime(build, plugin, reuse):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--number', type=int, required=True)
+    p.add_argument('--qa', action='store_true', help='Build a uniquely named QA panel on port 18766')
     p.add_argument('--skip-freeze', action='store_true')
     p.add_argument('--sources', type=Path, help='Reuse a matching third-party source archive')
     args = p.parse_args()
     if sys.platform != 'win32' or sys.prefix == sys.base_prefix or args.number < 1:
         p.error('请在项目独立 Windows 环境指定正数候选序号。')
-    build = BUILD/'candidate'
+    qa = args.number if args.qa else None
+    build = BUILD/('candidate-qa' if qa else 'candidate')
     build.mkdir(parents=True, exist_ok=True)
     DIST.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=build) as temp:
         stage = Path(temp)
-        version = panel(stage/'plugin')
-        name = f'StarStudio-{version}-RC{args.number}-Windows-x64'
+        version = panel(stage/'plugin', qa)
+        name = f'StarStudio-{version}-{"QA" if qa else "RC"}{args.number}-Windows-x64'
         dest = DIST/name
         packed = DIST/(name+'.zip')
         if dest.exists() or packed.exists():
             raise FileExistsError('请使用新的候选序号。')
-        build_runtime(build, stage/'plugin', args.skip_freeze)
+        build_runtime(build, stage/'plugin', args.skip_freeze, qa)
         for folder in ('tools', 'artifacts', 'licenses', 'backend'):
             (stage/folder).mkdir()
         for file in ('LICENSE', 'THIRD_PARTY.md', 'backend/star_processing.py',
@@ -105,7 +112,11 @@ def main():
         shutil.copytree(build/'frozen/StarStudioBridge', stage/'runtime')
         compile_cs('BridgeLauncher.cs', stage/'tools/StarStudioLauncher.exe')
         licenses(stage, args.sources)
-        shutil.copy2(ROOT/'docs/CANDIDATE.md', stage/'使用说明.md')
+        guide = (ROOT/'docs/CANDIDATE.md').read_text(encoding='utf8')
+        if qa:
+            guide = guide.replace('Star Studio 试用版', f'Star Studio QA {qa}').replace('18765', '18766')
+            guide = guide.replace(PANEL_ID, f'local.astro.starstudioqa{qa}')
+        (stage/'使用说明.md').write_text(guide, encoding='utf8')
         for guide in ('AGENT_GUIDE.md', 'CLI_REFERENCE.md', 'WORKFLOW_SCHEMA.md'):
             shutil.copy2(ROOT/'docs'/guide, stage/guide)
         (stage/'examples/workflows').mkdir(parents=True)

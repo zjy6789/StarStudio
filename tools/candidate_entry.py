@@ -7,8 +7,11 @@ import zipfile
 
 from backend.paths import ROOT
 
-PANEL_ID = 'local.astro.starstudiocandidate'
-PORT = 18765
+QA_NUMBER = None  # Only set by an explicit, isolated QA build.
+PANEL_ID = f'local.astro.starstudioqa{QA_NUMBER}' if QA_NUMBER else 'local.astro.starstudiocandidate'
+PANEL_NAME = f'Star Studio QA {QA_NUMBER}' if QA_NUMBER else 'Star Studio 试用版'
+MUTEX = 'Local\\StarStudioQABridge' if QA_NUMBER else 'Local\\StarStudioCandidateBridge'
+PORT = 18766 if QA_NUMBER else 18765
 URL = f'http://127.0.0.1:{PORT}'
 CCX = 'StarStudio-Candidate.ccx'
 EXPECTED_PANEL = ''  # Set in the frozen entry point during packaging.
@@ -51,7 +54,7 @@ def prepare(root):
         z.writestr(path.name, json.dumps(config, ensure_ascii=False))
     path.write_text(json.dumps(config, ensure_ascii=False), encoding='utf8')
     (root/(CCX+'.tmp')).replace(root/CCX)
-    print(f'已生成 Star Studio 试用版 {version}，尚未安装。')
+    print(f'已生成 {PANEL_NAME} {version}，尚未安装。')
     print(root/CCX)
     print('双击 CCX 安装。若 Adobe 提示没有兼容的应用程序，请查看使用说明.md 的「面板安装排查」。')
 
@@ -81,7 +84,7 @@ def main():
             raise ValueError('请在独立目录内重新准备试用版。')
         from tools.start_bridge import main as start
         sys.argv += ['--port', str(PORT)]
-        start(mutex_name='Local\\StarStudioCandidateBridge')
+        start(mutex_name=MUTEX)
 
 
 if __name__ == '__main__':
