@@ -8,10 +8,11 @@ function harness(external=true) {
   let selected=h.original,busy=false;
   h.select=layer=>{selected=layer;};
   h.file={nativePath:'D:/例子/starless_result.tif',name:'starless_result.tif'};
-  for(const tag of fs.readFileSync('plugin/index.html','utf8').matchAll(/<[^>]+id="(detail[^"]+)"[^>]*>/g)) {
-    const events={};
+  for(const tag of fs.readFileSync('plugin/index.html','utf8').matchAll(/<[^>]+id="(detail[^"]+|status)"[^>]*>/g)) {
+    const events={},classes=new Set();
     nodes.set(tag[1],{events,value:tag[0].match(/value="([^"]+)"/)?.[1]??'',checked:tag[0].includes(' checked'),
-      classList:{toggle(){}},setAttribute(){},addEventListener:(name,action)=>{events[name]=action;}});
+      classList:{toggle:(k,v)=>v?classes.add(k):classes.delete(k),contains:k=>classes.has(k)},
+      setAttribute(){},addEventListener:(name,action)=>{events[name]=action;}});
   }
   const get=id=>nodes.get(id);
   const context={module:{exports:{}},document:{getElementById:get},console,require:name=>name==='uxp'?
@@ -24,7 +25,8 @@ function harness(external=true) {
   h.host.uploadSelection=async()=> 'protection';
   h.host.readPackedResult=async()=>null;
   const ui=context.module.exports.setup({
-    run:async action=>{if(busy)return;busy=true;try{return await action();}finally{busy=false;ui.updateActions();}},
+    run:async action=>{if(busy)return;busy=true;try{return await action();}
+      catch(e){get('status').textContent=e.message;throw e;}finally{busy=false;ui.updateActions();}},
     api:async(path,data,raw,method)=>{
       if(method==='DELETE'){deleted.push(path);return;}
       if(path.startsWith('/images/weights?')) {
@@ -42,7 +44,7 @@ function harness(external=true) {
       return {image:'result',packed16:true,difference:request.difference,alignment:{alignment:'registered',verifiedRegions:18,totalRegions:20,
         medianResidualPx:.13,sourceICC:null}};
     },
-    report(){},status:(message,error)=>messages.push({message,error}),refresh(){},
+    report(){},status:(message,error)=>{messages.push({message,error});get('status').textContent=message;},refresh(){},
     ensureService:async()=>{h.rechecked=true;},
     isBusy:()=>busy,selectedLayer:()=>({doc:h.source,layer:selected})
   });
@@ -57,6 +59,40 @@ test('cloud page starts with local Milky Way processing without a TIFF picker',a
   assert.equal(h.get('detailChoose').textContent,'生成增强预览');
   await h.send('detailChoose');
   assert.equal(h.requests[0].mode,'milkyway');assert.ok(!h.opened);
+});
+
+test('the cloud apply button states how to proceed when disabled and tracks scope, cancel and manual edits',async()=>{
+  const h=harness(false),hint=h.get('detailApplyHint'),button=h.get('detailApply');
+  function check(disabled,reason) {
+    assert.equal(button.disabled,disabled);
+    assert.equal(button.classList.contains('unavailable'),disabled);
+    assert.match(hint.textContent,reason);
+  }
+  check(true,/生成.*预览/);
+  await h.send('detailChoose');check(false,/^$/);
+  h.get('detailWeights').checked=true;await h.send('detailWeights','change');
+  check(true,/关闭.*作用范围/);
+  h.get('detailWeights').checked=false;await h.send('detailWeights','change');
+  check(false,/^$/);
+  h.app.activeDocument.activeHistoryState.id++;h.ui.updateActions();check(true,/重新生成/);
+  await h.send('detailCancel');check(true,/生成.*预览/);
+  h.select(null);h.ui.updateActions();check(true,/选择.*底图/);
+});
+
+test('a repeated cloud correction only labels the matching mode and layer, preserving unrelated errors',async()=>{
+  const h=harness(false),label=h.get('status');
+  await h.send('detailChoose');await h.send('detailApply');
+  await assert.rejects(h.send('detailChoose'),/同类增强/);
+  assert.match(label.textContent,/同类增强/);
+  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
+  assert.doesNotMatch(label.textContent,/同类增强|撤销/);
+  assert.match(label.textContent,/发射星云/);
+  h.get('detailMode').selectedIndex=1;await h.send('detailMode','change');
+  await assert.rejects(h.send('detailChoose'),/同类增强/);
+  h.select(h.backdrop);h.ui.updateActions();assert.doesNotMatch(label.textContent,/同类增强/);
+  label.textContent='其他错误';h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
+  assert.equal(label.textContent,'其他错误');
+  assert.equal(h.requests.length,1);assert.equal(h.source.layers.length,3);
 });
 
 test('Siril import uses an independent PS preview, changes only opacity, then commits one separate layer',async()=>{

@@ -50,10 +50,11 @@
     <button id="detailChoose">选择无星 TIFF 并预览</button>
     <div id="detailSummary" class="hint">取消自动配准时只检查原位置。无法确认配准时不融合。</div>
     <div class="row"><label>增强强度（%）</label><input id="detailAmount" type="number" min="0" max="100" step="1" value="35"></div>
-    <input id="detailRange" type="range" min="0" max="100" step="1" value="35">
+    <sp-slider id="detailRange" variant="filled" fill-offset="left" show-value="false" aria-label="增强强度（%）" min="0" max="100" step="1" value="35"></sp-slider>
     <label class="processCompare"><input id="detailBefore" type="checkbox">查看本次增强前</label>
     <div id="detailWeightsRow" class="collapsed"><label class="processCompare"><input id="detailWeights" type="checkbox">查看作用范围</label></div>
-    <div class="row"><button id="detailApply" class="primary execute">应用云气增强</button><button id="detailCancel">取消</button></div>
+    <div id="detailApplyHint" class="hint"></div>
+    <div class="row"><button id="detailApply" class="primary execute unavailable" disabled>应用云气增强</button><button id="detailCancel">取消</button></div>
   </div>
   <button id="backgroundAdvancedOptions" class="disclosure" aria-expanded="false" aria-controls="backgroundAdvancedSettings">背景渐变校正 ▾</button>
   <div id="backgroundAdvancedSettings" class="collapsed">

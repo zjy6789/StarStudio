@@ -8,6 +8,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   const modes=['siril','milkyway','nebula','airglow-green','airglow-red'];
   const names=['云气增强','银河细节','发射星云候选','绿色气辉候选','红色气辉候选'];
   const applied=new Map();
+  const duplicateMessage='此底图已有同类增强。请调整对应增强层的不透明度，或选择其他模式。';
   $('detailMode').selectedIndex=1;
   const mode=()=>modes[$('detailMode').selectedIndex];
   const instructions=()=>mode()==='siril'?hint:mode()==='milkyway'?'只提取局部明暗。可选中地景或亮星加以保护。':
@@ -40,7 +41,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
       const prior=applied.get(doc.id+':'+item.id);
       if(!prior || prior.base!==layer.id || item.blendMode!==prior.blend)
         throw new Error('底图上方存在其他剪贴调整。请先在无星副本上处理，保留原剪贴关系。');
-      if(prior.mode===mode()) throw new Error('此底图已有同类增强。请调整原增强层的不透明度，或撤销上一次应用。');
+      if(prior.mode===mode()) throw new Error(duplicateMessage);
     }
     return {doc,docID:doc.id,layer,history:doc.activeHistoryState.id,top:stack[0],sky:host.skyVisibility(doc,layer)};
   }
@@ -74,7 +75,22 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     try {selected=!!selectedLayer('backgroundSource').layer;} catch(_) {}
     $('detailChoose').disabled=busy || !selected;
     $('detailMode').disabled=busy || !!preview;
-    $('detailApply').disabled=busy || !preview || !selected || $('detailWeights').checked;
+    const scope=$('detailWeights').checked;
+    let reason=!selected?'请先选择无星底图。':!preview?'请先生成增强预览。':scope?'关闭「查看作用范围」后可应用。':'';
+    if(!busy && !reason) {
+      try {validate(preview);} catch(_) {reason='文档或预览已变化，请重新生成增强预览。';}
+    }
+    const applyButton=$('detailApply');
+    applyButton.disabled=busy || !!reason;
+    applyButton.classList.toggle('unavailable',applyButton.disabled);
+    $('detailApplyHint').textContent=busy?'':reason;
+    if(!busy && $('status').textContent===duplicateMessage) {
+      if(!selected)status('请先选择无星底图。');
+      else {
+        try {source();status(names[$('detailMode').selectedIndex]+' · 可以生成预览。');}
+        catch(error) {if(error.message!==duplicateMessage)status(error.message,true);}
+      }
+    }
     $('detailAuto').disabled=busy || !!preview;
     $('detailProtect').disabled=busy || !!preview;
     $('detailWeights').disabled=busy || !preview?.weights;
@@ -207,6 +223,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
 
   async function apply() {
     await adjusting;
+    if(!preview) throw new Error('请先生成增强预览。');
     if($('detailWeights').checked) throw new Error('请先关闭查看作用范围。');
     const p=preview;
     validate(p);
@@ -251,7 +268,13 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     updateActions();return adjust();
   });
   $('detailChoose').addEventListener('click',()=>run(choose));
-  $('detailRange').addEventListener('input',()=>{$('detailAmount').value=$('detailRange').value;return adjust();});
+  function slide() {
+    const value=$('detailRange').value;
+    if(Number($('detailAmount').value)===Number(value))return;
+    $('detailAmount').value=value;return adjust();
+  }
+  $('detailRange').addEventListener('input',slide);
+  $('detailRange').addEventListener('change',slide);
   $('detailAmount').addEventListener('change',()=>{
     try {$('detailRange').value=amount();return adjust();} catch(e) {status(e.message,true);}
   });

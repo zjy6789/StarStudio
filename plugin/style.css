@@ -23,6 +23,7 @@ button.primary { background:#1768ac; border-color:#388bd3; }
 button.purposeChoice { flex:1; height:32px; }
 button.purposeChoice.selected { background:#1768ac; border-color:#388bd3; }
 button:disabled { opacity:.45; }
+button.primary:disabled, button.primary[disabled], button.primary.unavailable { background:#363636; border-color:#505050; color:#aaa; opacity:1; }
 input[type=text] { flex:1; padding:5px; background:#222; color:#eee; border:1px solid #555; }
 input[type=number] { width:78px; background:#222; color:#eee; border:1px solid #555; padding:4px; }
 input[type=range] { width:100%; margin:2px 0 7px; }
@@ -34,7 +35,7 @@ sp-picker { width:100%; height:30px; margin:0; }
 .param { margin-top:3px; } .param .row { justify-content:space-between; margin:0; height:24px; }
 .param label { flex:1; } .param button { width:24px; min-width:24px; padding:2px; }
 .param input.numeric { width:70px; min-width:70px; flex:none; padding:2px; }
-.param sp-slider { width:100%; min-height:24px; margin:2px 0 6px; }
+.param sp-slider, #detailRange { width:100%; min-height:24px; margin:2px 0 6px; }
 .advanced { display:none; } .showAdvanced .advanced { display:block; }
 .mixPreview { width:100%; height:360px; object-fit:contain; background:#111; }
 .muted { color:#aaa; font-size:11px; }
