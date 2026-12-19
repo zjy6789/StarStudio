@@ -17,6 +17,8 @@ from .stack_io import ordered_paths, read_frame, preview_png, write_result, RAW_
 from .calibration import Calibration, selected_paths
 from .stack_layers import layer_targets, save_layers
 from .stack_quality import coverage_report, composition_preview, file_sha256
+from .ground_alignment import prepare_ground, register_ground
+from .linear_preparation import fingerprint
 
 MODES = {'mean', 'median', 'sigma', 'maximum', 'minimum'}
 cv2.setNumThreads(min(8, cv2.getNumberOfCPUs()))
@@ -158,6 +160,16 @@ def reduce_tile(data, mode):
 
 def stack(request, scratch, progress, message, cancelled=lambda:False):
     files = ordered_paths(request['paths'])
+    target = request.get('target','sky')
+    if target not in ('sky','ground'):
+        raise ValueError('请选择天空或地景。')
+    ground = target == 'ground'
+    adjust = request.get('alignGround',False)
+    horizon = request.get('groundStart',.7)
+    if not isinstance(adjust,bool) or (adjust and not ground):
+        raise ValueError('轻微位移校正仅适用于独立地景堆栈。')
+    if type(horizon) not in (float,int) or not .1 <= horizon <= .95:
+        raise ValueError('地景配准起点应在画面高度的 10% 到 95% 之间。')
     mode = request.get('mode','mean')
     if mode not in MODES:
         raise ValueError('未知堆栈模式。')
@@ -182,7 +194,11 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
     layered = request.get('referenceGround',False)
     if not isinstance(layered,bool):
         raise ValueError('参考地景选项必须为开关值。')
+    if ground and layered:
+        raise ValueError('地景降噪不需要再导出单帧参考地景。')
     layer_files = layer_targets(output,format) if layered else None
+    if not layered and (output.exists() or output.with_suffix(output.suffix+'.json').exists()):
+        raise ValueError('堆栈结果或同名报告已存在，请更换结果名称。')
     photoshop_output = output
     if format in {'fits16','fits32'} and not layered:
         photoshop_output = Path(request.get('photoshopOutput',output.with_name(output.stem+'_PS.tif'))).resolve()
@@ -194,6 +210,7 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
     reference_index = selected_reference(files,request.get('reference'))
     started = time.monotonic()
     records = []
+    versions = {Path(p):fingerprint(Path(p)) for p in files+calibration_files}
     def check():
         if cancelled():
             raise ValueError('堆栈已取消。')
@@ -206,16 +223,18 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
             message('准备传感器校准…')
             calibration.prepare(files[reference_index])
             read = calibration.read_frame
-        message('读取中间基准帧…')
+        check()
+        message('读取基准帧…')
         reference, meta = read(files[reference_index])
         shape = reference.shape
         h, w, c = shape
         needed = reference.nbytes*(len(files)+3 if mode in {'median','sigma'} else 5)
         if shutil.disk_usage(work).free < needed:
             raise ValueError(f'临时磁盘空间不足；此模式约需 {needed/1024**3:.1f} GB。请释放项目所在磁盘空间或使用均值。')
-        catalogs = {reference_index:star_catalog(reference,strokes)}
+        catalogs = {} if ground else {reference_index:star_catalog(reference,strokes)}
+        alignment = prepare_ground(reference,horizon) if adjust else None
         fixed = np.empty((0,2))
-        if request.get('landscape',False):
+        if not ground and request.get('landscape',False):
             message('识别固定地景特征…')
             for index in {0,len(files)-1}:
                 check()
@@ -225,8 +244,8 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
                 catalogs[index] = star_catalog(image,strokes)
                 del image
             fixed = stationary_points(catalogs[reference_index],catalogs[0],catalogs[len(files)-1])
-        targets = moving_points(catalogs[reference_index],fixed)
-        if len(targets) < 6:
+        targets = [] if ground else moving_points(catalogs[reference_index],fixed)
+        if not ground and len(targets) < 6:
             raise FrameAlignmentError(files[reference_index],'基准帧有效星点不足，请调整蒙版或检查照片。',records)
         reference_map = np.lib.format.open_memmap(work/'reference.npy',mode='w+',dtype='<f4',shape=shape)
         reference_map[:] = reference
@@ -241,15 +260,21 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
         try:
             for i, path in enumerate(files):
                 check()
-                message(f'对齐与累积 {i+1}/{len(files)} · {Path(path).name}')
+                label = '地景累积' if ground else '星点对齐与累积'
+                message(f'{label} {i+1}/{len(files)} · {Path(path).name}')
                 image, current_meta = (reference_map,meta) if i == reference_index else read(path)
                 if image.shape != shape or current_meta['space'] != meta['space']:
                     raise ValueError(f'照片尺寸或颜色空间不一致：{Path(path).name}')
                 if meta['space'] == 'camera' and not np.allclose(current_meta['matrix'],meta['matrix'],rtol=.002,atol=.002):
                     raise ValueError('RAW 来源相机或颜色矩阵不一致，请分别堆栈。')
-                if i == reference_index:
+                if i == reference_index or (ground and not adjust):
                     matrix = np.eye(3)
                     detail = {'matches':len(targets),'rms':0.,'matrix':np.eye(3).tolist()}
+                elif ground:
+                    try:
+                        matrix, detail = register_ground(image,alignment)
+                    except (ValueError,cv2.error) as e:
+                        raise FrameAlignmentError(path,str(e),records) from e
                 else:
                     points = catalogs.get(i)
                     if points is None:
@@ -305,13 +330,21 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
                     progress(.8+.1*(y+rows)/h)
                 message('保存堆栈结果…')
                 check()
+                if any(fingerprint(p) != version for p,version in versions.items()):
+                    raise ValueError('堆栈期间素材发生变化，请检查后重新选择。')
                 calibration_info = calibration.summary() if calibration else None
                 summary = {'output':str(output),'reference':files[reference_index],'frames':len(files),'mode':mode,
-                           'format':format,'shape':list(shape),
+                           'format':format,'shape':list(shape),'target':target,
                            'fixedFeatures':len(fixed),'coverageMin':int(count.min()),'coverageMax':int(count.max()),
                            'alignment':records,'color':meta,
                            'resampling':'Lanczos4 once; reference is not resampled',
                            'calibration':calibration_info}
+                if ground:
+                    summary.update(alignGround=adjust, groundStart=horizon if adjust else None,
+                                   resampling='Lanczos4 once for moved frames' if adjust else 'none')
+                    if calibration_info:
+                        calibration_info['order'] = calibration_info['order'].replace(
+                            'star alignment','ground alignment' if adjust else 'fixed pixel stack')
                 if quality:
                     message('生成几何覆盖与配准报告…')
                     summary['quality'] = coverage_report(count,len(files),check)
