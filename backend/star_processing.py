@@ -228,6 +228,10 @@ def gaussian_halo(source, sigma, canceled=lambda: False, *, overwrite=False):
 
 
 def eroded_luminance(lum, radius):
+    """Contract wings while keeping a soft core, even on a subpixel star."""
+    if radius == 0:
+        return lum
+
     def erode(r):
         if r == 0:
             return lum
@@ -235,9 +239,20 @@ def eroded_luminance(lum, radius):
         kernel = (x*x+y*y <= r*r).astype(np.uint8)
         return cv2.erode(lum, kernel, borderType=cv2.BORDER_REFLECT_101)
     low = int(np.floor(radius))
-    if radius == low:
-        return erode(low)
-    return erode(low)*(1-(radius-low))+erode(low+1)*(radius-low)
+    target = erode(low)
+    if radius != low:
+        target = target*(1-(radius-low))+erode(low+1)*(radius-low)
+    # A fixed one-pixel neighborhood protects the inner half of each local
+    # profile. It fits the existing ROI padding and keeps strength linear.
+    # Overlap rows to avoid seams without caching a third full-size plane.
+    for y in range(0, len(lum), 256):
+        start = max(0, y-1)
+        src, dst = lum[y:y+256], target[y:y+256]
+        peak = cv2.dilate(lum[start:y+257], None, borderType=cv2.BORDER_REFLECT_101)
+        peak = peak[y-start:y-start+len(src)]
+        core = smooth(2*src/np.maximum(peak, 1e-12)-1)
+        dst += (src-dst)*(.7*core)
+    return target
 
 
 def _reduction_gain(lum, eroded, amount, threshold, protect, dim=0., bright=0.):

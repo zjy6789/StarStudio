@@ -37,6 +37,41 @@ def test_natural_protection_keeps_color_and_weak_peaks(tmp_path):
     assert np.array_equal(new[..., 3], pixels[..., 3])
 
 
+@pytest.mark.parametrize('offset', [0., .28, .5])
+def test_shrink_narrows_midtones_without_flattening_a_dim_core(tmp_path, offset):
+    y, x = np.indices((31, 31), dtype='f4')-15
+    psf = np.exp(-((x-offset)**2+(y-offset)**2)/(2*1.13**2))
+    for level in (.05, .24):
+        original = psf*level
+        options = dict(enabled=True, dim=.6, bright=.75, strength=.35)
+        result, _ = process_stars(original[..., None], {'reduction': options}, tmp_path)
+        star = result[..., 0]
+        assert original.max()*.92 < star.max() < original.max()
+        assert np.all(star <= original+1e-7)
+        assert np.all(np.diff(star[15, 15:]) <= 1e-7)
+        assert abs((star*x).sum()/star.sum()-offset) < .05
+        if level > .1:
+            # A simple exposure change would leave this ratio constant.
+            wing = (x-offset)**2+(y-offset)**2
+            edge = (wing >= 1.4**2) & (wing <= 1.9**2)
+            assert star[edge].mean()/star.max() < .92*original[edge].mean()/original.max()
+
+
+@pytest.mark.parametrize('radius', [.4, 1., 1.7])
+def test_core_on_a_row_boundary_matches_full_frame_and_local_preview(tmp_path, radius):
+    y, x = np.indices((520, 71), dtype='f4')
+    lum = .18*np.exp(-((x-26.4)**2+(y-256.2)**2)/3)
+    pixels = .5+.5*lum[...,None]*np.array([.72, .95, 1.], dtype='f4')
+    pixels[254:257, 25, 0] = .497
+    before = pixels.copy()
+    settings = dict(reduction=dict(enabled=True, dim=.6, bright=.75, strength=.55, radius=radius))
+    full, _ = process_stars(pixels, settings, tmp_path, encoding='gray')
+    crop, _ = process_stars(pixels[245:267], settings, tmp_path, encoding='gray')
+    np.testing.assert_array_equal(full[245:267], crop)
+    np.testing.assert_array_equal(full[pixels < .5], pixels[pixels < .5])
+    np.testing.assert_array_equal(pixels, before)
+
+
 @pytest.mark.parametrize('radius', [.4, 1., 1.7])
 def test_natural_basis_sparse_and_viewport_match_formal(tmp_path, radius):
     image = star_field()
