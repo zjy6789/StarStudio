@@ -965,6 +965,15 @@ async function archiveLayer(doc,layer,fromLayers=[layer]) {
 }
 
 async function applyStarResult({doc,source,background,skyState,blend,result,meta,preview,previous=[],history},api,report) {
+  // Downloading the final pixels leaves Photoshop free to switch documents.
+  const docID=doc.id;
+  function checkDestination() {
+    const active=app.activeDocument?.id;
+    if(!app.documents.some(d=>d.id===docID) ||
+       active!==docID && !(preview?.sourceDocID===docID && active===preview.docID))
+      throw new Error('当前文档已切换，未写回星点。请回到源照片或对应的星点预览再应用。');
+  }
+  checkDestination();
   // Only duplicate the full, unmodified PS16 effect written by this job.
   // Neither an interpolated composite nor a local patch is an output layer.
   function exactLayer() {
@@ -993,7 +1002,9 @@ async function applyStarResult({doc,source,background,skyState,blend,result,meta
   const bands=reuse?null:await readStarResult(result,meta,api,current);
   const glowMeta=split?{...meta,components:3}:null;
   const glowBands=split?await readStarResult({image:split,packed16:true},glowMeta,api,current):null;
+  checkDestination();
   return transaction(doc,'星点加工与合成',async context=>{
+    checkDestination();
     if(history!==undefined && (doc.activeHistoryState.id!==history || !findLayer(doc,source.id) ||
         (background && !findLayer(doc,background.id)))) throw new Error('来源图层已变化，请重新确认。');
     if(background && skyState!==undefined && skyVisibility(doc,background)!==skyState)

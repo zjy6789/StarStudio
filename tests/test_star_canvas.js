@@ -180,6 +180,30 @@ test('apply validates the source revision and layer IDs after entering the modal
   assert.equal(h.operations.filter(item=>item==='rollback').length,2);
 });
 
+test('switching to another photo while receiving star pixels or entering the modal prevents writeback',async()=>{
+  for(const during of ['download','modal']) {
+    const h=setup(),doc=h.source,other=h.document('unrelated portrait');
+    const result={...h.result,packed16:true},meta={...h.meta,starEncoding:'black'};
+    const preview=await h.host.canvasStarPreview(null,null,meta,h.background,'screen',h.api,()=>{});
+    const modal=h.host.core.executeAsModal;
+    h.host.core.executeAsModal=async action=>{
+      if(during==='modal') h.app.activeDocument=other;
+      return modal(action);
+    };
+    const read=async()=>{
+      if(during==='download') h.app.activeDocument=other;
+      return new Uint16Array(meta.width*meta.height*4).buffer;
+    };
+    const written=h.writes.length;
+    await assert.rejects(h.host.applyStarResult({doc,source:h.original,background:h.backdrop,blend:'screen',
+      result,meta,history:doc.activeHistoryState.id,preview},read,()=>{}),/当前文档/);
+    assert.equal(h.app.activeDocument,other);
+    assert.equal(h.writes.length,written);
+    assert.deepEqual(doc.layers,[h.original,h.backdrop]);
+    assert.equal(other.layers.length,0);
+  }
+});
+
 test('a true Photoshop Background stays locked and visible underneath its opaque copy',async()=>{
   const h=setup();h.original.visible=h.backdrop.visible=true;
   Object.assign(h.backdrop,{isBackgroundLayer:true,opacity:100,allLocked:true});
@@ -263,7 +287,7 @@ test('a clipped sky stays editable and separate from stars, even when changing p
   await h.host.canvasStarPreview(preview,h.result,h.meta,null,'screen',h.api,()=>{});
   assert.equal(tab.layers.length,1);
   const output=await h.host.applyStarResult({doc,source:h.original,background:h.backdrop,blend:'screen',
-    result:h.result,meta:h.meta},h.api,()=>{});
+    result:h.result,meta:h.meta,preview},h.api,()=>{});
   check(output.root.layers[1]);
   const retained=doc.layers.find(g=>g.layers?.includes(h.backdrop));
   assert.equal(retained.opacity,0);check(retained);
@@ -382,7 +406,7 @@ test('PS16 result bytes arrive before the modal, are reused for A/B, and have th
   let state=await show(null,result);
   state=await show(state,null);
   await show(state,result);
-  await h.host.applyStarResult({doc:h.source,source:h.original,result,meta:h.meta,blend:'screen'},api,()=>{});
+  await h.host.applyStarResult({doc:h.source,source:h.original,result,meta:h.meta,blend:'screen',preview:state},api,()=>{});
   assert.deepEqual(chunks,[[0,512],[512,1],[0,512],[512,1]]);
   assert.equal(h.writes.length,4);
   for(const [i,write] of h.writes.entries()) {
@@ -404,10 +428,10 @@ test('verified RGB16 uses opaque bands on preview and Apply, keeping the source 
     return data.buffer;
   };
   let reference;
-  await h.host.canvasStarPreview(null,result,meta,null,'screen',read,()=>{},()=>true,b=>{reference=b;});
+  const preview=await h.host.canvasStarPreview(null,result,meta,null,'screen',read,()=>{},()=>true,b=>{reference=b;});
   h.writes[0].imageData.raw.fill(0);
   const [,high]=await h.host.readStarBasis('id',meta,async()=>new Uint32Array([0]).buffer,()=>true,true,reference);
-  await h.host.applyStarResult({doc:h.source,source:h.original,result,meta,blend:'screen'},read,()=>{});
+  await h.host.applyStarResult({doc:h.source,source:h.original,result,meta,blend:'screen',preview},read,()=>{});
   assert.equal(h.writes.length,2);
   assert.equal(meta.components,4);
   assert.ok(h.writes.every(b=>b.imageData.options.components===3 && b.imageData.options.fullRange));
