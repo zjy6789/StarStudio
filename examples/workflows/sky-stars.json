@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "sky": "无星底图.tif",
+  "stars": "星点.tif",
+  "encoding": "black",
+  "variants": [
+    {
+      "stars": {"strength": 0.35, "dim": 0.6, "bright": 0.75, "glow": 0.8, "glowColor": 1, "glowRadius": 12, "selection": 0.78, "splitGlow": true}
+    },
+    {
+      "stars": {"strength": 0.35, "dim": 0.6, "bright": 0.75, "glow": 0.8, "glowColor": 1, "glowRadius": 12, "selection": 0.78, "splitGlow": true},
+      "sky": {"mode": "milkyway", "strength": 0.3}
+    }
+  ]
+}

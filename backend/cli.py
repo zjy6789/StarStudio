@@ -20,6 +20,7 @@ COMMANDS = dict(info='查询可用能力和参数', doctor='只读检查本机�
                 inspect='读取单图或目录的 RAW / TIFF 元数据',
                 process='RGB16 星点 TIFF 自然缩星和亮星辉光，另存 stars.tif',
                 enhance='无星底图的银河、红色星云和气辉候选增强，或导入 Siril 明暗细节',
+                run='运行本地 JSON 工作流，批量输出星点、无星背景和合成对照',
                 benchmark='比较冷算、复用、改变强度、半径及换源的离线时间',
                 compare='为黑底 RGB16 星点 TIFF 输出缩星候选和相同位置的原像素对照')
 
@@ -41,6 +42,10 @@ def parser():
         p = operations.add_parser(cmd, help=help_text, description=help_text, parents=[common], allow_abbrev=False)
         if cmd == 'info':
             p.add_argument('--parameters', action='store_true', help='附加完整参数规格')
+        if cmd == 'run':
+            p.add_argument('input', type=Path, help='UTF-8 工作流 JSON，素材路径相对该文件')
+            p.add_argument('--output', type=Path, required=True, help='全新结果目录')
+            p.add_argument('--reuse', type=Path, help='只读复用上次同版本、相同素材及参数的分支')
         if cmd in ('inspect', 'process', 'compare', 'benchmark', 'enhance'):
             p.add_argument('input', type=Path, help='输入照片或星点文件，inspect 也可用目录')
         if cmd in ('process', 'compare', 'benchmark'):
@@ -98,12 +103,13 @@ def doctor():
 def execute(args, result):
     def progress(done, total):
         if args.progress:
-            unit = 'percent' if args.command == 'enhance' else 'rows'
+            unit = 'percent' if args.command == 'enhance' else 'branches' if args.command == 'run' else 'rows'
             print(json.dumps(dict(requestId=result['requestId'], unit=unit, done=done, total=total)),
                   file=sys.stderr, flush=True)
 
     if args.command == 'info':
         result.update(commands=COMMANDS, requiresPhotoshop=False, parameterVersion=SPEC['version'],
+                      workflowVersion=1,
                       processEncodings=['black', 'gray'],
                       scanInput='black, upright, single, uncompressed, tagged chunky RGB16 TIFF')
         if args.parameters:
@@ -122,6 +128,9 @@ def execute(args, result):
     elif args.command == 'enhance':
         from .cli_detail import run_detail
         run_detail(args, result, progress)
+    elif args.command == 'run':
+        from .workflow import run_workflow
+        run_workflow(args, result, progress)
     else:
         from .cli_stars import run_scan
         run_scan(args, result, progress)

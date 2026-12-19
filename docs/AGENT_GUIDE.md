@@ -55,4 +55,5 @@ version-comparison.tif 上排是基准、下排是新结果，每列同一强度
 - stdout 只解析 --json 的单个对象。进度在 stderr。PowerShell 的 $LASTEXITCODE 非零或 ok 为 false 时停止下游操作。详见 [命令、参数与错误](CLI_REFERENCE.md)。
 - Agent 调用优先直接向项目 .venv\Scripts\python.exe 传递参数数组，入口为 tools\starstudio.py。不要把用户文件名拼入可执行的命令文本。中文路径与空格可原样作为单独参数。
 - 不请求外部服务，不覆盖输入，不开启 Photoshop，不发送按键。执行中可用 Ctrl+C。中断、参数错误或空间不足后先检查报告和输出目录，再决定是否重试。强行结束进程后可能残留临时目录，先确认来源和没有运行中的任务。
-- 当前没有 run、stack、separate、ps 等 CLI 指令，也没有工程写回、常驻任务、远程取消或断点续跑。尚不接收工作流 JSON。不可从其他版本的路线图推测支持能力。需要 Photoshop 验证的画布性能、混合与撤销独立记录在源码的 docs/P0_NATIVE_PREVIEW.md。
+- 已有一对无星底图和星点时，使用 [工作流 v1](WORKFLOW_SCHEMA.md) 的 run 命令。先 dry-run，再输出最多 12 组候选。读取 comparison.tif 和对应作用区域，交由摄影师选择。再次调整时使用 --reuse 复用同一版本的有效分支。
+- 当前没有 stack、separate、ps 等 CLI 指令，也没有工程写回、常驻任务、远程取消或中途断点续跑。需要 Photoshop 验证的画布性能、混合与撤销独立记录在源码的 docs/P0_NATIVE_PREVIEW.md。

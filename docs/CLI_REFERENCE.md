@@ -8,6 +8,8 @@
 | doctor | 报告 Python、虚拟环境、数值与读取库版本、可选引擎的发现状态。不会执行引擎或启动后台 |
 | process TIFF --encoding black 或 gray --output NEW_DIR | RGB16 星点加工，--strength 0..1 默认 0.35，--split-glow 可拆分辉光 |
 | enhance TIFF --source TIFF --output NEW_DIR | RGB16 无星底图 + 外部无星参考图。--strength 0..1 默认 0.35，--aligned-only 只检查原位置 |
+| enhance TIFF --mode MODE --output NEW_DIR | 直接增强 milkyway 银河、nebula 红色星云候选、airglow-green 绿色气辉候选、airglow-red 红色气辉候选。强度同上。同时输出灰度作用图 weights.tif |
+| run JSON --output NEW_DIR | [离线工作流 v1](WORKFLOW_SCHEMA.md)。--reuse OLD_DIR 复用已有星点或背景计算结果 |
 | inspect PATH | 单个 RAW、TIFF 或一层目录，自然排序。返回文件名、几何、位深、曝光、拍摄时间、ICC 信息和不兼容项。缺失元数据为 null。目录只列支持的扩展名 |
 | benchmark TIFF --encoding black | 默认中央原像素裁切。--crop X Y W H 和 --full 二选一。--second TIFF 可指定不同内容、相同几何及 ICC 的第二图 |
 | compare TIFF --encoding black --output NEW_DIR | 全图依次计算 1–12 档，--strengths 数值列表默认为 0.15 0.35 0.55。--crop 只选对照区域。可加 --baseline OLD_DIR 做全图版本回归 |

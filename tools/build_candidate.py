@@ -81,15 +81,18 @@ def main():
         for folder in ('tools', 'artifacts', 'licenses', 'backend'):
             (stage/folder).mkdir()
         for file in ('LICENSE', 'THIRD_PARTY.md', 'backend/star_processing.py',
-                     'backend/star_catalog.py', 'backend/star_parameters.py'):
+                     'backend/star_catalog.py', 'backend/star_parameters.py',
+                     'backend/sky_signal.py', 'backend/sky_detail.py', 'backend/cli_detail.py'):
             shutil.copy2(ROOT/file, stage/file)
         shutil.copytree(ROOT/'vendor', stage/'vendor')
         shutil.copytree(build/'frozen/StarStudioBridge', stage/'runtime')
         compile_cs('BridgeLauncher.cs', stage/'tools/StarStudioLauncher.exe')
         licenses(stage, args.sources)
         shutil.copy2(ROOT/'docs/CANDIDATE.md', stage/'使用说明.md')
-        for guide in ('AGENT_GUIDE.md', 'CLI_REFERENCE.md'):
+        for guide in ('AGENT_GUIDE.md', 'CLI_REFERENCE.md', 'WORKFLOW_SCHEMA.md'):
             shutil.copy2(ROOT/'docs'/guide, stage/guide)
+        (stage/'examples/workflows').mkdir(parents=True)
+        shutil.copy2(ROOT/'examples/workflows/sky-stars.json', stage/'examples/workflows')
         cli = '@echo off\nchcp 65001 >nul\n"%~dp0runtime\\StarStudioBridge.exe" '
         (stage/'starstudio.cmd').write_text(
             '@echo off\nchcp 65001 >nul\nif "%~1"=="" (\n"%~dp0runtime\\StarStudioBridge.exe" --help\n) else (\n'
