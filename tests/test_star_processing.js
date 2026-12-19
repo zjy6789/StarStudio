@@ -167,8 +167,9 @@ function processingHarness(setupOverrides={}) {
     if(state==='done'){entry.result={image:'result'+id,curve:[0,.5,1],reconstructedStars:0};images.add(entry.result.image);
       if(entry.request.splitGlow)entry.result.glowImage='halo'+id;}
   };
+  harness.start=(id=11)=>{harness.emit('processSource','change',id);harness.emit('processStart','click');};
   harness.enableGlow=async()=>{
-    harness.emit('processSource','change',11);elements.get('glowEnabled').checked=true;harness.emit('glowEnabled','change');await harness.tick(180);
+    harness.start();elements.get('glowEnabled').checked=true;harness.emit('glowEnabled','change');await harness.tick(180);
   };
   return harness;
 }
@@ -194,7 +195,7 @@ test('a typed off-step value survives focus loss, preview, document switches and
   let page='process';
   const h=processingHarness({currentPage:()=>page}),id='process_reduction_strength';
   h.layers.get(11).blendMode='linearLight';h.values.processBlend='linearLight';
-  h.emit('processSource','change',11);h.emit('processNatural','click');
+  h.start();h.emit('processNatural','click');
   // PS 27.1 rounds a number input with step=.01 before the change handler sees it.
   assert.equal(h.elements.get(id).type,'text');
   h.emit(id,'blur','0.3275');h.emit(id,'change');h.emit(id+'_range','change');
@@ -215,7 +216,7 @@ test('a typed off-step value survives focus loss, preview, document switches and
 
 test('blank or out-of-range edits keep the last exact star setting without a false zero or a new job',async()=>{
   const h=processingHarness();
-  h.emit('processSource','change',11);
+  h.start();
   h.emit('processNatural','click');
   const id='process_reduction_strength';
   h.emit(id,'change','0.3275');
@@ -249,7 +250,7 @@ test('invalid star edits restore the slider, active preset or reset value even b
 
 test('Apply while a number is temporarily blank keeps the valid value even before change fires',async()=>{
   const h=processingHarness();
-  h.emit('processSource','change',11);
+  h.start();
   h.emit('processSoft','click');
   h.elements.get('process_glow_color').value='';
   await h.emit('processExecute','click');
@@ -338,7 +339,7 @@ test('signed star input uses its dedicated upload and cleanup route in preview a
     h.host.upload=async(doc,layer,api)=>{const {id}=await api('/images',{width:1,height:1,components:4});input=id;return {id,size:32};};
     h.values.processSource=11;h.elements.get('glowEnabled').checked=true;
     if(direct) await h.emit('processExecute','click');
-    else {h.emit('glowEnabled','change');await h.tick(180);}
+    else {h.emit('glowEnabled','change');h.emit('processStart','click');await h.tick(180);}
     assert.equal(h.calls.api[0].path,'/star-sources');
     if(!direct){h.finish(h.calls.jobs[0].id);await h.tick(150);await h.ui.pause();}
     h.values.processSource=null;h.ui.resume();await h.tick(180);await h.flush();
@@ -346,8 +347,35 @@ test('signed star input uses its dedicated upload and cleanup route in preview a
   }
 });
 
-test('selecting stars opens original native full-resolution preview without reading pixels or running the backend',async()=>{
-  const h=processingHarness();h.emit('processSource','change',11);await h.flush();
+for(const first of ['tools','layers']) test('wait for confirmation and keep one source across tools, focus changes and comparison: '+first,async()=>{
+  const h=processingHarness();
+  h.host.app.activeDocument=h.doc;
+  if(first==='tools')h.emit('processNatural','click');
+  h.emit('processSource','change',11);h.emit('processBackground','change',12);
+  if(first==='layers')h.emit('processNatural','click');
+  h.ui.pageChanged();await h.tick(180);
+  assert.equal(h.calls.native.length,0);assert.equal(h.calls.jobs.length,0);assert.equal(h.calls.uploads.length,0);
+  h.emit('processStart','click');await h.tick(180);h.finish('job1');await h.tick(150);
+  const id=h.ui.previewDocumentID(),before=h.calls.native.length;
+  const snap={id:7,front:id,history:1};
+  h.ui.sync({...snap,front:7},snap);h.ui.sync(snap,{...snap,front:7});await h.tick(180);
+  assert.equal(h.calls.native.length,before);
+  for(const [i,name] of ['glow','color'].entries()){
+    h.elements.get(name+'Enabled').checked=true;h.emit(name+'Enabled','change');await h.tick(180);
+    h.finish('job'+(i+2));await h.tick(150);
+  }
+  for(const on of [true,false,true,false]) {
+    h.elements.get('processOriginal').checked=on;await h.emit('processOriginal','change');await h.flush();
+    assert.equal(h.calls.native.at(-1).result?.image,on?undefined:'resultjob3');
+    assert.equal(h.ui.previewDocumentID(),id);assert.equal(h.ui.previewSourceID(),7);
+  }
+  assert.equal(h.host.app.documents.length,2);
+  assert.ok(h.calls.native.every(c=>c.meta.layerID===11 && c.background===12 && c.meta.docID===7));
+  assert.equal(h.calls.jobs.length,3);assert.equal(h.calls.uploads.length,1);
+});
+
+test('confirming stars opens original native full-resolution preview without reading pixels or running the backend',async()=>{
+  const h=processingHarness();h.start();await h.flush();
   assert.equal(h.calls.native.length,1);
   assert.equal(h.calls.native[0].result,null);
   assert.equal(h.calls.native[0].meta.width,6000);assert.equal(h.calls.native[0].meta.height,4000);assert.equal(h.calls.native[0].meta.size,16);
@@ -355,7 +383,7 @@ test('selecting stars opens original native full-resolution preview without read
 });
 
 test('coalesced edits render full pixels; background and blend changes reuse the result; reset immediately shows original',async()=>{
-  const h=processingHarness();h.emit('processSource','change',11);h.elements.get('glowEnabled').checked=true;h.emit('glowEnabled','change');
+  const h=processingHarness();h.start();h.elements.get('glowEnabled').checked=true;h.emit('glowEnabled','change');
   for(const strength of [1.1,1.2,1.3])h.emit('process_glow_strength_range','input',strength);
   await h.tick(180);
   assert.equal(h.calls.jobs.length,1);assert.equal(h.calls.uploads.length,1);
@@ -442,7 +470,7 @@ async function reductionHarness({glow=false,overrides={},held,configure=()=>{},l
   };
   h.values.processBackground=12;
   configure(h);
-  h.emit('processSource','change',11);
+  h.start();
   if(glow) h.elements.get('glowEnabled').checked=true;
   h.elements.get('reductionEnabled').checked=true;h.emit('reductionEnabled','change');
   h.drag=x=>h.emit('process_reduction_strength_range','input',x);
@@ -1700,7 +1728,7 @@ test('source switch shows new original immediately and deletes stale result and 
   h.finish('job2');await h.tick(150);assert.deepEqual(h.calls.unsafeDeletes,[]);
 });
 
-test('closing a preview drops a late job even before the next document poll and a new input reopens it',async()=>{
+test('closing a preview drops a late job even before the next document poll and only explicit confirmation reopens it',async()=>{
   for(const polled of [true,false]) {
     const h=processingHarness();await h.enableGlow();
     const count=h.calls.native.length;
@@ -1715,10 +1743,12 @@ test('closing a preview drops a late job even before the next document poll and 
     assert.equal(h.images.has('resultjob1'),false);
     assert.equal(h.calls.jobs.length,1);
     h.emit('process_glow_strength_range','input',.7);await h.tick(180);
+    assert.equal(h.ui.previewDocumentID(),undefined);assert.equal(h.calls.jobs.length,1);
+    h.emit('processStart','click');await h.tick(180);
     assert.equal(h.ui.previewDocumentID(),90);assert.equal(h.calls.jobs.length,2);
     h.finish('job2');await h.tick(150);
     assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
-    assert.equal(h.calls.uploads.length,1);
+    assert.equal(h.calls.uploads.length,2,'closed sessions release the old source');
   }
 });
 
@@ -1737,6 +1767,7 @@ test('clearing the source leaves an edited preview open and stops using it',asyn
   h.emit('processSource','change',null);await h.tick(180);await h.tick(150);
   assert.equal(h.ui.previewDocumentID(),undefined);
   assert.ok(h.host.app.documents.includes(doc));
+  assert.equal(h.ui.previewSourceFor(doc.id),h.doc.id);
 });
 
 test('changes while creating a job cancel the returned old job rather than publishing stale work',async()=>{
@@ -1793,7 +1824,7 @@ test('native readers finish or cancel before stale image buffers are deleted',as
 test('delayed duplicate picker changes do not cancel an unchanged pending native preview',async()=>{
   const h=processingHarness(),native=h.host.canvasStarPreview,gate=deferred();let callbacks=0;
   h.host.canvasStarPreview=async(...args)=>{callbacks++;await gate.promise;assert.equal(args[7](),true,'An unchanged composition must remain current');return native(...args);};
-  h.emit('processSource','change',11);await h.flush();
+  h.start();await h.flush();
   h.emit('processSource','change',11);h.emit('processBlend','change','screen');h.emit('processBackground','change',null);await h.flush();
   gate.resolve();await h.flush();
   assert.equal(callbacks,1);assert.equal(h.calls.native.length,1);assert.equal(h.ui.previewDocumentID(),90);assert.equal(h.calls.status.some(x=>x.error),false);
@@ -1802,7 +1833,7 @@ test('delayed duplicate picker changes do not cancel an unchanged pending native
 test('changing advanced blend still refreshes its summary and native preview without recomputing pixels',async()=>{
   const seen=[];
   const h=processingHarness({refreshBlendModes:()=>seen.push(h.values.processBlend)});
-  h.emit('processSource','change',11);await h.flush();
+  h.start();await h.flush();
   h.emit('processBlend','change','lighten');await h.flush();
   assert.equal(seen.at(-1),'lighten');assert.equal(h.calls.native.at(-1).blend,'lighten');
   assert.equal(h.values.processSource,11);assert.equal(h.calls.jobs.length,0);assert.equal(h.calls.uploads.length,0);
@@ -1847,10 +1878,35 @@ test('Save As updates the visible write target and switching back to the preview
   assert.equal(h.calls.jobs.length,1);assert.equal(h.calls.uploads.length,1);assert.equal(h.calls.outputs.length,0);
 });
 
+test('one compare checkbox after apply brings the same preview forward without a second job or altering the project',async()=>{
+  const h=processingHarness();h.host.app.activeDocument=h.doc;h.values.processBackground=12;
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  const id=h.ui.previewDocumentID(),tab=h.host.app.documents.find(d=>d.id===id);
+  tab.zoom=200;
+  await h.emit('processExecute','click');await h.flush();
+  assert.equal(h.host.app.activeDocument,h.doc);
+  for(const checked of [true,false,true,false]) {
+    h.elements.get('processOriginal').checked=checked;
+    await h.emit('processOriginal','change');await h.flush();
+    assert.equal(h.host.app.activeDocument,tab);assert.equal(tab.zoom,200);
+    assert.equal(h.calls.native.at(-1).background,12);
+    assert.equal(h.calls.native.at(-1).result?.image,checked?undefined:'resultjob1');
+  }
+  assert.equal(h.calls.jobs.length,1);assert.equal(h.calls.uploads.length,1);
+  assert.equal(h.calls.applied.length,1);assert.equal(h.ui.previewDocumentID(),id);
+});
+
+test('a front photo change before layer sync cannot redirect an active selection or Apply',async()=>{
+  const h=processingHarness();await h.enableGlow();h.finish('job1');await h.tick(150);
+  h.doc.id=8;
+  await assert.rejects(h.emit('processExecute','click'),/重新确认/);
+  assert.equal(h.calls.outputs.length,0);
+});
+
 test('the preview shortcut never steals focus from another photo or reopens a detached copy',async()=>{
   for(const change of ['other','closed','edited','history']) {
     const h=processingHarness();h.host.app.activeDocument=h.doc;
-    h.emit('processSource','change',11);await h.flush();
+    h.start();await h.flush();
     const pending=h.emit('processShowPreview','click');
     if(change==='other')h.host.app.activeDocument={id:18};
     if(change==='closed')h.host.app.documents.pop();
@@ -1862,18 +1918,16 @@ test('the preview shortcut never steals focus from another photo or reopens a de
   }
 });
 
-test('viewing the background rechecks the photo before creating or archiving any layer',async()=>{
-  for(const change of ['photo','history']) {
-    const h=processingHarness();
-    h.host.app.activeDocument=h.doc;
-    let copies=0;
-    h.host.copySky=async()=>{copies++;};
-    const pending=h.ui.viewBackground(h.doc,h.layers.get(12),h.layers.get(11));
-    if(change==='photo') h.host.app.activeDocument={id:8};
-    else h.doc.activeHistoryState.id++;
-    await assert.rejects(pending,/当前文档或来源已变化/);
-    assert.equal(copies,0);
-  }
+test('a new source does not inherit an isolated glow selection or original bypass',async()=>{
+  const h=processingHarness();await h.enableGlow();
+  h.elements.get('processSelection').checked=true;h.emit('processSelection','change');
+  h.emit('processSource','change',13);await h.tick(180);await h.tick(150);
+  assert.equal(h.elements.get('processSelection').checked,false);
+  assert.equal(h.calls.native.at(-1).meta.layerID,13);
+  assert.equal(h.calls.native.at(-1).blend,'screen');
+  h.elements.get('processOriginal').checked=true;h.emit('processOriginal','change');
+  h.emit('processSource','change',11);await h.flush();
+  assert.equal(h.elements.get('processOriginal').checked,false);
 });
 
 test('repeated applications replace their own earlier results even after switching background or selecting an earlier output',async()=>{
@@ -1890,7 +1944,7 @@ test('repeated applications replace their own earlier results even after switchi
 });
 
 test('opening basic and advanced controls never enables effects or submits a job',async()=>{
-  const h=processingHarness();h.emit('processSource','change',11);await h.flush();
+  const h=processingHarness();h.start();await h.flush();
   h.emit('reductionDisclosure','click');h.emit('reductionAdvancedToggle','click');
   assert.equal(h.elements.get('reductionDetails').classList.contains('expanded'),true);
   assert.equal(h.elements.get('reductionAdvanced').classList.contains('expanded'),true);
@@ -1907,7 +1961,7 @@ test('opening basic and advanced controls never enables effects or submits a job
 });
 
 test('presets replace settings explicitly, expose their pixel radii and reset returns to the original',async()=>{
-  const h=processingHarness();h.emit('processSource','change',11);await h.flush();
+  const h=processingHarness();h.start();await h.flush();
   h.emit('processNatural','click');await h.tick(180);
   const natural=h.calls.jobs[0].request.settings;
   assert.deepEqual(Object.entries(natural).filter(([,s])=>s.enabled).map(([k])=>k),['reduction']);
@@ -1988,7 +2042,7 @@ test('a superseded native render cannot announce that the latest parameters are 
 
 test('failed native preview updates keep the previous picture labeled as failed and can retry',async()=>{
   const h=processingHarness(),native=h.host.canvasStarPreview;
-  h.emit('processSource','change',11);await h.flush();
+  h.start();await h.flush();
   h.host.canvasStarPreview=async()=>{throw new Error('Native write failed');};
   h.emit('processBlend','change','linearDodge');await h.flush();
   assert.match(h.elements.get('processPreviewHint').textContent,/更新失败.*Native write failed/);
@@ -2002,7 +2056,7 @@ for(const [picker,layer,expected] of [['processBackground',12,'合成'],['proces
   ['processBackground',null,'星点'],['processSource',null,'选择星点']])
 test('resolving a same-layer error via '+picker+' '+layer+' updates the top status without a pixel job',async()=>{
   const h=processingHarness();
-  h.emit('processSource','change',11);await h.flush();
+  h.start();await h.flush();
   h.emit('processBackground','change',11);await h.flush();
   const label=h.elements.get('status');
   assert.match(label.textContent,/不同图层/);assert.equal(label.className,'error');
@@ -2014,7 +2068,7 @@ test('resolving a same-layer error via '+picker+' '+layer+' updates the top stat
 
 test('a corrected selection does not overwrite a newer unrelated error or a failed replacement preview',async()=>{
   const h=processingHarness();
-  h.emit('processSource','change',11);await h.flush();
+  h.start();await h.flush();
   const label=h.elements.get('status');
   h.emit('processBackground','change',11);
   label.textContent='Newer unrelated error';
@@ -2028,7 +2082,7 @@ test('a corrected selection does not overwrite a newer unrelated error or a fail
 
 test('an invalid background stops pixel work and cannot be applied before the selection is corrected',async()=>{
   const h=processingHarness();
-  h.emit('processSource','change',11);await h.flush();
+  h.start();await h.flush();
   h.emit('processBackground','change',11);
   h.elements.get('glowEnabled').checked=true;h.emit('glowEnabled','change');await h.tick(180);
   assert.match(h.elements.get('processPreviewHint').textContent,/选择无效.*背景与星点/);
@@ -2144,7 +2198,7 @@ test('a layer upload completing off-page does not overwrite another tool progres
 test('a superseded native preview write does not report progress on another page',async()=>{
   let page='process';const progress=[],gate=deferred();
   const h=processingHarness({currentPage:()=>page,report:x=>progress.push(x)});
-  h.emit('processSource','change',11);await h.flush();const native=h.host.canvasStarPreview;
+  h.start();await h.flush();const native=h.host.canvasStarPreview;
   h.host.canvasStarPreview=async(...args)=>{
     args[6](.1);await gate.promise;args[6](1);
     if(!args[7]()){const error=new Error('Superseded');error.stale=true;throw error;}
@@ -2159,7 +2213,7 @@ test('a superseded native preview write does not report progress on another page
 test('direct execution still reports upload progress while automatic preview is paused',async()=>{
   const progress=[],h=processingHarness({report:x=>progress.push(x)}),upload=h.host.upload;
   h.host.upload=async(...args)=>{args[3](.5);return upload(...args);};
-  h.emit('processSource','change',11);h.elements.get('glowEnabled').checked=true;
+  h.start();h.elements.get('glowEnabled').checked=true;
   await h.emit('processExecute','click');assert.ok(progress.includes(.5));assert.equal(h.calls.outputs.length,1);
 });
 

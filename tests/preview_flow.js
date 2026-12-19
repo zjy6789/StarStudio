@@ -169,6 +169,7 @@ async function main(){
     job(){throw Error('Unexpected extra job');}});
   get('reductionEnabled').checked=true;get('glowEnabled').checked=glow;
   get('reductionEnabled').listeners.change();
+  get('processStart').listeners.click();
   await until(()=>preview?.basis?.key);
   mark('ready');
   if(switchTools) {

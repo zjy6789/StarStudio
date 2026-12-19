@@ -76,7 +76,7 @@ def panel(folder, port, token):
                '<button id="p0Start">开始计时</button><button id="p0Save">导出计时</button></div>')
     (folder/'index.html').write_text(index.replace('</header>', '</header>'+toolbar), encoding='utf8')
     with (folder/'style.css').open('a', encoding='utf8') as css:
-        css.write('\n.tabs,#startOptions,#startSettings,#useLastSeparation,#viewStarless {display:none;}\n')
+        css.write('\n.tabs,#startOptions,#startSettings {display:none;}\n')
     return folder/'manifest.json'
 
 

@@ -1057,11 +1057,46 @@ test('no late or out-of-session opacity updates and no deletion of edited layers
   h.app.activeDocument=doc;doc.activeHistoryState.id++;
   assert.equal(await show(),false);
   assert.equal(state.basis.high.opacity,100);
-  const next=await h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{});
-  assert.notEqual(next.docID,state.docID);
+  await assert.rejects(h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{}),/预览.*已/);
+  assert.equal(h.app.documents.length,2);
   assert.ok(h.app.documents.includes(doc));
   assert.ok(doc.layers.includes(state.basis.group));
   assert.ok(state.basis.effect.visible);assert.equal(state.basis.group.visible,false);
+});
+
+test('a manual A/B eye swap before a color update stays on the same preview and restores one visible result',async()=>{
+  const h=setup();
+  const show=(state,result)=>h.host.canvasStarPreview(state,result,h.meta,h.background,'screen',h.api,()=>{});
+  let state=await show(null,null);
+  state=await show(state,h.result);
+  const doc=h.app.activeDocument,original=state.original,effect=state.effect;
+  effect.visible=false;original.visible=true;
+  assert.equal(h.host.ownsStarPreview(state,doc),false,'never discard a manually changed preview');
+  state=await show(state,{...h.result,image:'color'});
+  assert.equal(state.docID,doc.id);
+  assert.equal(h.app.documents.length,2);
+  assert.equal(state.original.visible,false);
+  assert.equal(state.effect.visible,true);
+  assert.equal(state.backdrop.visible,true);
+  assert.equal(h.host.ownsStarPreview(state,doc),true);
+});
+
+for (const middle of ['图层可见性','Layer Visibility','画笔工具']) test('only pure eye history allows preview refresh: '+middle,async()=>{
+  const h=setup(),show=(state,result)=>h.host.canvasStarPreview(state,result,h.meta,h.background,'screen',h.api,()=>{});
+  let state=await show(null,null);
+  state=await show(state,h.result);
+  const doc=h.app.activeDocument,id=state.history;
+  state.original.visible=true;state.effect.visible=false;
+  doc.historyStates=[{id},{id:id+1,name:middle},{id:id+2,name:'图层可见性'}];
+  doc.activeHistoryState=doc.historyStates[2];
+  if(middle==='画笔工具') {
+    await assert.rejects(show(state,{...h.result,image:'color'}),/预览.*已/);
+    assert.equal(h.reads(),1);assert.equal(state.original.visible,true);
+  } else {
+    state=await show(state,{...h.result,image:'color'});
+    assert.equal(state.docID,doc.id);assert.equal(state.effect.visible,true);assert.equal(state.original.visible,false);
+  }
+  assert.equal(h.app.documents.length,2);
 });
 
 test('a manually edited preview is never overwritten, closed or used as a cached A/B result',async()=>{
@@ -1072,14 +1107,13 @@ test('a manually edited preview is never overwritten, closed or used as a cached
   const before=doc.layers.slice();
   assert.equal(await h.host.installStarBasis(state,'changed',[[],[]],h.meta,current),null);
   assert.equal(h.operations.length,amount);
-  const next=await h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{});
-  assert.notEqual(next.docID,doc.id);
-  assert.equal(h.reads(),2);
+  await assert.rejects(h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{}),/预览.*已/);
+  assert.equal(h.reads(),1);
+  assert.equal(h.app.documents.length,2);
   assert.deepEqual(doc.layers,before);
   assert.equal(h.operations.includes('closeDocument'),false);
   const other=h.document('another source');
-  const changed=await h.host.canvasStarPreview(state,h.result,{...h.meta,docID:other.id},null,'screen',h.api,()=>{});
-  assert.notEqual(changed.docID,doc.id);
+  await assert.rejects(h.host.canvasStarPreview(state,h.result,{...h.meta,docID:other.id},null,'screen',h.api,()=>{}),/预览.*已/);
   assert.ok(h.app.documents.includes(doc));
   assert.equal(h.operations.includes('closeDocument'),false);
 });
@@ -1097,8 +1131,8 @@ for(const role of ['effect','background','group','high','low','original']) {
     layer.visible=!before;
     assert.equal(h.host.ownsStarPreview(state,doc),false);
     assert.equal(await h.host.showStarBasis(state,.35,()=>true),false);
-    const next=await h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{});
-    assert.notEqual(next.docID,doc.id);
+    await assert.rejects(h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{}),/预览.*已/);
+    assert.equal(h.app.documents.length,2);
     assert.ok(h.app.documents.includes(doc));
     assert.equal(doc.activeHistoryState.id,history);
     assert.equal(layer.visible,!before);
@@ -1112,8 +1146,8 @@ test('a saved preview loses all ownership even if Photoshop keeps the same histo
   assert.equal(h.host.ownsStarPreview(state,doc),false);
   assert.equal(await h.host.showStarBasis(state,.55,()=>true),false);
   assert.equal(await h.host.starView(state),null);
-  const next=await h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{});
-  assert.notEqual(next.docID,doc.id);
+  await assert.rejects(h.host.canvasStarPreview(state,h.result,h.meta,h.background,'screen',h.api,()=>{}),/预览.*已/);
+  assert.equal(h.app.documents.length,2);
   assert.ok(h.app.documents.includes(doc));
 });
 

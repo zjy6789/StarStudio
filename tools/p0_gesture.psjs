@@ -49,6 +49,7 @@ async function gesture(source,doc,state) {
     }});
   get('reductionEnabled').checked=true;
   get('reductionEnabled').listeners.change();
+  get('processStart').listeners.click();
   async function until(done) {
     const limit=Date.now()+4000;
     while(!done()){

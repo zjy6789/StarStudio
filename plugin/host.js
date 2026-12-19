@@ -291,18 +291,29 @@ async function copyStarPixels(doc,layer,meta,check) {
   }
 }
 
-function ownsStarPreview(state,doc) {
-  // Save As can keep the same history ID. A file-backed document is no
-  // longer a disposable tab even if its pixels haven't changed.
+function visibilitySteps(doc,previous) {
+  // Photoshop can include an eye toggle in undo history. Inspect the whole
+  // interval, never just the last action, before resuming a manual A/B swap.
+  if(!doc.historyStates) return false;
+  const steps=Array.from(doc.historyStates),start=steps.findIndex(s=>s.id===previous);
+  const end=steps.findIndex(s=>s.id===doc.activeHistoryState.id);
+  return start>=0 && end>start && end===steps.length-1 &&
+    steps.slice(start+1).every(s=>!s.snapshot && /^(图层可见性|圖層可見性|Layer Visibility)$/i.test(s.name));
+}
+
+function ownsStarPreview(state,doc,updating=false) {
+  // Never close, rewind, or export from a manually changed tab. Only an
+  // ordinary render can rejoin a visibility-only comparison of our two layers.
   const {basis,original,effect,backdrop}=state;
-  if(state.docID!==doc.id || doc.id===state.sourceDocID || doc.path ||
-     (basis?.history ?? state.history)!==doc.activeHistoryState.id) return false;
-  // Visibility can change without an undo step. Check only our own layers.
+  if(state.docID!==doc.id || doc.id===state.sourceDocID || doc.path) return false;
+  const history=basis?.history ?? state.history;
   const quick=!!basis?.visible;
+  const comparison=updating && !quick && original && effect && original.visible!==effect.visible;
+  if(history!==doc.activeHistoryState.id && !(comparison && visibilitySteps(doc,history))) return false;
   if(backdrop && !backdrop.visible) return false;
   if(state.skyVisibility && visibilityOf(backdrop.layers)!==state.skyVisibility) return false;
-  if(original && original.visible!==!state.image) return false;
-  if(effect && effect.visible!==(!!state.image && !quick)) return false;
+  if(!comparison && original && original.visible!==!state.image) return false;
+  if(!comparison && effect && effect.visible!==(!!state.image && !quick)) return false;
   if(basis?.group && basis.group.visible!==quick) return false;
   if((quick || basis?.light) && (!basis.high.visible || (basis.low && !basis.low.visible) ||
      (basis.light && !basis.light.visible))) return false;
@@ -599,10 +610,13 @@ async function copySky(doc,base,target,name) {
 }
 
 async function canvasStarPreview(state, result, meta, background, blendMode, api, report, isCurrent=()=>true, onBands) {
-  // Treat user edits in a preview as a new, independent document. Never
-  // replace, rewind or close it, even if the selected source also changes.
+  function checkPreview(doc) {
+    if(doc && !ownsStarPreview(state,doc,true))
+      throw Object.assign(Error('预览已被编辑或保存。请保留需要的修改，关闭该预览后再点「开始预览」。'),{previewEdited:true});
+  }
   const existing=app.documents.find(d=>d.id===state?.docID);
-  if(existing && !ownsStarPreview(state,existing)) state=null;
+  if(state && !existing) throw Object.assign(Error('星点预览已关闭。'),{stale:true});
+  checkPreview(existing);
   const bands=result && (state?.effectImage!==result.image ||
       !existing?.layers.some(l=>l.id===state.effectID))
     ?await readStarResult(result,meta,api,isCurrent):null;
@@ -622,10 +636,9 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
     const previous=app.activeDocument;
     let doc=app.documents.find(d=>d.id===state?.docID);
     if(existing && state && !doc) throw Object.assign(new Error('星点预览已关闭。'),{stale:true});
-    if(doc && !ownsStarPreview(state,doc)) {doc=null;state=null;}
-    if(doc && (state.sourceDocID!==source.id || doc.width!==source.width || doc.height!==source.height || doc.bitsPerChannel!==source.bitsPerChannel)) {
-      await doc.closeWithoutSaving();doc=null;state=null;
-    }
+    checkPreview(doc);
+    if(doc && (state.sourceDocID!==source.id || doc.width!==source.width || doc.height!==source.height || doc.bitsPerChannel!==source.bitsPerChannel))
+      throw Object.assign(Error('预览与来源已不匹配，请关闭该预览后重新确认图层。'),{previewEdited:true});
     const created=!doc;
     if(created) {
       // A duplicate carries the source's embedded ICC and bit depth unchanged.

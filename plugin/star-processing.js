@@ -10,7 +10,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   let meta=null,last=null,desired=null,timer=null,previewState=null,worker=null,jobID=null;
   let paused=false,modalBusy=false,compositionVersion=0,compositionKey=null,nativeQueue=Promise.resolve(),failedKey=null,runningKey=null;
   let displayed=null,compositionError=null,selectionError=null,canceling=null,pendingResultKey=null;
-  let previewErrorStatus=null;
+  let previewErrorStatus=null,confirmed=null;
+  // Even a preview kept open after an edit belongs to its original photo.
+  const previewSources=new Map();
   let warming=null,quickPending=null,quickRunning=false,settled=false,viewTimer=null;
   let radiusDrag=null,deferredJob=null;
   const settleMs=180;
@@ -264,7 +266,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     $('processTarget').textContent=doc && !selectionError?
       (behind?'预览在另一标签 · ':'')+'写回至 '+doc.title:'';
   }
-  $('processShowPreview').addEventListener('click',()=>{
+  function showPreview() {
     const state=previewState,target=desired;
     if(!target || !state || paused || isBusy() || selectionError)return;
     return native(()=>host.core.executeAsModal(async()=>{
@@ -275,14 +277,15 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
          !host.ownsStarPreview(state,tab))throw Error('预览或来源已变化，请重新确认图层。');
       host.app.activeDocument=tab;
     },{commandName:'查看星点加工预览'})).then(previewLocation,e=>status(e.message,true));
-  });
+  }
+  $('processShowPreview').addEventListener('click',showPreview);
   function previewHint() {
     const originalName=value('processBackground')==null?'原星点':'原合成';
     $('processCompareLabel').textContent='查看'+originalName;
     $('processCompareLabel').classList.toggle('comparing',$('processOriginal').checked);
     let message;
     if(selectionError) message='图层选择无效；'+(displayed?'当前仍为上次完成画面。':'尚未生成预览。')+selectionError;
-    else if(!desired) message=value('processSource')==null?'选择星点后自动打开全分辨率预览。':'预览已关闭，调整参数可重新打开。';
+    else if(!desired) message=value('processSource')==null?'请选择星点和可选背景。':'确认图层后点击「开始预览」，可先调整参数。';
     else if(compositionError) message='预览更新失败；'+(displayed?'当前仍为上次完成画面。':'尚未生成预览。')+compositionError;
     else if(displayed?.sourceKey!==desired.info.sourceKey) message='正在切换来源；当前预览尚未显示所选图层。';
     else if(displayed.composition!==compositionKey) message='正在更新背景与混合；当前仍为上次完成画面。';
@@ -353,6 +356,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         previewState=await host.canvasStarPreview(previewState,result,meta?.sourceKey===selected.info.sourceKey?meta:selected.info,
           backdrop,blend,api,processingReport,()=>version===compositionVersion && !paused && selected.doc.activeHistoryState.id===selected.history,
           bands=>{exact=bands;});
+        previewSources.set(previewState.docID,selected.doc.id);
         if(version===compositionVersion && !paused) {
           if(result && last?.result.image===result.image) last.presented=true;
           displayed={sourceKey:selected.info.sourceKey,key:shownKey,composition:key};previewLocation();previewHint();
@@ -361,7 +365,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         }
       } catch(e) {
         if(version===compositionVersion) compositionKey=null;
-        if(!e.stale && version===compositionVersion && !paused) {compositionError=e.message || String(e);showPreviewError(compositionError);previewHint();}
+        if(!e.stale && version===compositionVersion && !paused) {
+          if(e.previewEdited) {invalidateSelection(e);return;}
+          compositionError=e.message || String(e);showPreviewError(compositionError);previewHint();
+        }
       } finally {if(version===compositionVersion) pendingResultKey=null;}
     });
   }
@@ -481,18 +488,29 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     forgetClosedPreview();
     clearPending();
     try {
-      const next=value('processSource')==null?null:selection();
+      const star=value('processSource'),sky=value('processBackground');
+      if(changedTool==='start' || star!==confirmed?.processSource) {
+        $('processOriginal').checked=false;
+        $('processSelection').checked=false;
+      }
+      const candidate=star==null?null:selection();
+      if(candidate) background();
+      if(!candidate || confirmed?.docID!==candidate.doc.id) confirmed=null;
+      if(candidate && (confirmed || changedTool==='start')) {
+        if(previewSources.has(candidate.doc.id)) throw Error('临时预览不能作为来源，请回到源照片。');
+        confirmed={docID:candidate.doc.id,processSource:star,processBackground:sky};
+      }
+      const next=confirmed?candidate:null;
       if(next?.key!==desired?.key) {
         desired=next;failedKey=null;cancel();
         if(!next) {++compositionVersion;compositionKey=null;pendingResultKey=null;}
         if(next?.enabled) status('参数已变化，正在准备全分辨率预览；当前画面仍为原合成或上次结果。');
       }
       else desired=next;
-      if(desired) background();
       if(selectionError) failedKey=null;
       selectionError=null;
       previewLocation();
-      if(!desired) previewRecovered('选择星点和可选背景，在 Photoshop 中自动预览。');
+      if(!desired) previewRecovered('选择星点和可选背景，确认后开始预览。');
       if(changedTool!=='glow' || !desired?.options.reduction.enabled || last?.key===desired.key ||
          !quickPreview(desired)) compose();
       updateActions();previewHint();
@@ -623,20 +641,28 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     $(name+'Enabled').addEventListener('change',()=>{
       if(name==='glow' && !$('glowEnabled').checked) $('processSelection').checked=false;
       if($(name+'Enabled').checked) expand(name);
+      if(name!=='glow') $('processSelection').checked=false;
       schedule(name);
     });
   }
   function forgetClosedPreview() {
+    if(!modalBusy) for(const id of previewSources.keys())
+      if(!host.app.documents.some(d=>d.id===id))previewSources.delete(id);
     if(!previewState || modalBusy || adoptingJob || host.app.documents.some(d=>d.id===previewState.docID)) return;
     ++compositionVersion;compositionKey=null;pendingResultKey=null;
-    previewState=null;displayed=null;desired=null;warming=null;quickPending=null;
-    clearPending();cancel();previewLocation();previewHint();
+    previewState=null;confirmed=null;displayed=null;desired=null;warming=null;quickPending=null;
+    selectionError=null;compositionError=null;
+    clearPending();cancel();previewLocation();previewHint();updateActions();
   }
   function updateActions(busy=false) {
-    const selected=value('processSource')!=null;
-    $('processSelection').disabled=busy || !selected || !$('glowEnabled').checked;
-    $('processExecute').disabled=busy || !selected || !!selectionError || !!desired?.selectionOnly;
-    $('processOriginal').disabled=busy || !selected || !!selectionError || !!desired?.selectionOnly;
+    const selected=value('processSource')!=null,active=!!confirmed;
+    $('processStart').disabled=busy || !selected || !!selectionError;
+    $('processStart').classList.toggle('collapsed',active);
+    $('processCompare').classList.toggle('collapsed',!active);
+    $('processExecute').classList.toggle('collapsed',!active);
+    $('processSelection').disabled=busy || !active || !$('glowEnabled').checked;
+    $('processExecute').disabled=busy || !active || !selected || !!selectionError || !!desired?.selectionOnly;
+    $('processOriginal').disabled=busy || !active || !selected || !!selectionError || !!desired?.selectionOnly;
     $('processCompareLabel').classList.toggle('unavailable',$('processOriginal').disabled);
     $('processBlend').disabled=busy || desired?.info.starEncoding==='gray';
     forgetClosedPreview();
@@ -817,15 +843,17 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       });
     }
   }
+  $('processStart').addEventListener('click',()=>schedule('start'));
   for(const id of ['processSource','processBackground','processBlend']) $(id).addEventListener('change',schedule);
   for(const [button,picker] of [['processUseActive','processSource'],['processBackgroundUseActive','processBackground']])
     $(button).addEventListener('click',()=>{
       try {useActive(picker);schedule();} catch(e) {status(e.message,true);}
     });
-  $('processOriginal').addEventListener('change',()=>{
+  $('processOriginal').addEventListener('change',async()=>{
     if(!desired) {schedule();return;}
     if(!$('processOriginal').checked && last?.key!==desired.key && quickPreview(desired)) return nativeQueue;
-    return compose();
+    await compose();
+    if(!compositionError && desired && host.app.activeDocument?.id===desired.doc.id) await showPreview();
   });
   $('processReset').addEventListener('click',reset);
   $('processNatural').addEventListener('click',()=>preset('reduction'));
@@ -864,6 +892,11 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         encoding:target.info.starEncoding,mode:blend,depth:target.doc.bitsPerChannel});
       // Writing a separate output changes source history, but not input pixels.
       const revised=selection();
+      if(previewState?.originalKey===JSON.stringify([target.doc.id,target.layer.id,target.info.sourceKey])) {
+        previewState.originalKey=JSON.stringify([target.doc.id,target.layer.id,revised.info.sourceKey]);
+        if(backdrop && previewState.backgroundKey===target.doc.id+':'+backdrop.layer.id+':'+backdrop.key)
+          previewState.backgroundKey=target.doc.id+':'+backdrop.layer.id+':'+revised.history+':'+backdrop.skyState;
+      }
       if(meta) meta.sourceKey=revised.info.sourceKey;
       if(temporary && !splitGlow) {await remove(last?.result.image);last={key:revised.key,sourceKey:revised.info.sourceKey,encoding:target.info.starEncoding,result};temporary=false;}
       else if(last?.key===target.key) {last.key=revised.key;last.sourceKey=revised.info.sourceKey;}
@@ -875,6 +908,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   },true));
   reset();updateActions();
   return {updateActions,forgetClosedPreview,previewDocumentID:()=>previewState?.docID,previewSourceID:()=>previewState?.sourceDocID,isModalBusy:()=>modalBusy,
+    confirmedInputs:id=>id===confirmed?.docID?confirmed:null,
+    previewSourceFor:id=>previewSources.get(id),
     serviceSession(id) {
       if(!id || id===session) return;
       if(session) {
@@ -891,27 +926,22 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       const record=applied.find(item=>item.docID===doc.id && item.layerID===layer.id && item.depth===doc.bitsPerChannel);
       return record?{encoding:record.encoding,mode:record.mode}:null;
     },
-    async viewBackground(doc,backdrop,stars) {
-      const family=related(doc,stars);
-      const active=host.app.activeDocument?.id,history=doc.activeHistoryState.id;
-      const root=await native(()=>host.transaction(doc,'查看无星背景',async()=>{
-        if(host.app.activeDocument?.id!==active || doc.activeHistoryState.id!==history)
-          throw new Error('当前文档或来源已变化，请在源照片上重新查看无星背景。');
-        const copy=await host.copySky(doc,backdrop,doc,'无星背景 · 查看副本');
-        await host.archiveLayer(doc,stars);await host.archiveLayer(doc,backdrop,host.skyLayers(doc,backdrop));
-        for(const record of family.records) {const old=host.findLayer(doc,record.rootID);if(old) await host.archiveLayer(doc,old);}
-        if(copy.id!==doc.layers[0].id) copy.move(doc.layers[0],host.constants.ElementPlacement.PLACEBEFORE);
-        host.app.activeDocument=doc;return copy;
-      }));
-      applied.push({docID:doc.id,originID:family.origin,rootID:root.id});
+    pageChanged(){
+      if(currentPage()!=='process') {
+        clearPending();++compositionVersion;compositionKey=null;cancel();
+        $('processOriginal').checked=false;$('processSelection').checked=false;
+      } else schedule();
     },
-    pageChanged(){if(currentPage()!=='process'){clearPending();++compositionVersion;compositionKey=null;cancel();}else schedule();},
     sync(next,old){
       if(next?.id!==old?.id || next?.history!==old?.history || next?.sky!==old?.sky) schedule();
       else if(currentPage()==='process' && (next?.title!==old?.title || next?.front!==old?.front)) previewLocation();
     },
     async pause(applyStars=false){
       const snapshot=applyStars?{target:selection(),blend:value('processBlend'),initialBackground:background()}:null;
+      if(snapshot && (previewSources.has(snapshot.target.doc.id) || confirmed &&
+        (confirmed.docID!==snapshot.target.doc.id || confirmed.processSource!==snapshot.target.layer.id ||
+        confirmed.processBackground!==(snapshot.initialBackground?.layer.id ?? null))))
+        throw Error('当前文档或图层已变化，请重新确认预览来源。');
       if(snapshot) snapshot.splitGlow=snapshot.target.options.glow.enabled && $('processSplitGlow').checked;
       paused=true;clearPending();++compositionVersion;compositionKey=null;
       // The single preview worker may still be awaiting its job ID. Match

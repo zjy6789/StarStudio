@@ -20,7 +20,7 @@ function separationPair(doc,starID) {
   const pair=starID==null?pairs[pairs.length-1]:pairs.find(p=>p.starID===starID);
   if(!pair || pair.width!==doc.width || pair.height!==doc.height || pair.depth!==doc.bitsPerChannel) return null;
   const items=host.layers(doc);
-  // Losing the background invalidates the shortcut, not the surviving star encoding.
+  // Losing the background invalidates pre-fill, not the surviving star encoding.
   return items.some(l=>l.id===pair.starID)&&(starID!=null || items.some(l=>l.id===pair.backgroundID))?pair:null;
 }
 function starRelation(doc,layer) {
@@ -37,22 +37,16 @@ function starRelation(doc,layer) {
   const encoding=host.starEncoding(doc,layer);
   return {encoding,mode:encoding==='gray'?'linearLight':doc.bitsPerChannel===host.constants.BitsPerChannelType.THIRTYTWO?'linearDodge':'screen',known:false};
 }
-function separationShortcut(action) {
-  const expected=docID;
-  return run(()=>{
-    const doc=workingDocument();
-    if(doc.id!==expected) throw new Error('当前文档已切换，请在源照片上重新操作。');
-    const pair=separationPair(doc);
-    if(!pair) throw new Error('刚分离的图层已删除、文档已变化或本会话没有记录，请手动选择。');
-    return action(doc,pair);
-  },false,true);
-}
-function useSeparation(doc,pair) {
-  refresh();
-  for(const [id,layerID] of [['processSource',pair.starID],['processBackground',pair.backgroundID]])
-    $(id).selectedIndex=pickerValues[id].findIndex(item=>item.value===layerID);
-  $('processRelation').selectedIndex=0;
-  refreshBlendModes(doc,true);showPage('process');
+function suggestPair(doc) {
+  if(value('processSource')!=null || value('processBackground')!=null || processUI?.previewDocumentID()!=null) return;
+  const pair=separationPair(doc);
+  if(!pair) return;
+  updatingPickers=true;
+  try {
+    for(const [id,layerID] of [['processSource',pair.starID],['processBackground',pair.backgroundID]])
+      $(id).selectedIndex=pickerValues[id].findIndex(item=>item.value===layerID);
+    $('processRelation').selectedIndex=0;
+  } finally {updatingPickers=false;}
 }
 
 function inputState() {
@@ -142,6 +136,8 @@ function selectedLayer(id) {
 }
 function previewSource(id) {
   if(id==null) return;
+  const starSource=processUI?.previewSourceFor?.(id);
+  if(starSource!=null) return starSource;
   for(const ui of [frameUI,processUI,detailUI,backgroundUI,stretchUI,colorUI,denoiseUI])
     if(ui?.previewDocumentID()===id) return ui.previewSourceID();
   return residualUI?.previewSourceID(id);
@@ -150,6 +146,10 @@ function isPreview(id) { return previewSource(id)!=null; }
 function sourceDocument() {
   const active=host.app.activeDocument;
   const source=processUI?.isModalBusy()?docID:previewSource(active?.id);
+  // A panel reload can leave behind an unsaved tab from a previous session.
+  // A recognizable name can block unsafe input, never establish ownership.
+  if(source==null && active && /^星点加工预览(?:$| · )/.test(active.title) && !active.path &&
+     active.layers.some(l=>['原星点预览','星点预览','背景预览'].includes(l.name))) return null;
   return source==null?active:host.app.documents.find(d=>d.id===source);
 }
 function workingDocument() {
@@ -162,13 +162,15 @@ function refresh(followActive=false) {
   const previous=doc.id===docID;
   layerList=host.layers(doc); docID=doc.id;
   const options=layerList.map(x=>({label:x.name, value:x.id}));
+  const inputs=processUI?.confirmedInputs?.(doc.id);
   for (const id of ['source','processSource','processBackground','backgroundSource','residualOriginal','residualModel']) {
-    const old=previous?value(id):null;
+    const old=inputs && (id==='processSource' || id==='processBackground')?inputs[id]:previous?value(id):null;
     if(id==='source') {
       const active=doc.activeLayers[0]?.id;
       choose(id,options,followActive?active:options.some(x=>x.value===old)?old:active);
     } else choose(id,[{label:id==='processBackground'?'不使用背景图层':id==='backgroundSource'?'选择照片或背景图层':id==='residualOriginal'?'选择分离前原图':id==='residualModel'?'未提供模型参考':'选择星点图层',value:null},...options],options.some(x=>x.value===old)?old:null);
   }
+  if(currentPage==='process' && !previous) suggestPair(doc);
   refreshBlendModes(doc);
   frameUI?.updateLayers(doc);
   $('documentName').textContent=doc.title+' · '+doc.width+' × '+doc.height;
@@ -195,7 +197,7 @@ function refreshBlendModes(doc,restore=false) {
   $('processEncodingHint').textContent=encoding==='gray'
     ? '灰底修正星点使用线性光。加工只调整正星点，负差值保留；请保留来源图层的线性光模式。'
     : encoding==='signed'?'32 位浮点保留负差值；修正星点建议使用线性减淡（添加）。':'';
-  $('processPairHint').textContent=source?(relation.known?'已确认分离关系；可恢复匹配混合。':'外来星点来源关系未知；可在高级选项中指定滤色、相加或灰底修正。')+' 仍可手动选择其他星点和背景。':'手动选择星点与可选背景，或显式使用刚分离的结果。';
+  $('processPairHint').textContent=source?(relation.known?'已确认分离关系。':'外来星点请在这里确认分离关系。'):'可以只选星点，也可配合无星背景。';
 }
 function snapshot() {
   const source=sourceDocument();
@@ -209,8 +211,7 @@ function snapshot() {
 }
 function updateActions() {
   inputState();
-  const doc=host.app.documents.find(d=>d.id===docID),pair=doc?separationPair(doc):null;
-  for(const id of ['useSeparation','useLastSeparation','viewStarless']) $(id).disabled=busy || !pair;
+  const doc=host.app.documents.find(d=>d.id===docID);
   $('restoreMatchedBlend').disabled=busy || value('processSource')==null;
   $('extract').disabled=extraction?extraction.canceled:busy || !layerList.length;
   $('acceptModelLicense').disabled=busy || !modelInfo?.license_sha256;
@@ -244,7 +245,9 @@ function syncLayers() {
       docID=null; layerList=[];
       frameUI?.updateLayers(null);
       for (const id of ['source','processSource','processBackground','backgroundSource','residualOriginal','residualModel']) choose(id,[],null);
-      $('documentName').textContent='未打开照片'; if(!['stack','prepare','stretch'].includes(currentPage)) status('请先打开一张照片。');
+      const orphan=!!host.app.activeDocument;
+      $('documentName').textContent=orphan?'请切回源照片':'未打开照片';
+      if(!['stack','prepare','stretch'].includes(currentPage)) status(orphan?'此预览没有可用的源照片，请切回原文档。':'请先打开一张照片。');
       $('processBlendHint').textContent='请选择星点图层；匹配混合依据本会话记录或手动确认的分离关系。';
       if(processUI) processUI.sync(next,old);
       if(backgroundUI) backgroundUI.sync(next,old);
@@ -314,7 +317,11 @@ function showPage(page) {
   if(page==='prepare') status('选择未拉伸的 Star Studio 32位线性TIFF母版，先检查范围，再创建独立副本。');
   if(page==='stretch') status('选择原线性TIFF母版或T4副本，建议参数后仅预览；保存并应用是独立操作。');
   if(page==='separate') status('选择已显影的源图层，分离星点与背景。');
-  if(page==='process') status('选择星点和可选背景，在 Photoshop 中自动预览。');
+  if(page==='process') {
+    const doc=host.app.documents.find(d=>d.id===docID);
+    if(doc) {suggestPair(doc);refreshBlendModes(doc);}
+    status(processUI?.previewDocumentID()?'调整参数会更新已有预览。':'确认星点与可选背景后，点击「开始预览」。');
+  }
   if(page==='background') status('选择可见的无星底图，预览后再应用。');
   processUI?.pageChanged();
 }
@@ -497,7 +504,7 @@ async function extract(expectedDoc=docID,expectedLayer=value('source')) {
   documentSnapshot=snapshot();
   const timings=result.timings || {};
   const format=x=>Number(x || 0).toFixed(1)+'秒';
-  status('分离完成 · '+result.provider+' · 总计 '+format((Date.now()-started)/1000)+'（读取 '+format(readSeconds)+'，引擎 '+format(timings.engineSeconds)+'，写回 '+format((Date.now()-writeStarted)/1000)+'）。可点击「使用刚分离的星点与背景」，或继续手动选层。');
+  status('分离完成 · '+result.provider+' · 总计 '+format((Date.now()-started)/1000)+'（读取 '+format(readSeconds)+'，引擎 '+format(timings.engineSeconds)+'，写回 '+format((Date.now()-writeStarted)/1000)+'）。进入「星点加工」确认图层，再开始预览。');
   console.log('星点分离耗时',JSON.stringify({...timings,uploadSeconds:readSeconds,writeSeconds:(Date.now()-writeStarted)/1000,totalSeconds:(Date.now()-started)/1000}));
 }
 for (const id of ['decomposition','stride']) $(id).selectedIndex=0;
@@ -509,8 +516,6 @@ $('processRelationOptions').addEventListener('click',()=>{
   $('processRelationOptions').setAttribute('aria-expanded',String(opened));
   $('processRelationOptions').textContent='高级混合与分离关系 '+(opened?'▴':'▾');
 });
-$('useSeparation').addEventListener('click',()=>separationShortcut(useSeparation));
-$('useLastSeparation').addEventListener('click',()=>separationShortcut(useSeparation));
 $('restoreMatchedBlend').addEventListener('click',()=>{
   try {
     const {doc,layer}=selectedLayer('processSource');
@@ -521,11 +526,6 @@ $('restoreMatchedBlend').addEventListener('click',()=>{
 $('processRelation').addEventListener('change',()=>{
   try {refreshBlendModes(workingDocument(),true);processUI.pageChanged();} catch(e) {status(e.message,true);}
 });
-$('viewStarless').addEventListener('click',()=>separationShortcut(async(doc,pair)=>{
-  const items=host.layers(doc);
-  await processUI.viewBackground(doc,items.find(l=>l.id===pair.backgroundID).layer,items.find(l=>l.id===pair.starID).layer);
-  status('正在查看无星背景；其他未选择的图层保留原可见性。');
-}));
 for(const [key,label] of [['start','照片信息与使用提示'],['linear','线性母版工具'],['backgroundAdvanced','背景渐变校正']]) {
   $(key+'Options').addEventListener('click',()=>{
     const expanded=!$(key+'Settings').classList.contains('expanded');

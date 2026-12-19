@@ -39,7 +39,7 @@ function panel(options={}) {
   const storage={getDataFolder:async()=>({getEntries:async()=>options.fresh?[]:[settings],createFile:async()=>settings}),
     getFileForOpening:async()=>{if(h.fileGate)await h.fileGate;return h.chosenFile;}};
   const processUI={updateActions(){},serviceSession:id=>{h.session=id;},pause:async()=>{calls.pause++;},resume:()=>{calls.resume++;},
-    viewBackground:async doc=>{h.viewed=doc.id;},
+    confirmedInputs:id=>id===h.pair?.docID?h.pair:null,previewSourceFor:id=>h.previewSources?.get(id),
     isModalBusy:()=>h.modalBusy,previewDocumentID:()=>h.previewID,previewSourceID:()=>h.previewSource??h.doc.id,pageChanged:()=>{calls.pages++;},
     forgetClosedPreview(){h.previewChecks=(h.previewChecks||0)+1;},
     sync:(next,old)=>calls.sync.push({next:plain(next),old:plain(old)})};
@@ -413,6 +413,31 @@ test('Save As refreshes the source title without a history change even when the 
   assert.equal(h.processOptions.selectedLayer('processSource').doc,h.doc);
 });
 
+test('a leftover preview from an earlier panel session must not become a new photo',async()=>{
+  const h=panel();await h.settle();await h.emit('processTab');
+  const tab={...h.doc,id:91,title:'星点加工预览 · night.tif',
+    layers:[{id:11,name:'星点预览'},{id:12,name:'背景预览'}]};
+  h.host.app.documents.push(tab);h.host.app.activeDocument=tab;await h.tick(800);
+  assert.equal(h.get('processSource').menu.children.length,0);
+  assert.throws(()=>h.processOptions.selectedLayer('processSource'),/源照片/);
+  h.host.app.activeDocument=h.doc;await h.tick(800);
+  assert.equal(h.get('processSource').menu.children.length,2);
+});
+
+test('returning to an edited preview never offers its internal fast layers as sources',async()=>{
+  const h=panel();await h.settle();
+  h.doc.layers.push({id:12,name:'Sky'});h.doc.activeHistoryState.id++;
+  h.pair={docID:7,processSource:11,processBackground:12};
+  await h.emit('processTab');await h.tick(800);
+  const old={...h.doc,id:88,title:'previous preview',layers:[{id:11,name:'缩星快速预览 / 缩星 · 强'}]};
+  h.host.app.documents.push(old);h.previewID=89;h.previewSources=new Map([[88,7]]);
+  h.get('processSource').selectedIndex=0;h.get('processBackground').selectedIndex=0;
+  h.host.app.activeDocument=old;await h.tick(800);
+  assert.equal(h.processOptions.selectedLayer('processSource').doc,h.doc);
+  assert.equal(h.processOptions.selectedLayer('processBackground').layer.name,'Sky');
+  assert.ok(!h.get('processSource').menu.children.some(item=>item.textContent.includes('快速预览')));
+});
+
 test('the layer timer follows source edits while an active preview keeps the source document selected',async()=>{
   const h=panel();await h.settle();
   const added={id:12,name:'New stars'};h.doc.layers.push(added);h.doc.activeLayers=[added];h.doc.activeHistoryState.id++;
@@ -535,25 +560,22 @@ test('switching developed documents during startup cannot redirect extraction',a
   assert.equal(h.calls.uploads,0);assert.match(h.get('status').textContent,/分离来源/);
 });
 
-test('separation shortcuts stay local and never use another photo with its own valid pair',async()=>{
+test('separation pre-fills only its own verified pair on tab entry, without another action or background copy',async()=>{
   const h=panel({saved:{executable:'D:\\engine\\starnet2.exe',acceptedLicenses:['revision-1']}});await h.settle();
   const other={...h.doc,id:8,title:'Night two',layers:h.doc.layers.slice(),activeHistoryState:{id:1}};
   h.host.app.documents.push(other);
-  for(const doc of [other,h.doc]) {
-    h.host.app.activeDocument=doc;await h.tick(800);
-    h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');await h.emit('extract');
-    assert.equal(h.get('viewStarless').disabled,false);
-  }
+  h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');await h.emit('extract');
   const requests=h.calls.requests.length;
-  for(const shortcut of ['viewStarless','useSeparation','useLastSeparation']) {
-    const pending=h.emit(shortcut);h.host.app.activeDocument=other;await pending;
-    assert.equal(h.viewed,undefined);
-    assert.equal(h.processOptions.value('processSource'),null);
-    assert.match(h.get('status').textContent,/文档已切换/);
-    h.host.app.activeDocument=h.doc;await h.tick(800);
-  }
-  await h.emit('viewStarless');assert.equal(h.viewed,h.doc.id);
-  await h.emit('useSeparation');
+  assert.doesNotMatch(fs.readFileSync('plugin/index.html','utf8'),/viewStarless|useSeparation|useLastSeparation/);
+  assert.equal(h.processOptions.value('processSource'),null);
+  await h.emit('processTab');
+  assert.equal(h.processOptions.value('processSource'),h.doc.layers[0].id);
+  assert.equal(h.processOptions.value('processBackground'),h.doc.layers[1].id);
+  assert.equal(h.doc.layers.length,3);
+  h.host.app.activeDocument=other;await h.tick(800);
+  assert.equal(h.processOptions.value('processSource'),null);
+  assert.equal(h.processOptions.value('processBackground'),null);
+  h.host.app.activeDocument=h.doc;await h.tick(800);
   assert.equal(h.processOptions.value('processSource'),h.doc.layers[0].id);
   assert.equal(h.calls.requests.length,requests);
 });
@@ -572,7 +594,7 @@ for(const done of [false,true])test('cancel extraction before Photoshop writes e
   assert.deepEqual(deleted,['/jobs/extract-job','/images/input',...(done?['/images/bg','/images/stars']:[])]);
   assert.equal(h.doc.layers.length,1);assert.match(h.get('status').textContent,/已取消/);
   assert.equal(h.get('extract').textContent,'执行星点分离');assert.equal(h.get('extract').disabled,false);
-  assert.equal(h.get('useSeparation').disabled,true);
+  assert.equal(h.processOptions.value('processSource'),null);
   h.jobState=null;await h.emit('extract');
   assert.equal(h.doc.layers.length,3);assert.match(h.get('status').textContent,/分离完成/);
 });
@@ -586,18 +608,18 @@ test('startup timeout reports the failure and releases the panel',async()=>{
 });
 
 for(const [size,preserve,add,blend,encoding] of [[16,false,false,'screen','black'],[16,false,true,'linearDodge','black'],[16,true,false,'linearLight','gray'],[32,false,false,'linearDodge','signed'],[32,true,false,'linearDodge','signed']]) {
-  test(`${size}-bit ${preserve?'model correction':add?'additive':'default'} pairs require explicit use and restore their actual relation after renaming`,async()=>{
+  test(`${size}-bit ${preserve?'model correction':add?'additive':'default'} pairs pre-fill on the processing tab and restore their actual relation after renaming`,async()=>{
     const h=panel({saved:{executable:'D:\\engine\\starnet2.exe',acceptedLicenses:['revision-1']}});await h.settle();
     h.doc.bitsPerChannel=size;h.doc.activeHistoryState.id++;await h.tick(800);
     h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');
     h.get('preserveModelBackground').checked=preserve;h.get('decomposition').selectedIndex=add?1:0;
     await h.emit('extract');
     assert.match(h.get('status').textContent,/分离完成/);
-    assert.equal(h.processOptions.value('processSource'),null);assert.equal(h.get('useSeparation').disabled,false);
+    assert.equal(h.processOptions.value('processSource'),null);
     const stars=h.doc.layers.find(layer=>layer.name.endsWith('_starmask')),background=h.doc.layers.find(layer=>layer.name.endsWith('_starless'));
     assert.equal(stars.blendMode,blend);
     stars.name='Renamed editable stars';background.name='Renamed background';await h.tick(800);
-    await h.emit('useSeparation');
+    await h.emit('processTab');
     assert.equal(h.processOptions.value('processSource'),stars.id);assert.equal(h.processOptions.value('processBackground'),background.id);
     assert.equal(h.processOptions.value('processBlend'),blend);assert.equal(h.processOptions.starEncoding(h.doc,stars),encoding);
     assert.match(h.get('processBlendHint').textContent,/与分离关系匹配/);
@@ -612,9 +634,9 @@ for(const [size,preserve,add,blend,encoding] of [[16,false,false,'screen','black
     h.processOptions.useActive('processSource');await h.tick(800);
     assert.equal(h.processOptions.value('processSource'),11,'Synchronization must preserve a manual source choice');
     h.doc.layers=h.doc.layers.filter(layer=>layer.id!==background.id);h.doc.activeHistoryState.id++;await h.tick(800);
-    assert.equal(h.get('useLastSeparation').disabled,true);
+    assert.equal(h.processOptions.value('processBackground'),null);
     assert.equal(h.processOptions.starEncoding(h.doc,stars),encoding,'Deleting the partner must not erase a known star encoding');
-    await h.emit('useLastSeparation');assert.match(h.get('status').textContent,/请手动选择/);
+    await h.emit('separateTab');await h.emit('processTab');
     assert.equal(h.processOptions.value('processSource'),11);
   });
 }
