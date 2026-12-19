@@ -36,6 +36,14 @@ def panel(dest, qa=None):
     return spec['version']
 
 
+def candidate_guide(version, qa=None):
+    guide = (ROOT/'docs/CANDIDATE.md').read_text(encoding='utf8').replace('本包版本号', version)
+    if qa:
+        guide = guide.replace('Star Studio 试用版', f'Star Studio QA {qa}').replace('标准 RC', '独立 QA 版')
+        guide = guide.replace('18765', '18766').replace(PANEL_ID, f'local.astro.starstudioqa{qa}')
+    return guide
+
+
 def licenses(stage, sources):
     import rawpy
     folder = stage/'licenses'
@@ -112,11 +120,7 @@ def main():
         shutil.copytree(build/'frozen/StarStudioBridge', stage/'runtime')
         compile_cs('BridgeLauncher.cs', stage/'tools/StarStudioLauncher.exe')
         licenses(stage, args.sources)
-        guide = (ROOT/'docs/CANDIDATE.md').read_text(encoding='utf8')
-        if qa:
-            guide = guide.replace('Star Studio 试用版', f'Star Studio QA {qa}').replace('18765', '18766')
-            guide = guide.replace(PANEL_ID, f'local.astro.starstudioqa{qa}')
-        (stage/'使用说明.md').write_text(guide, encoding='utf8')
+        (stage/'使用说明.md').write_text(candidate_guide(version, qa), encoding='utf8')
         for guide in ('AGENT_GUIDE.md', 'CLI_REFERENCE.md', 'WORKFLOW_SCHEMA.md'):
             shutil.copy2(ROOT/'docs'/guide, stage/guide)
         (stage/'examples/workflows').mkdir(parents=True)

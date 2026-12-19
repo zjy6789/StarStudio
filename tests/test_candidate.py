@@ -11,6 +11,15 @@ from tools.build_candidate import panel
 from tools.candidate_entry import CCX, PANEL_ID, URL, prepare
 
 
+@pytest.mark.parametrize('qa, name, port', [(None, 'Star Studio 试用版', 18765), (33, 'Star Studio QA 33', 18766)])
+def test_guide_identifies_the_expected_live_version_before_a_trial_upgrade(qa, name, port):
+    text = build_candidate.candidate_guide('0.99.42', qa)
+    assert text.index('关闭旧') < text.index('安装试用面板.cmd')
+    assert name in text and f'共用端口 {port}' in text
+    assert '面板与后台 0.99.42' in text and '后台启动中' in text
+    assert '两个版本是否一致' not in text
+
+
 def test_prepare_is_side_by_side_and_does_not_emit_a_daily_config(tmp_path):
     directory = tmp_path/'plugin'
     version = panel(directory)
