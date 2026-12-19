@@ -10,7 +10,7 @@ function element() {
   return {selectedIndex:0,checked:false,value:'',style:{},parentElement:{style:{}},
     classList:{add:n=>names.add(n),remove:n=>names.delete(n),contains:n=>names.has(n),
       toggle:(n,on)=>on?names.add(n):names.delete(n)},
-    querySelector:()=>element(),appendChild(){},setAttribute(){},listeners,
+    querySelector:()=>element(),appendChild(){},setAttribute(){},removeAttribute(){},listeners,
     addEventListener(n,f){if(!listeners.has(n))listeners.set(n,[]);listeners.get(n).push(f);}};
 }
 function get(id) {
