@@ -191,13 +191,14 @@ function changePhoto(doc) {
   if(docID!=null && host.app.documents.some(d=>d.id===docID)) {
     photoChoices.set(docID,{format:photoFormat,processSource:value('processSource'),processBackground:value('processBackground'),
       backgroundSource:value('backgroundSource'),relation:$('processRelation').selectedIndex,blend:value('processBlend'),
-      skyTrail,suggestedPair});
+      skyTrail,suggestedPair,stars:processUI?.photoSettings()});
   }
   const saved=photoChoices.get(doc?.id);
   photoChoices.delete(doc?.id);
   const choices=saved && saved.format===formatOf(doc)?saved:null;
   skyTrail=choices?.skyTrail || [];
   suggestedPair=choices?.suggestedPair || null;
+  if(docID!=null || saved) processUI?.changePhoto(choices?.stars);
   return choices;
 }
 function formatOf(doc) {return [doc.width,doc.height,doc.bitsPerChannel,doc.mode].join(':');}

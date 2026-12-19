@@ -192,6 +192,66 @@ test('Spectrum thumb steps preserve min, max, negative and fractional parameter 
   assert.equal(Number(h.elements.get('process_glow_color').value),1.5);
 });
 
+test('photo recipes keep exact effect values and output choices but leave previews unconfirmed',async()=>{
+  const h=processingHarness();
+  h.emit('processNatural','click');
+  h.emit('process_reduction_strength','blur','0.3275');
+  h.emit('process_reduction_dim','change','0.67');
+  h.elements.get('processSplitGlow').checked=true;
+  h.elements.get('process_glow_adaptive').checked=false;
+  h.emit('process_glow_adaptive','change');
+  h.emit('process_glow_radius','change','25');
+  const recipe=h.ui.photoSettings();
+  h.ui.changePhoto();
+  assert.equal(h.elements.get('reductionEnabled').checked,false);
+  assert.equal(h.elements.get('processSplitGlow').checked,false);
+  assert.equal(h.elements.get('process_glow_adaptive').checked,true);
+  h.emit('processSoft','click');
+  h.elements.get('processOriginal').checked=true;
+  h.elements.get('processSelection').checked=true;
+  h.ui.changePhoto(recipe);await h.tick(180);
+  assert.deepEqual(h.ui.photoSettings(),recipe);
+  assert.equal(h.elements.get('process_reduction_strength').value,'0.3275');
+  assert.equal(h.elements.get('process_reduction_dim').value,'0.67');
+  assert.equal(h.elements.get('process_glow_radius').value,'25');
+  assert.equal(h.elements.get('rowGlow_selection').classList.contains('collapsed'),true);
+  for(const id of ['glowEnabled','processSelection','processOriginal'])assert.equal(h.elements.get(id).checked,false,id);
+  assert.match(h.elements.get('processSettingsHint').textContent,/缩星 0.3275/);
+  assert.equal(h.calls.native.length,0);assert.equal(h.calls.uploads.length,0);
+  h.emit('process_reduction_strength_range','change');
+  h.start();await h.tick(180);
+  assert.equal(h.calls.jobs[0].request.settings.reduction.strength,.3275);
+});
+
+test('changing photos cancels old pixels even on another page but preserves an edited tab',async()=>{
+  for(const edited of [false,true]){
+    let page='process';
+    const h=processingHarness({currentPage:()=>page});
+    h.cancelDelayed=true;await h.enableGlow();
+    const tab=h.host.app.documents.find(d=>d.id===90);
+    tab.edited=edited;
+    const recipe=h.ui.photoSettings();
+    page='background';h.ui.pageChanged();
+    h.host.app.activeDocument={id:91};
+    h.host.app.documents.push(h.host.app.activeDocument);
+    h.ui.changePhoto();await h.flush();
+    assert.equal(h.ui.confirmedInputs(7),null);
+    assert.equal(h.ui.previewDocumentID(),undefined);
+    assert.equal(h.host.app.documents.includes(tab),edited);
+    assert.equal(h.host.app.activeDocument.id,91);
+    if(edited) assert.equal(h.ui.previewSourceFor(tab.id),7);
+    assert.equal(h.jobs.get('job1').cancel,true);
+    h.finish('job1');await h.tick(150);
+    assert.deepEqual(h.calls.unsafeDeletes,[]);assert.equal(h.images.size,0);
+    h.ui.changePhoto(recipe);
+    page='process';h.ui.pageChanged();await h.tick(180);
+    assert.equal(h.calls.jobs.length,1);
+    assert.equal(h.elements.get('processExecute').disabled,true);
+    assert.equal(h.elements.get('processStart').disabled,false);
+    assert.equal(h.ui.confirmedInputs(7),null);
+  }
+});
+
 test('a typed off-step value survives focus loss, preview, document switches and a split-layer apply',async()=>{
   let page='process';
   const h=processingHarness({currentPage:()=>page}),id='process_reduction_strength';

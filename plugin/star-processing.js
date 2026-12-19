@@ -552,16 +552,18 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     for(const key of ['selection','color','lower','upper','softness'])
       $('rowGlow_'+key).classList.toggle('collapsed',['selection','color'].includes(key)!==adaptive);
   }
-  function defaults() {
+  function defaults(saved) {
     for(const [name,,,specs] of tools) {
-      $(name+'Enabled').checked=false;
+      const tool=saved?.options[name];
+      $(name+'Enabled').checked=!!tool?.enabled;
       for(const [key,,,,,defaultValue] of specs) {
-        if(key==='adaptive') $('process_glow_adaptive').checked=!!defaultValue;
-        else setNumber('process_'+name+'_'+key,defaultValue);
+        const value=tool?.[key] ?? defaultValue;
+        if(key==='adaptive') $('process_glow_adaptive').checked=!!value;
+        else setNumber('process_'+name+'_'+key,value);
       }
     }
     glowMode();
-    curvePlot([0,1]);$('processOriginal').checked=false;$('processSplitGlow').checked=false;$('processSelection').checked=false;
+    curvePlot([0,1]);$('processOriginal').checked=false;$('processSplitGlow').checked=!!saved?.splitGlow;$('processSelection').checked=false;
   }
   function reset() {defaults();schedule();}
   function preset(name) {
@@ -675,6 +677,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(!modalBusy) for(const id of previewSources.keys())
       if(!host.app.documents.some(d=>d.id===id))previewSources.delete(id);
     if(!previewState || modalBusy || adoptingJob || host.app.documents.some(d=>d.id===previewState.docID)) return;
+    endPreview();
+  }
+  function endPreview() {
     ++compositionVersion;compositionKey=null;pendingResultKey=null;
     previewState=null;confirmed=null;displayed=null;desired=null;warming=null;quickPending=null;
     selectionError=null;compositionError=null;
@@ -684,6 +689,23 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const release=()=>{if(!desired && !applyTarget && !worker) clearImages();};
     if(worker) worker.then(release,release);
     else release();
+  }
+  function changePhoto(saved) {
+    // Recall controls only. Jobs, comparison toggles and permission to write
+    // always belong to the previous preview, even when layer IDs coincide.
+    const old=previewState;
+    if(old || desired || confirmed || selectionError || meta || worker) {
+      endPreview();
+      if(old) native(()=>closeOwned(old)).catch(()=>{});
+    }
+    defaults(saved);
+    settingsHint();previewHint();
+  }
+  async function closeOwned(state) {
+    const doc=host.app.documents.find(d=>d.id===state.docID);
+    if(doc) await host.core.executeAsModal(async()=>{
+      if((!desired || previewState!==state) && host.ownsStarPreview(state,doc)) await doc.closeWithoutSaving();
+    },{commandName:'关闭星点加工预览'});
   }
   function previewFailed() {
     return !!(desired && !selectionError && (compositionError || failedKey===desired.key));
@@ -885,10 +907,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       await clearImages();
       await native(async()=>{
         if(desired || !previewState) return;
-        const doc=host.app.documents.find(d=>d.id===previewState.docID);
-        if(doc) await host.core.executeAsModal(async()=>{
-          if(!desired && host.ownsStarPreview(previewState,doc)) await doc.closeWithoutSaving();
-        },{commandName:'关闭星点加工预览'});
+        await closeOwned(previewState);
         previewState=null;compositionKey=null;displayed=null;previewHint();
       });
     }
@@ -967,6 +986,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   },true));
   reset();updateActions();
   return {updateActions,forgetClosedPreview,previewDocumentID:()=>previewState?.docID,previewSourceID:()=>previewState?.sourceDocID,isModalBusy:()=>modalBusy,
+    photoSettings:()=>({options:settings(),splitGlow:$('processSplitGlow').checked}),changePhoto,
     confirmedInputs(id,layers) {
       if(id!==confirmed?.docID) return null;
       const latest=confirmed.restoreSky ?? confirmed.processBackground;

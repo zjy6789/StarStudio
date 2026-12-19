@@ -39,6 +39,7 @@ function panel(options={}) {
   const storage={getDataFolder:async()=>({getEntries:async()=>options.fresh?[]:[settings],createFile:async()=>settings}),
     getFileForOpening:async()=>{if(h.fileGate)await h.fileGate;return h.chosenFile;}};
   const processUI={updateActions(){},serviceSession:id=>{h.session=id;},pause:async()=>{calls.pause++;},resume:()=>{calls.resume++;},
+    photoSettings:()=>h.starSettings,changePhoto:saved=>{h.starSettings=saved;},
     ownsPreview:(tab,doc)=>tab?.id===h.previewID && doc.id===(h.previewSource??h.doc.id) && !tab.changed,
     cloudApplied:(doc,layer)=>doc.id===h.doc.id && layer.id===h.skyCopyID,
     confirmedInputs:id=>id===h.pair?.docID?h.pair:null,previewSourceFor:id=>h.previewSources?.get(id),
@@ -669,10 +670,13 @@ test('returning to an open project restores star, sky and blend by ID, not docum
   h.get('processRelation').selectedIndex=3;await h.emit('processRelation','change');
   h.processOptions.refresh(h.doc,sky,copy);
   const first=inputs();
+  h.starSettings={strength:.35,glow:false};
   assert.deepEqual(first,[11,12,13,3,'linearLight']);
   const reads=h.calls.requests.length;
   h.host.app.activeDocument=second;await h.tick(800);
   assert.deepEqual(inputs(),[null,null,null,0,'screen']);
+  assert.equal(h.starSettings,undefined);
+  h.starSettings={strength:0,glow:true};
   h.get('processSource').selectedIndex=3;h.get('processBackground').selectedIndex=1;
   h.get('backgroundSource').selectedIndex=2;await h.emit('backgroundSource','change');
   h.processOptions.refreshBlendModes();
@@ -682,8 +686,10 @@ test('returning to an open project restores star, sky and blend by ID, not docum
   h.doc.layers.reverse();h.doc.title='另存.psd';
   h.host.app.activeDocument=h.doc;await h.tick(800);
   assert.deepEqual(inputs(),first);
+  assert.deepEqual(h.starSettings,{strength:.35,glow:false});
   h.host.app.activeDocument=second;await h.tick(800);
   assert.deepEqual(inputs(),other);
+  assert.deepEqual(h.starSettings,{strength:0,glow:true});
   assert.equal(h.calls.requests.length,reads);assert.equal(h.calls.uploads,0);
 });
 
