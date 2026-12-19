@@ -56,6 +56,10 @@ def generate(fixtures, output):
     source=(ROOT/'tools/field_host.psjs').read_text(encoding='utf8')
     for name in ('host','framing','sky-detail'):
         source=source.replace('/* '+name+' */',(ROOT/'plugin'/(name+'.js')).read_text(encoding='utf8'))
+    panel=(ROOT/'plugin/main.js').read_text(encoding='utf8')
+    start=panel.index('async function extract(')
+    end=panel.index("\nfor (const id of ['decomposition','stride'])", start)
+    source=source.replace('/* extract */', panel[start:end])
     source=source.replace('/* root */null',json.dumps('file:/'+output.resolve().as_posix(),ensure_ascii=False))
     (output/'field.psjs').write_text(source,encoding='utf8')
 

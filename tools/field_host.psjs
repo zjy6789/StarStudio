@@ -46,6 +46,22 @@ function diff(a,b) {
   for(let i=0;i<a.length;i++)max=Math.max(max,Math.abs(a[i]-b[i]));
   return max;
 }
+async function separation(doc,layer,read) {
+  const docID=doc.id,photoStages=new Map([[doc.id,'developed']]),layerPairs=new Map();
+  const modelExecutable=()=>true,modelState=noop,$=control,selectedLayer=()=>({doc,layer});
+  const report=noop,status=noop,refresh=noop,snapshot=noop,updateActions=noop;
+  const value=id=>id==='source'?layer.id:0;
+  let modelInfo,documentSnapshot;
+  const job=async()=>({background:'enhanced',stars:'input',provider:'fixture'});
+  async function api(path,body,binary,method) {
+    if(path==='/starnet-info')return {installation:{ready:true},modern:false};
+    const response=await read(path,body,binary,method);
+    return binary?Float32Array.from(new Uint16Array(response),v=>v/65535).buffer:response;
+  }
+  /* extract */
+  await extract();
+  return layerPairs.get(doc.id)[0];
+}
 async function main(){
   check(!app.documents.length,'empty workspace');
   await step('input');
@@ -66,6 +82,27 @@ async function main(){
     return disk[key].slice(y*stride,(y+rows)*stride);
   }
   const sky=doc.layers[0],original=await capture(doc,sky.id);
+  await step('separation');
+  const edited=await sky.duplicate(doc);
+  edited.name='Developed copy';
+  doc.activeLayers=[edited];
+  const origin=doc.activeHistoryState;
+  const pair=await separation(doc,edited,api);
+  const lookup=id=>doc.layers.find(l=>l.id===id);
+  check(pair.sourceID===edited.id && lookup(pair.backgroundID).name==='Developed copy_starless' &&
+    lookup(pair.starID).name==='Developed copy_starmask' && !lookup(pair.starID).visible,'separation pair');
+  check(!diff(await capture(doc,edited.id),original) && diff(await capture(doc),original)>1,'separation source retained');
+  check(doc.historyStates.length-doc.historyStates.findIndex(x=>x.id===origin.id)===2,'separation single history entry');
+  await step('extra background');
+  const temp=await frame.create(doc,pair.backgroundID,pair.starID);
+  owned.add(temp.tabID);
+  const copy=app.documents.find(d=>d.id===temp.tabID);
+  check(copy.layers.length===4 && copy.layers.filter(l=>l.visible).length===2,'hide unselected background');
+  await frame.discard(temp);owned.delete(temp.tabID);
+  doc.activeHistoryState=origin;
+  check(doc.layers.length===2 && !diff(await capture(doc),original),'separation undo');
+  await edited.delete();
+  await step('star editing');
   const stars=await host.transaction(doc,'Field stars',async context=>{
     const layer=await host.write(doc,'input',meta,'stars',api,noop,context,null,[new Uint16Array(disk.input)]);
     host.setStarBlendMode(layer,'screen',doc);return layer;

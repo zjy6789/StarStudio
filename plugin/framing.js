@@ -108,7 +108,6 @@ async function create(source,skyID,landID) {
       try {
         if(doc.selection.bounds) await doc.selection.deselect();
         for(const layer of Array.from(doc.layers)) if(!input.some(i=>i.id===layer.id)) {
-          if(layer.isBackgroundLayer) layer.allLocked=false;
           layer.visible=false;
         }
         sky=await editable(doc,input[0]);land=await editable(doc,input[1]);
