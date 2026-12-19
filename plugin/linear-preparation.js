@@ -88,6 +88,7 @@ function setup({run,api,job,status,onOpened=()=>{},onPrepared=()=>{},isBusy=()=>
     catch(error){$('fitsSummary').textContent='检查未完成：'+error.message;throw error;}
     fitsInfo=info;
     $('fitsSummary').textContent=fitsFile.name+' · '+info.width+' × '+info.height+' · '+(info.color==='mono'?'灰度→中性RGB':info.color==='srgb'?'线性sRGB→线性ProPhoto':'通道按线性ProPhoto解释')
+      +(info.siril?' · 已恢复 PS 行序':'')
       +'\n范围 '+info.stats.min+' … '+info.stats.max+'；负值 '+info.stats.negativeChannels+'，超过1的通道值 '+info.stats.aboveOneChannels
       +'。转float32舍入 '+info.rounding.changedChannels+' 个通道值，最大误差 '+info.rounding.maxAbsError.toExponential(4)+'。临时额外空间约 '+info.temporaryGB+' GiB。';
     status('FITS检查完成；确认线性状态和颜色解释后保存，原文件不变。');

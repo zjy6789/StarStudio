@@ -142,7 +142,7 @@
     <label><input id="fitsRounding" type="checkbox"> 我接受已报告的float32舍入，保留原FITS作为母版</label>
     <label><input id="fitsOpen" type="checkbox" checked> 保存后在Photoshop中打开交接副本</label>
     <button id="fitsImport">保存32位线性交接副本…</button>
-    <div class="muted">保留负值、高光和数组行顺序，不自动上下翻转。全部HDU头卡片与来源哈希写入TIFF描述，WCS仅存档。遇到空值会停止；不填零或自动裁剪。计算期间可用上方「取消」。</div>
+    <div class="muted">保留负值与高光。外来 FITS 保留原行序，Star Studio 的 Siril 母版恢复为 PS 方向。头信息与 WCS 仅存档。遇到空值会停止。</div>
   </div>
 </section>
 <section id="separatePage" class="page" role="tabpanel">

@@ -18,7 +18,7 @@
 
 ## 最小工作流
 
-如从成组 RAW 起步，先 inspect，核对画幅、镜头、曝光和时间。使用 stack 或 ground 的 --dry-run 检查所选组，正式执行后检查 coverageMin、coverageMax、groundResampled 及同名记录中的逐帧配准。默认整组参与，失败不会自动删帧。固定机位的双层示例见 [命令参考](CLI_REFERENCE.md)。请先显影并分离星点，再进入下方流程。
+如从成组 RAW 起步，先 inspect，核对画幅、镜头、曝光和时间。使用 stack 或 ground 的 --dry-run 检查所选组，正式执行后检查 coverageMin、coverageMax、groundResampled 及同名记录中的逐帧配准。默认整组参与，失败不会自动删帧。需要在 Camera Raw 和 Siril 分别继续处理时，使用 `stack --siril`，读取报告的 `siril.file`，避免重复堆栈。固定机位的双层示例见 [命令参考](CLI_REFERENCE.md)。请先显影并分离星点，再进入下方流程。
 
 已有 16 位分离图层时，先分别处理星点和无星背景。以下两条命令互不依赖。用新的输出目录，正式运行前可加 --dry-run。无 ICC 时仅在确认输入的情况下显式使用 --allow-untagged。
 
