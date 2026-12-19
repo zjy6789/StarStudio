@@ -129,6 +129,22 @@ test('optional Siril copy shares the DNG job and never opens the FITS in Photosh
   assert.equal(h.calls.jobs.at(-1).siril,undefined);
 });
 
+test('ground hides Siril output without changing the sky FITS orientation choice',async()=>{
+  const h=panel();await h.select();h.emit('stackAstroGoal');
+  for(const selected of [true,false]) {
+    h.get('stackTarget').selectedIndex=1;h.emit('stackTarget','change');
+    h.result={target:'ground'};await h.execute();
+    assert.equal(h.calls.jobs.at(-1).siril,undefined);
+    assert.equal(h.get('stackAstroGoal').textContent,'32 位 FITS');
+    h.get('stackTarget').selectedIndex=0;h.emit('stackTarget','change');
+    assert.equal(h.get('stackSiril').checked,selected);
+    assert.equal(h.get('stackAstroGoal').textContent,'Siril / FITS');
+    h.result={};await h.execute();
+    assert.equal(h.calls.jobs.at(-1).siril,selected || undefined);
+    h.get('stackSiril').checked=false;
+  }
+});
+
 test('missing Siril confirmation is reported before opening any result',async()=>{
   const h=panel();await h.select();h.emit('stackAstroGoal');
   h.result={siril:null};

@@ -36,6 +36,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     $('groundSummary').textContent=groundSelection?groundSelection.paths.length+' 张独立地景 · 基准 '+groundSelection.name:'默认共用天空素材与基准帧。';
     $('stackFiles').textContent=both?'选择天空照片…':'选择照片…';
     $('stackPurposeLabel').textContent=both?'天空堆栈目的':'堆栈目的';
+    $('stackAstroGoal').textContent=terrain?'32 位 FITS':'Siril / FITS';
     $('skyScene').classList.toggle('stackHidden',terrain);
     $('skyMaskTools').classList.toggle('stackHidden',showGround());
     $('referenceGroundOptions').classList.toggle('stackHidden',both || terrain);
@@ -186,7 +187,6 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     const hidden=target()==='ground' || selected===3;
     $('stackSirilOption').classList.toggle('stackHidden',hidden);
     $('stackSirilLabel').textContent=selected===4?'按 Siril 方向保存（导出与 PS 同向）':'同时保存 Siril 母版（32 位 FITS）';
-    if(hidden)$('stackSiril').checked=false;
     for(const [id,index] of outputs){$(id).classList.toggle('selected',selected===index);$(id).setAttribute('aria-pressed',String(selected===index));}
     const hints=[
       '实际输出：32 位线性浮点 DNG（已去马赛克）。保留母版；Camera Raw 打开后的阶段和位深由显影设置决定。',
