@@ -157,6 +157,48 @@ function processingHarness(setupOverrides={}) {
   return harness;
 }
 
+test('blank or out-of-range edits keep the last exact star setting without a false zero or a new job',async()=>{
+  const h=processingHarness();
+  h.emit('processSource','change',11);
+  h.emit('processNatural','click');
+  const id='process_reduction_strength';
+  h.emit(id,'change','0.3275');
+  await h.tick(180);
+  assert.equal(h.calls.jobs[0].request.settings.reduction.strength,.3275);
+  h.finish('job1');await h.tick(150);
+  // Native range controls may quantize an exact number to their slider step.
+  h.elements.get(id+'_range').value=.33;
+  for(const bad of ['', '  ', 'abc', '-0.5', '1.5']) {
+    h.emit(id,'change',bad);
+    assert.equal(Number(h.elements.get(id).value),.3275);
+    assert.match(h.calls.status.at(-1).message,/缩星强度.*0.*1/);
+    await h.tick(180);
+    assert.equal(h.calls.jobs.length,1);
+  }
+  h.emit(id,'change','0');await h.tick(180);
+  assert.equal(h.calls.jobs.at(-1).request.settings.reduction.strength,0);
+});
+
+test('invalid star edits restore the slider, active preset or reset value even before a source is chosen',()=>{
+  const h=processingHarness(),id='process_glow_strength';
+  for(const [edit,expected] of [[()=>h.emit(id+'_range','input',1.5),1.5],
+      [()=>h.emit('processSoft','click'),.6],[()=>h.emit('processReset','click'),1]]) {
+    edit();h.emit(id,'change','');
+    assert.equal(Number(h.elements.get(id).value),expected);
+    assert.equal(Number(h.elements.get(id+'_range').value),expected);
+  }
+});
+
+test('Apply while a number is temporarily blank keeps the valid value even before change fires',async()=>{
+  const h=processingHarness();
+  h.emit('processSource','change',11);
+  h.emit('processSoft','click');
+  h.elements.get('process_glow_color').value='';
+  await h.emit('processExecute','click');
+  assert.equal(h.calls.jobs[0].request.settings.glow.color,1);
+  assert.equal(h.calls.outputs.length,1);
+});
+
 test('isolated selection suppresses Apply and quick layers, then resumes the real star and background pair',async()=>{
   const h=processingHarness();
   h.values.processBackground=12;

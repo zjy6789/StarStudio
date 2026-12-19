@@ -21,13 +21,23 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const origin=parent?.originID || source.id;
     return {origin,records:applied.filter(record=>record.docID===doc.id && record.originID===origin)};
   }
+  const committed={};
+  function setNumber(id,value,fromSlider=false) {
+    committed[id]=Number(value);
+    $(id).value=value;
+    if(!fromSlider) $(id+'_range').value=value;
+  }
+  function readNumber(id,min,max) {
+    const raw=$(id).value,n=Number(raw);
+    return raw!=null && String(raw).trim()!=='' && n>=min && n<=max?n:null;
+  }
   function settings() {
     const result={};
     for(const [name,,,specs] of tools) {
       result[name]={enabled:$(name+'Enabled').checked};
-      for(const [key] of specs) {
-        const control=$('process_'+name+'_'+key);
-        result[name][key]=Number(key==='adaptive'?control.checked:control.value);
+      for(const [key,,min,max] of specs) {
+        const id='process_'+name+'_'+key;
+        result[name][key]=key==='adaptive'?Number($(id).checked):readNumber(id,min,max) ?? committed[id];
       }
     }
     return result;
@@ -464,7 +474,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       $(name+'Enabled').checked=false;
       for(const [key,,,,,defaultValue] of specs) {
         if(key==='adaptive') $('process_glow_adaptive').checked=!!defaultValue;
-        else for(const suffix of ['', '_range']) $('process_'+name+'_'+key+suffix).value=defaultValue;
+        else setNumber('process_'+name+'_'+key,defaultValue);
       }
     }
     glowMode();
@@ -475,7 +485,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     defaults();
     $(name+'Enabled').checked=true;
     const amount=name==='reduction'?.25:.6;
-    for(const suffix of ['', '_range']) $('process_'+name+'_strength'+suffix).value=amount;
+    setNumber('process_'+name+'_strength',amount);
     expand(name);schedule();
   }
   function expand(name) {
@@ -515,8 +525,16 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       }
       el.innerHTML='<div class="row"><label>'+label+'</label><input id="'+id+'" type="number" class="numeric" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'"></div><input id="'+id+'_range" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'">';
       (primary.includes(key)?basic:advanced).appendChild(el);
-      $(id).addEventListener('change',()=>{$(id+'_range').value=$(id).value;parameterChanged();});
-      $(id+'_range').addEventListener('input',()=>{$(id).value=$(id+'_range').value;parameterChanged(true);});
+      $(id).addEventListener('change',()=>{
+        const n=readNumber(id,min,max);
+        if(n===null) {
+          setNumber(id,committed[id]);
+          status(label+'范围为 '+min+' 到 '+max+'，已恢复为 '+committed[id]+'。',true);
+          return;
+        }
+        setNumber(id,n);parameterChanged();
+      });
+      $(id+'_range').addEventListener('input',()=>{setNumber(id,$(id+'_range').value,true);parameterChanged(true);});
       $(id+'_range').addEventListener('pointerup',released);
     }
     if(name==='glow') {
