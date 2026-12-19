@@ -74,9 +74,11 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     return withSettings({doc,layer,info,history},settings());
   }
   function withSettings(source,options) {
-    const active=Object.entries(options).filter(([,tool])=>tool.enabled);
+    const selectionOnly=!!(options.glow.enabled && options.glow.adaptive && $('processSelection').checked);
+    const active=selectionOnly?['selection',options.glow.selection,options.glow.color]:
+      Object.entries(options).filter(([,tool])=>tool.enabled);
     const key=source.info.sourceKey+':'+source.info.starEncoding+':'+JSON.stringify(active);
-    return {...source,options,key,enabled:active.length>0};
+    return {...source,options,key,enabled:active.length>0,selectionOnly};
   }
   function basisMode(target) {
     const {reduction,glow}=target.options;
@@ -86,7 +88,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     return last?.result.jointBasis && target.options.reduction.enabled && target.options.glow.enabled?'joint':basisMode(target);
   }
   function basisKey(target,mode,unlit=false) {
-    if(!target || !host.readStarBasis) return null;
+    if(!target || target.selectionOnly || !host.readStarBasis) return null;
     mode=mode || previewMode(target);
     const {info,options}=target;
     if(info.size!==16 || info.components!==4 || info.starEncoding!=='black' || info.width*info.height*12>300*1024*1024 ||
@@ -248,6 +250,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if(displayed.composition!==compositionKey) message='正在更新背景与混合；当前仍为上次完成画面。';
     else if($('processOriginal').checked) message='正在查看'+originalName+'：仅绕过星点加工，背景、混合与预览文档保持不变。此勾选只比较，不改变执行参数。';
     else if(!desired.enabled) message='未启用加工，当前显示'+originalName+'。';
+    else if(desired.selectionOnly) message=displayed.key===desired.key?'仅显示将产生辉光的星点。取消勾选可返回合成预览。':'正在更新筛选结果…';
     else if(displayed.key===desired.key) message='全分辨率预览已更新，与当前参数一致。'+(usableBasis(desired,basisKey(desired))?
         (previewState.basis.mode==='joint' && desired.options.glow.enabled?' 缩星与辉光':previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
     else if(displayed.region?.key===desired.key) message='原像素局部预览 · 正在精算全图';
@@ -257,7 +260,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if(displayed.quick===desired.key) message='快速预览'+(displayed.mode==='reduction' && desired.options.glow.enabled?' · 辉光待更新':'')+(failedKey===desired.key?' · 全图计算失败':' · 正在精算全图');
     else if(displayed.quick) message='当前显示上次快速预览，正在更新。';
     else message=(failedKey===desired.key?'当前参数计算失败；':'正在计算新参数；')+(displayed.key?'当前显示上次完成结果。':'当前显示'+originalName+'。');
-    const scope=desired && !selectionError?(value('processBackground')==null?'仅星点 · ':'仅星点与所选背景 · '):'';
+    const scope=desired && !selectionError && !desired.selectionOnly?(value('processBackground')==null?'仅星点 · ':'仅星点与所选背景 · '):'';
     if(last?.key===desired?.key && last?.result.selectedStars!=null && displayed?.key===desired.key && !$('processOriginal').checked)
       message+=' 辉光选中约 '+last.result.selectedStars+' / '+last.result.detectedStars+' 颗。';
     $('processPreviewHint').textContent=scope+message;
@@ -280,11 +283,11 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(paused || isBusy() || selectionError || !desired || currentPage()!=='process') return Promise.resolve();
     const selected=desired,original=$('processOriginal').checked;
     const result=original || !selected.enabled?null:last?.sourceKey===selected.info.sourceKey && last.encoding===selected.info.starEncoding &&
-      (last.key===selected.key || last.presented)?
+      (last.key===selected.key || last.presented && last.selectionOnly===selected.selectionOnly)?
       {...last.result,width:selected.info.width,height:selected.info.height,components:selected.info.components}:null;
     let backdrop;
-    try {backdrop=background();} catch(e) {invalidateSelection(e);return Promise.resolve();}
-    const blend=value('processBlend'),key=JSON.stringify([selected.info.sourceKey,result?.image,backdrop?.layer.id,backdrop?.key,blend]);
+    try {backdrop=selected.selectionOnly?null:background();} catch(e) {invalidateSelection(e);return Promise.resolve();}
+    const blend=selected.selectionOnly?'normal':value('processBlend'),key=JSON.stringify([selected.info.sourceKey,result?.image,backdrop?.layer.id,backdrop?.key,blend]);
     if(key===compositionKey) {previewHint();return nativeQueue;}
     compositionKey=key;compositionError=null;
     const version=++compositionVersion;
@@ -445,6 +448,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   }
   function glowMode() {
     const adaptive=$('process_glow_adaptive').checked;
+    if(!adaptive) $('processSelection').checked=false;
+    $('processSelectionRow').classList.toggle('collapsed',!adaptive);
     for(const key of ['selection','color','lower','upper','softness'])
       $('rowGlow_'+key).classList.toggle('collapsed',['selection','color'].includes(key)!==adaptive);
   }
@@ -457,7 +462,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       }
     }
     glowMode();
-    curvePlot([0,1]);$('processOriginal').checked=false;$('processSplitGlow').checked=false;
+    curvePlot([0,1]);$('processOriginal').checked=false;$('processSplitGlow').checked=false;$('processSelection').checked=false;
   }
   function reset() {defaults();schedule();}
   function preset(name) {
@@ -499,7 +504,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(key==='adaptive') {
         el.innerHTML='<label class="processCompare"><input type="checkbox" id="'+id+'">'+label+'</label>';
         advanced.appendChild(el);
-        $(id).addEventListener('change',()=>{glowMode();parameterChanged();});
+        $(id).addEventListener('change',()=>{glowMode();schedule();});
         continue;
       }
       el.innerHTML='<div class="row"><label>'+label+'</label><input id="'+id+'" type="number" class="numeric" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'"></div><input id="'+id+'_range" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'">';
@@ -509,6 +514,13 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       $(id+'_range').addEventListener('pointerup',released);
     }
     if(name==='glow') {
+      const view=document.createElement('div');view.id='processSelectionRow';
+      view.innerHTML='<label class="processCompare"><input id="processSelection" type="checkbox">查看筛选结果</label>';
+      basic.appendChild(view);
+      $('processSelection').addEventListener('change',()=>{
+        if($('processSelection').checked) $('processOriginal').checked=false;
+        schedule();
+      });
       const split=document.createElement('div');
       split.innerHTML='<label class="processCompare"><input id="processSplitGlow" type="checkbox">辉光单独成层</label><div class="muted">适用于不透明的 16 位 RGB 黑底滤色星点。</div>';
       advanced.appendChild(split);
@@ -530,6 +542,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       }
     });
     $(name+'Enabled').addEventListener('change',()=>{
+      if(name==='glow' && !$('glowEnabled').checked) $('processSelection').checked=false;
       if($(name+'Enabled').checked) expand(name);
       schedule(name);
     });
@@ -542,8 +555,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   }
   function updateActions(busy=false) {
     const selected=value('processSource')!=null;
-    $('processExecute').disabled=busy || !selected || !!selectionError;
-    $('processOriginal').disabled=busy || !selected || !!selectionError;
+    $('processSelection').disabled=busy || !selected || !$('glowEnabled').checked;
+    $('processExecute').disabled=busy || !selected || !!selectionError || !!desired?.selectionOnly;
+    $('processOriginal').disabled=busy || !selected || !!selectionError || !!desired?.selectionOnly;
     $('processBlend').disabled=busy || desired?.info.starEncoding==='gray';
     forgetClosedPreview();
   }
@@ -553,6 +567,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   }
   function starRequest(target) {
     const request={op:'processStars',image:meta.id,settings:target.options,preview:false,scale:1,starEncoding:target.info.starEncoding,resident:true};
+    if(target.selectionOnly) request.preview=request.selectionOnly=true;
     if(meta.size===16 && target.info.starEncoding!=='signed' && meta.width*meta.height*meta.components*2<=200*1024*1024)
       request.packed16=true;
     return request;
@@ -699,7 +714,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if((!adoptingJob && (paused || currentPage()!=='process')) || selectionError || desired?.key!==target.key) {await remove(result.image);return;}
       if(target.doc.activeHistoryState.id!==target.history) {await remove(result.image);schedule();return;}
       const previous=last;
-      last={key:target.key,sourceKey:target.info.sourceKey,encoding:target.info.starEncoding,result,
+      last={key:target.key,sourceKey:target.info.sourceKey,encoding:target.info.starEncoding,result,selectionOnly:target.selectionOnly,
         reduction:target.options.reduction.strength};
       await compose();await remove(previous?.result.image);
       if(desired?.key===target.key && !paused && !selectionError) {
@@ -734,6 +749,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   $('processNatural').addEventListener('click',()=>preset('reduction'));
   $('processSoft').addEventListener('click',()=>preset('glow'));
   $('processExecute').addEventListener('click',()=>run(async({target,blend,initialBackground,splitGlow})=>{
+    if(target.selectionOnly) throw new Error('请先退出「查看筛选结果」，再应用星点加工。');
     function checkedBackground() {
       const backdrop=background();
       if(selection().key!==target.key || backdrop?.layer.id!==initialBackground?.layer.id || value('processBlend')!==blend)

@@ -514,6 +514,10 @@ class Store:
                         want_basis = request.get(mode+"Basis") is True and encoding == 'black' and scale == 1
                         box = request.get('previewRegion')
                         split = request.get('splitGlow') is True
+                        if request.get('selectionOnly') is True:
+                            if request.get('preview') is not True or split or want_basis or box is not None:
+                                raise ValueError('筛选图仅用于预览。')
+                            options['selection_only'] = True
                         if split:
                             if (encoding != 'black' or scale != 1 or request.get('preview') or want_basis or
                                     box is not None or pixels.shape[2] != 4 or
@@ -613,7 +617,7 @@ class Store:
                                     result.update(jointBasis=shared['width'], jointLimit=shared['maxDelta'],
                                                   jointCurve=result['glowCurve'])
                                     result.pop('basisChanges', None)
-                        if request.get("preview"):
+                        if request.get("preview") and not options.get('selection_only'):
                             import base64
                             rgb = output[..., :color_count(output)].copy()
                             if output.shape[2] != rgb.shape[2]:

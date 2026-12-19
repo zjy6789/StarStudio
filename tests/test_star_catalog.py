@@ -54,6 +54,27 @@ def test_detect_before_reduction_and_color_from_unclipped_wings(tmp_path):
     assert 'catalog' not in cache
 
 
+def test_selection_view_displays_only_weighted_seeds_without_destroying_the_cached_halo(tmp_path):
+    pixels = field()
+    cache = processing_source({}, 11)
+    opts = effects(selection=1.)
+    full, _ = process_stars(pixels, opts, tmp_path, cache=cache)
+    halo = cache['glow']['halo']
+    view, details = process_stars(pixels, opts, tmp_path, cache=cache, selection_only=True)
+    assert details['selectionOnly'] and details['selectedStars'] == 1
+    assert view[131, 55, 0] > .7 and view[131, 125, 1] == 0
+    assert view[131, 70, 0] == 0 and full[131, 70, 0] > 0
+    assert np.all(view[..., -1] == 1)
+    other, details = process_stars(pixels, effects(selection=0), tmp_path, cache=cache, selection_only=True)
+    assert details['selectedStars'] == 4 and other[131, 125, 1] > .3
+    same, again = process_stars(pixels, opts, tmp_path, cache=cache)
+    assert cache['glow']['halo'] is halo
+    np.testing.assert_array_equal(full, same)
+    assert again['selectedStars'] == 1
+    with pytest.raises(ValueError, match='筛选'):
+        process_stars(pixels, effects(adaptive=0), tmp_path, cache=cache, selection_only=True)
+
+
 def test_saturation_is_continuous_at_constant_light_and_no_color_guesses():
     pixels = field()
     pixels[80:89, 246:255, :3] = 1

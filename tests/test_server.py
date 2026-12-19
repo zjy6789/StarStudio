@@ -197,6 +197,24 @@ def test_glow_output_rejects_transparency_and_disabled_glow(tmp_path):
         store.delete(key)
 
 
+def test_star_selection_is_preview_only_and_skips_inline_thumbnails(tmp_path):
+    store = Store(tmp_path)
+    data = np.zeros((80, 90, 4), 'f4')
+    data[..., 3] = 1
+    data[35:41, 30:36, :3] = 1
+    key = store.save(data)
+    req = dict(op='processStars', image=key, selectionOnly=True, preview=True, packed16=True,
+               settings=dict(glow=dict(enabled=True, adaptive=1)))
+    result = wait_for_job(store, store.job(req))['result']
+    assert result['selectionOnly'] and result['selectedStars'] == 1
+    assert 'preview' not in result and result['packed16']
+    assert store.get(result['image'])[37, 32, 0] == 1
+    store.delete(result['image'])
+    for bad in [dict(preview=False), dict(glowBasis=True), dict(splitGlow=True)]:
+        assert wait_for_job(store, store.job(dict(req, **bad)))['state'] == 'error'
+    assert set(store.images) == {key}
+
+
 def test_native_ps16_upload_roundtrips_every_code_and_rejects_malformed_stripes(tmp_path, monkeypatch):
     from backend import star_processing
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)

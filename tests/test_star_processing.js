@@ -157,6 +157,33 @@ function processingHarness(setupOverrides={}) {
   return harness;
 }
 
+test('isolated selection suppresses Apply and quick layers, then resumes the real star and background pair',async()=>{
+  const h=processingHarness();
+  h.values.processBackground=12;
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  const view=h.elements.get('processSelection');
+  view.checked=true;h.emit('processSelection','change');await h.tick(180);
+  assert.equal(h.elements.get('processExecute').disabled,true);
+  assert.equal(h.calls.jobs[1].request.selectionOnly,true);
+  assert.equal(h.calls.jobs[1].request.glowBasis,undefined);
+  h.finish('job2');await h.tick(150);
+  assert.equal(h.calls.native.at(-1).background,null);
+  assert.equal(h.calls.native.at(-1).blend,'normal');
+  await assert.rejects(h.emit('processExecute','click'),/筛选/);
+  assert.equal(h.calls.outputs.length,0);
+  h.emit('process_glow_strength_range','input',1.6);await h.tick(180);
+  assert.equal(h.calls.jobs.length,2);
+  view.checked=false;h.emit('processSelection','change');await h.tick(180);
+  assert.equal(h.elements.get('processExecute').disabled,false);
+  assert.equal(h.calls.jobs[2].request.selectionOnly,undefined);
+  h.finish('job3');await h.tick(150);
+  assert.equal(h.calls.native.at(-1).background,12);
+  assert.equal(h.calls.native.at(-1).blend,'screen');
+  assert.equal(h.calls.uploads.length,1);
+  await h.emit('processExecute','click');
+  assert.equal(h.calls.applied.length,1);
+});
+
 test('split glow is apply-only and never replaces the combined cached preview',async()=>{
   const h=processingHarness();
   await h.enableGlow();h.finish('job1');await h.tick(150);
