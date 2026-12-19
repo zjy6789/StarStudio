@@ -170,6 +170,15 @@ def orient_tiff(image, orientation):
     return image
 
 
+def linear_dng_page(file):
+    """Use the primary LinearRaw IFD, never a preview or enhanced copy of a Bayer image."""
+    pages = list(file.pages)
+    if pages[0].pages:
+        pages.extend(pages[0].pages)
+    return next((p for p in pages if int(p.photometric) == 34892 and p.samplesperpixel == 3
+                 and p.tags.valueof(254, 0) == 0), None)
+
+
 def read_sensor_frame(path, linear_tiff=False):
     """Calibration in native ADU before demosaicing; no LibRaw postprocess."""
     path = Path(path)
@@ -179,9 +188,9 @@ def read_sensor_frame(path, linear_tiff=False):
         dng_meta = None
         if path.suffix.lower() == '.dng':
             with tifffile.TiffFile(path) as f:
-                dng_meta = _camera_metadata(f.pages[0].tags)
-                if any(int(p.photometric) == 34892 for p in f.pages):
+                if linear_dng_page(f) is not None:
                     raise ValueError('校准需原始 Bayer RAW；LinearRaw DNG 已去马赛克，请使用原始照片。')
+                dng_meta = _camera_metadata(f.pages[0].tags)
         with rawpy.imread(str(path)) as raw:
             pattern = raw.raw_pattern
             if pattern is None or pattern.shape != (2,2):
@@ -273,10 +282,7 @@ def read_frame(path, *, sensor=False):
     dng_meta = None
     if path.suffix.lower() == '.dng':
         with tifffile.TiffFile(path) as f:
-            pages = list(f.pages)
-            if f.pages[0].pages:
-                pages += list(f.pages[0].pages)
-            page = next((p for p in pages if int(p.photometric) == 34892 and p.samplesperpixel == 3), None)
+            page = linear_dng_page(f)
             dng_meta = _camera_metadata(f.pages[0].tags)
             if page is not None:
                 a = page.asarray().astype(np.float32)

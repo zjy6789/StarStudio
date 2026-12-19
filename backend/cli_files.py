@@ -59,14 +59,34 @@ def describe_tiff(file):
                 starInputIssues=reasons, activeArea=None)
 
 
+def _inspect_linear_dng(path):
+    import tifffile
+    from .stack_io import linear_dng_page
+    with tifffile.TiffFile(path) as image:
+        page = linear_dng_page(image)
+        if page is None:
+            return None
+        w, h = page.imagewidth, page.imagelength
+        top, left, bottom, right = page.tags.valueof(50829, (0, 0, h, w))
+        white = page.tags.valueof(50717)
+        if isinstance(white, tuple) and len(set(white)) == 1:
+            white = white[0]
+        return dict(format='RAW', linearDng=True, width=w, height=h, channels=3,
+                    bits=page.bitspersample, dtype=page.dtype.name, whiteLevel=white, icc=None,
+                    orientation=page.tags.valueof(274, image.pages[0].tags.valueof(274, 1)),
+                    activeArea=[left, top, right-left, bottom-top],
+                    starInputIssues=['raw_requires_development_and_separation'])
+
+
 def inspect_file(path):
     import tifffile
     from .stack_io import RAW_EXTENSIONS, exposure_metadata
     suffix = path.suffix.lower()
+    data = _inspect_linear_dng(path) if suffix == '.dng' else None
     if suffix in TIFF:
         with tifffile.TiffFile(path) as image:
             data = describe_tiff(image)
-    elif suffix in RAW_EXTENSIONS:
+    elif suffix in RAW_EXTENSIONS and data is None:
         import rawpy
         try:
             with rawpy.imread(str(path)) as raw:
@@ -77,7 +97,7 @@ def inspect_file(path):
                             starInputIssues=['raw_requires_development_and_separation'])
         except rawpy.LibRawError as e:
             raise ValueError('无法读取 RAW 数据。') from e
-    else:
+    elif data is None:
         raise ValueError('只支持 RAW 或 TIFF 检查。')
     metadata = exposure_metadata(path, include_time=True)
     data['capture'] = {k: metadata.get(k) for k in ('model', 'iso', 'exposure', 'aperture', 'focalLength', 'captured')}

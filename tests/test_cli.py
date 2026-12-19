@@ -196,6 +196,31 @@ def test_info_includes_default_units_and_inspection_shares_the_input_check(capsy
     assert str(tmp_path) not in json.dumps(results, ensure_ascii=False)
 
 
+def test_inspect_float_dng_reads_stored_metadata_without_libraw_conversion(capsys,tmp_path,monkeypatch):
+    from backend.stack_io import write_result
+    path=tmp_path/'天空 母版.dng'
+    write_result(path,np.linspace(-.1,1.4,120*92*3,dtype='f4').reshape(92,120,3),{'space':'prophoto'},'dng')
+    monkeypatch.setattr(tifffile.TiffPage,'asarray',lambda *args,**kw:pytest.fail('decoded pixels'))
+    row=cli(capsys,'inspect',path)['files'][0]
+    assert row['format']=='RAW' and row['linearDng'] is True
+    assert [row[k] for k in ('bits','dtype','channels','whiteLevel')]==[32,'float32',3,1]
+    assert row['activeArea']==[0,0,120,92] and row['orientation']==1
+    assert row['starInputIssues']==['raw_requires_development_and_separation']
+
+
+def test_inspect_linear_dng_uses_full_resolution_subifd_and_per_channel_levels(capsys,tmp_path):
+    path=tmp_path/'stack.dng'
+    with tifffile.TiffWriter(path) as out:
+        out.write(np.zeros((4,5,3),'u1'),photometric='rgb',subfiletype=1,subifds=1,
+                  extratags=[(274,'H',1,6,False),(50706,'B',4,(1,4,0,0),False)])
+        out.write(np.zeros((32,42,3),'u2'),photometric=34892,planarconfig='contig',extrasamples=False,
+                  extratags=[(50717,'I',3,(63000,64000,65000),False),(50829,'I',4,(2,3,31,40),False)])
+    row=cli(capsys,'inspect',path)['files'][0]
+    assert (row['width'],row['height'],row['bits'])==(42,32,16)
+    assert row['whiteLevel']==[63000,64000,65000]
+    assert row['orientation']==6 and row['activeArea']==[3,2,37,29]
+
+
 @pytest.mark.parametrize('problem', ['untagged', 'rgba', 'gray', 'multi', 'rotated', 'float', 'compressed'])
 def test_star_input_cannot_be_silently_converted(capsys, source, problem, tmp_path):
     with tifffile.TiffFile(source) as f:

@@ -62,6 +62,22 @@ def calibrated(tmp_path, light, groups, linear=False):
         return result, meta, masters, cal.summary()
 
 
+def test_inspect_distinguishes_sensor_and_linear_dng_without_changing_sensor_calibration(tmp_path):
+    from backend.cli_files import inspect_path
+    signal=np.arange(64*66,dtype='f4').reshape(64,66)%1000-80
+    sensor=sensor_file(tmp_path/'1.dng',signal)
+    master=tmp_path/'2.dng'
+    write_result(master,np.zeros((64,66,3),dtype='f4'),{'space':'prophoto'},'dng')
+    report=inspect_path(tmp_path)
+    raw,linear=report['files']
+    assert 'linearDng' not in raw and raw['whiteLevel']==16383
+    assert linear['linearDng'] and linear['whiteLevel']==1
+    assert 'mixed_bits' in report['compatibilityIssues']
+    np.testing.assert_array_equal(read_sensor_frame(sensor)[0],signal)
+    with pytest.raises(ValueError,match='LinearRaw'):
+        read_sensor_frame(master)
+
+
 @pytest.mark.parametrize('pattern',['RGGB','BGGR','GRBG','GBRG'])
 def test_tiled_demosaic_matches_upstream_at_boundaries(pattern):
     cfa = np.random.default_rng(7).normal(.3,.8,(259,263)).astype(np.float32)
