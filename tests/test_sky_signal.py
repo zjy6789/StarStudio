@@ -1,0 +1,93 @@
+import numpy as np
+import pytest
+
+from backend.sky_signal import local_enhance
+
+
+def field(channel, width=640):
+    y, x = np.mgrid[:384, :width].astype('f4')
+    sky = .32 + x*.00007
+    rgb = np.dstack([sky*.84, sky, sky*1.09])
+    if channel is not None:
+        rgb[..., channel] += .052*np.exp(-((x-250)**2+(y-174)**2)/(2*28**2))
+    return rgb
+
+
+@pytest.mark.parametrize('mode,channel', [('nebula', 0), ('airglow-green', 1), ('airglow-red', 0)])
+def test_local_chroma_rejects_global_cast_and_unrelated_hue(mode, channel):
+    pixels = field(channel)
+    original = pixels.copy()
+    result, mask, stats = local_enhance(pixels, mode, .5)
+    np.testing.assert_array_equal(pixels, original)
+    assert result[174, 250, channel] > original[174, 250, channel]+.002
+    assert mask[174, 250] > .3 and mask[150, 540] == 0
+    assert stats['mode'] == mode and 0 < stats['coverage'] < .3
+    for other in [None, 1-channel]:
+        opposite = field(other)
+        out, weights, _ = local_enhance(opposite, mode, 1)
+        assert not np.any(weights[:, 210:290]) and np.array_equal(out[:, 210:290], opposite[:, 210:290])
+
+
+def test_candidate_map_is_soft_preserves_alpha_and_respects_protected_pixels():
+    img = np.dstack([field(0), np.ones((384, 640), 'f4')])
+    protect = np.zeros((384, 640, 1), 'f4')
+    protect[:, :240] = 1
+    half, mask, _ = local_enhance(img, 'nebula', .5, protection=protect)
+    full, _, _ = local_enhance(img, 'nebula', 1, protection=protect)
+    np.testing.assert_allclose(half, (full+img)*.5, atol=1e-7)
+    np.testing.assert_array_equal(half[..., 3], img[..., 3])
+    assert np.array_equal(half[:, :240], img[:, :240]) and not mask[:, :240].any()
+    assert mask.shape == img.shape[:2] and np.count_nonzero((mask > 0) & (mask < 1)) > 100
+    assert 0 <= full.min() <= full.max() <= 1
+
+
+@pytest.mark.parametrize('mode', ['milkyway', 'nebula', 'airglow-green', 'airglow-red'])
+def test_no_new_detail_in_blank_sky_or_zero_strength(mode):
+    uniform = np.full((230, 317, 3), [.23, .14, .18], dtype='f4')
+    out, mask, _ = local_enhance(uniform, mode, 1)
+    np.testing.assert_array_equal(out, uniform)
+    assert not np.any(mask)
+    pixels = field(0)
+    out, _, _ = local_enhance(pixels, mode, 0)
+    np.testing.assert_array_equal(out, pixels)
+    with pytest.raises(InterruptedError):
+        local_enhance(pixels, mode, 1, canceled=lambda: True)
+
+
+def test_milkyway_preserves_chroma_and_avoids_bright_cores_and_noise():
+    rgb = field(None)
+    y, x = np.mgrid[:384, :640]
+    texture = 1+.12*np.sin(x/17.)*np.exp(-((y-140)/68)**2)
+    rgb *= texture[..., None]
+    rgb[82:90, 92:110] = 1
+    out, mask, _ = local_enhance(rgb, 'milkyway', .5)
+    np.testing.assert_allclose(out[..., 0]/out[..., 1], rgb[..., 0]/rgb[..., 1], atol=1e-6)
+    assert out[140, :, 1].std() > rgb[140, :, 1].std()
+    np.testing.assert_array_equal(out[82:90, 92:110], rgb[82:90, 92:110])
+    assert not mask[82:90, 92:110].any()
+    noisy = .23+np.random.default_rng(141).normal(0, .004, rgb.shape).astype('f4')
+    changed, _, _ = local_enhance(noisy, 'milkyway', 1)
+    assert changed.std() < 1.04*noisy.std()
+
+
+def test_unstructured_noise_or_lamp_does_not_light_up_the_sky():
+    noisy = .23+np.random.default_rng(7).normal(0, .006, (512, 768, 3)).astype('f4')
+    noisy[180:188, 198:206] = [1., .7, .08]
+    noisy[200:207, 204:210] = 0
+    for mode in ('nebula', 'airglow-green', 'airglow-red'):
+        out, mask, _ = local_enhance(noisy, mode, .7)
+        np.testing.assert_array_equal(out[180:188, 198:206], noisy[180:188, 198:206])
+        np.testing.assert_array_equal(out[200:207, 204:210], noisy[200:207, 204:210])
+        assert mask.mean() < .001
+        assert np.isfinite(out).all() and 0 <= out.min() <= out.max() <= 1
+
+
+def test_input_limits():
+    v = field(0)
+    for mode, strength in [('nebula', 1.1), ('green', .2), ('milkyway', True), ('nebula', float('nan'))]:
+        with pytest.raises(ValueError):
+            local_enhance(v, mode, strength)
+    with pytest.raises(ValueError):
+        local_enhance(v, 'nebula', .5, protection=v)
+    with pytest.raises(ValueError):
+        local_enhance(np.dstack([v, np.zeros(v.shape[:2], 'f4')]), 'nebula', .5)

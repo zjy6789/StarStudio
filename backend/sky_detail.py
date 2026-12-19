@@ -214,23 +214,28 @@ def _transfer(base, signal, mask, strength, check):
     return result
 
 
+def validate_base(base, strength):
+    if not isinstance(strength, (int, float)) or isinstance(strength, bool) or not 0 <= strength <= 1:
+        raise InvalidInput('云气强度需要在 0 到 1 之间。')
+    if (base.ndim != 3 or base.shape[2] not in (3, 4) or base.dtype != np.float32 or
+            (base.shape[2] == 4 and not np.all(base[..., 3] == 1))):
+        raise InvalidInput('请选择完全不透明的 RGB 无星底图。')
+    if not (0 <= base.min() and base.max() <= 1):
+        raise InvalidInput('需要已显影的 0 到 1 范围无星底图。')
+
+
 def enhance(base, source, strength, *, auto_align=False, canceled=lambda: False, progress=lambda x: None):
     def check():
         if canceled():
             raise InterruptedError('云气增强已取消。')
     check()
-    if (not isinstance(strength, (int, float)) or isinstance(strength, bool)
-            or not 0 <= strength <= 1 or not isinstance(auto_align, bool)):
-        raise InvalidInput('云气强度需要在 0 到 1 之间，自动配准必须为开关。')
-    if (base.ndim != 3 or base.shape[2] not in (3, 4) or base.dtype != np.float32 or
-            (base.shape[2] == 4 and not np.all(base[..., 3] == 1))):
-        raise InvalidInput('请选择完全不透明的 RGB 无星底图。')
+    validate_base(base, strength)
+    if not isinstance(auto_align, bool):
+        raise InvalidInput('自动配准必须为开关。')
     if source.dtype != np.uint16 or source.ndim != 3 or source.shape[2] != 3:
         raise InvalidInput('参考图需要 16 位 RGB 无星 TIFF。')
     if min(*base.shape[:2], *source.shape[:2]) < 192:
         raise InvalidInput('图像太小，无法可靠配准。短边至少需要 192 像素。')
-    if not (0 <= base.min() and base.max() <= 1):
-        raise InvalidInput('需要已显影的 0 到 1 范围无星底图。')
     progress(.1)
     # The reference supplies only spatial contrast. Never assign its ICC
     # to the target or assume an untagged image is a specific RGB space.
