@@ -77,6 +77,7 @@ function failureHarness(outcome='error',releaseFails=false) {
       response={id:'job'+requests.length};
     }
     if(path.startsWith('/jobs/')){
+      h.beforeResult?.(doc,host);
       if(h.outcome==='pollLost')throw new Error('Job progress reply lost');
       if(h.outcome==='error')response={state:'error',error:'Engine failed'};
       else if(h.outcome==='canceled')response={state:'canceled'};
@@ -108,6 +109,19 @@ for(const outcome of ['error','canceled'])test('a terminal '+outcome+' releases 
   await assert.rejects(h.extract(),outcome==='error'?/Engine failed/:/处理已取消/);
   assert.deepEqual(h.deleted,['/images/input1']);assert.equal(h.images.size,0);
   assert.equal(h.writes.length,0);assert.equal(h.requests.length,1);
+});
+
+for(const change of ['switch','resize','edit','closed','active'])test('extraction refuses stale '+change+' before writing either layer',async()=>{
+  const h=failureHarness('done');
+  h.beforeResult=(doc,host)=>{
+    if(change==='switch')host.app.activeDocument={id:321};
+    if(change==='resize')doc.width++;
+    if(change==='edit')doc.activeHistoryState.id++;
+    if(change==='closed')host.app.documents=[];
+    if(change==='active')doc.activeLayers=[{id:984}];
+  };
+  await assert.rejects(h.extract(),/来源.*变化/);
+  assert.equal(h.writes.length,0);assert.equal(h.images.size,0);
 });
 
 for(const outcome of ['createLost','pollLost'])test(outcome+' retains input while the worker terminal state is unknown',async()=>{

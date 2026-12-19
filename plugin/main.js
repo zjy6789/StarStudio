@@ -354,7 +354,7 @@ async function run(action,applyStars=false,localOnly=false) {
   catch(e) { status(e.message || String(e), true); console.error(e); }
   finally { busy=false; for (const e of document.querySelectorAll('button,input,sp-picker')) e.disabled=false; updateActions(); processUI?.resume(); }
 }
-async function extract() {
+async function extract(expectedDoc=docID,expectedLayer=value('source')) {
   if(!modelExecutable()) throw new Error('请先展开「星点提取模型」，填写当前引擎程序路径。下载与安装步骤见 README。');
   modelInfo=await api('/starnet-info',{executable:modelExecutable()});
   modelState();
@@ -368,6 +368,8 @@ async function extract() {
   if(!modelInfo.modern && stride===384) throw new Error('384 步长需要新版 StarNet2；使用旧版 CPU 引擎时请选择 256、128 或 64。');
   const started=Date.now();
   const {doc,layer}=selectedLayer('source');
+  if(doc.id!==expectedDoc || layer.id!==expectedLayer)
+    throw Error('分离来源已变化，请确认当前文档与图层后重新执行。');
   const stage=photoStages.get(doc.id) || 'unknown';
   if(stage!=='developed') {
     $('startSettings').classList.add('expanded');
@@ -375,8 +377,20 @@ async function extract() {
       ? '当前是线性堆栈母版。请保留母版，在 Camera Raw / Photoshop 的副本中完成显影后，确认「已显影照片」再去星。'
       : '请先在「照片阶段」确认这是已显影照片。不能仅凭 16/32 位判断线性；确认不会修改照片像素。');
   }
+  const docKey=doc.id,layerKey=layer.id,history=doc.activeHistoryState.id;
+  const width=doc.width,height=doc.height,depth=doc.bitsPerChannel;
+  const active=doc.activeLayers.map(l=>l.id).join(',');
+  function checkSource() {
+    if(!host.app.documents.some(d=>d.id===docKey) || host.app.activeDocument?.id!==docKey ||
+       doc.activeHistoryState.id!==history || doc.width!==width || doc.height!==height ||
+       doc.bitsPerChannel!==depth || !host.layers(doc).some(l=>l.id===layerKey) ||
+       doc.activeLayers.map(l=>l.id).join(',')!==active)
+      throw Error('分离来源或当前图层已变化，本次未写回。请返回源照片重新执行。');
+  }
   status('读取源图层…');
-  const meta=await host.core.executeAsModal(()=>host.upload(doc,layer,api,report),{commandName:'读取源图层'});
+  const meta=await host.core.executeAsModal(()=>{
+    checkSource();return host.upload(doc,layer,api,report);
+  },{commandName:'读取源图层'});
   const readSeconds=(Date.now()-started)/1000;
   const mode=meta.size===32 || value('decomposition')===1?'add':'screen';
   const preserveModelBackground=$('preserveModelBackground').checked;
@@ -396,7 +410,9 @@ async function extract() {
   status('写回背景和星点图层…');
   let bg,stars;
   try {
+  checkSource();
   await host.transaction(doc,'星点分离',async context=>{
+    checkSource();
     bg=await host.write(doc,result.background,meta,layer.name+'_starless',api,report,context);
     stars=await host.write(doc,result.stars,meta,layer.name+'_starmask',api,report,context);
     if(preserveModelBackground) host.setStarBlendMode(stars,result.starEncoding==='signed'?'linearDodge':'linearLight',doc);
@@ -492,7 +508,10 @@ $('acceptModelLicense').addEventListener('change',()=>{
   modelState();
   if(settingsFile) saveModelSettings();
 });
-$('extract').addEventListener('click',()=>run(extract));
+$('extract').addEventListener('click',()=>{
+  const target=docID,source=value('source');
+  return run(()=>extract(target,source));
+});
 stretchUI=require('./protected-stretch.js').setup({run,api,job,status,report,isBusy:()=>busy,onSource:doc=>{photoStages.set(doc.id,'linear');refresh();documentSnapshot=snapshot();},onApplied:(doc,nonlinear)=>{photoStages.set(doc.id,nonlinear?'developed':'linear');refresh();documentSnapshot=snapshot();}});
 prepareUI=require('./linear-preparation.js').setup({run,api,job,status,isBusy:()=>busy,onPrepared:file=>stretchUI.setLastPrepared(file),onOpened:doc=>{photoStages.set(doc.id,'linear');refresh();}});
 backgroundUI=require('./background.js').setup({run,api,job,status,report,selectedLayer,useActive,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});

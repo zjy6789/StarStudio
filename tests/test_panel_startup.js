@@ -395,6 +395,18 @@ test('health polling stops while the panel is hidden, busy, or disconnected and 
   await h.tick(20000);assert.equal(h.calls.requests.length,count+1);
 });
 
+test('switching developed documents during startup cannot redirect extraction',async()=>{
+  const h=panel({saved:{executable:'D:\\engine\\starnet2.exe',acceptedLicenses:['revision-1']}});await h.settle();
+  const other={...h.doc,id:8,title:'Also developed'};
+  h.host.app.documents.push(other);
+  for(const doc of [other,h.doc]) {
+    h.host.app.activeDocument=doc;await h.tick(800);
+    h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');
+  }
+  const pending=h.emit('extract');h.host.app.activeDocument=other;await pending;
+  assert.equal(h.calls.uploads,0);assert.match(h.get('status').textContent,/分离来源/);
+});
+
 test('startup timeout reports the failure and releases the panel',async()=>{
   const h=panel({online:false});await h.settle();
   for(let retry=0;retry<29;retry++)await h.timeout(500);
