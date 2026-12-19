@@ -399,6 +399,35 @@ def test_diffusion_edit_reuses_full_selection_including_stars_outside_view(tmp_p
     assert len(calls) == 2
 
 
+def test_only_verified_immutable_uploads_can_skip_validation_in_an_exact_region(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    image = np.zeros((503, 607, 4), np.float32)
+    image[..., 3] = 1
+    image[::12, ::10, :3] = [.42, .78, 1]
+    image.flags.writeable = False
+    cache = processing_source({}, 'stable')
+    cache['opaque16'] = image
+    settings = dict(reduction=dict(enabled=True))
+    box = [58, 59, 210, 224]
+    process_stars(image, settings, tmp_path, cache=cache)
+    expected = preview_region(image, box, settings, tmp_path, cache, lambda: False)
+    with monkeypatch.context() as m:
+        m.setattr(stars, 'validate_image', lambda *a: pytest.fail('rescanned verified upload'))
+        actual = preview_region(image, box, settings, tmp_path, cache, lambda: False)
+    np.testing.assert_array_equal(actual, expected)
+    other = image.copy()
+    other[90, 80, 0] = np.nan
+    other.flags.writeable = False
+    with pytest.raises(ValueError, match='NaN'):
+        preview_region(other, box, settings, tmp_path, cache, lambda: False)
+    image.flags.writeable = True
+    image[90, 80, 0] = 2
+    with pytest.raises(ValueError, match='0..1'):
+        preview_region(image, box, settings, tmp_path, cache, lambda: False)
+    image[90, 80, 3] = .2
+    assert preview_region(image, box, settings, tmp_path, cache, lambda: False) is None
+
+
 @pytest.mark.parametrize('stage', ['restore', 'blur'])
 def test_canceling_a_full_radius_edit_keeps_the_complete_selection_for_preview_and_apply(tmp_path, monkeypatch, stage):
     from backend import star_processing as stars

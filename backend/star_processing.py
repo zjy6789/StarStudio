@@ -770,14 +770,18 @@ def preview_region(image, box, settings, workdir, cache, canceled):
     h, w = image.shape[:2]
     x, y, right, bottom = bounds
     left, top, r, b = box
-    if (r-left)*(b-top) > min(3_500_000, w*h//2) or not np.all(image[top:b, left:r, 3] == 1):
+    if (r-left)*(b-top) > min(3_500_000, w*h//2):
+        return None
+    area = np.s_[top:b, left:r]
+    tile = image[area]
+    verified = _verified_opaque(image, cache)
+    if not verified and not np.all(tile[..., 3] == 1):
         return None
     # A change in strength can use exact slices of the full stages. Pass
     # them in a throwaway dict so a subarray can never evict a full stage.
     active = normalize_settings(settings)
     if not active or not active.keys() <= {'reduction', 'glow'}:
         return None
-    area = np.s_[top:b, left:r]
     sliced = {}
     if 'reduction' in active and 'reduction' in cache:
         stage = cache['reduction']
@@ -795,7 +799,10 @@ def preview_region(image, box, settings, workdir, cache, canceled):
                 return None
             display = True
     if active.keys() == sliced.keys():
-        out, _ = process_stars(image[area], active, workdir, cache=sliced, canceled=canceled, _display=display)
+        # Only this read-only slice of the verified upload inherits the proof.
+        if verified:
+            sliced['opaque16'] = tile
+        out, _ = process_stars(tile, active, workdir, cache=sliced, canceled=canceled, _display=display)
     elif (right-x)*(bottom-y) <= min(4_500_000, w*h//2):
         out = process_region(image, box, settings, workdir, cache=cache, canceled=canceled, _display=True)
     else:
@@ -829,8 +836,8 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         correction = np.minimum(signed, 0)
         image = image.copy()
         image[..., :n] = np.maximum(signed, 0)
-    # Reuse only the bridge's verified immutable upload, never a crop, a
-    # different array with the same shape, or a client-supplied assertion.
+    # The bridge verifies the exact immutable upload. Only preview_region
+    # can bind its own local slice. A client flag or matching shape cannot.
     verified = encoding == 'black' and _verified_opaque(image, cache)
     if not verified:
         validate_image(image)
