@@ -128,16 +128,17 @@ test('job error keeps the exact failed stack file and partial alignment records'
   });
 });
 
-for(const op of ['stackInspect','stack','stackCrop'])test(op+' releases a complete report only after receiving it',async()=>{
+for(const op of ['stackInspect','stack','stackCrop','backgroundFit','denoiseFit','colorFit','maskGenerate'])test(op+' releases a complete report only after receiving it',async()=>{
   const h=panel();await h.settle();
   h.jobState={state:'running',progress:.3};
   const pending=h.stackOptions.job({op});await h.settle();
   const releases=()=>h.calls.requests.filter(r=>r.route==='/jobs/extract-job/release');
   assert.equal(releases().length,0);
-  h.jobState={state:'done',progress:1,result:{preview:'full preview',quality:{png:'coverage'}}};
+  h.jobState={state:'done',progress:1,result:op.endsWith('Fit')?{samplingPreview:'samples'}:{image:'keep',preview:'full preview',quality:{png:'coverage'}}};
   await h.timeout(700);
   assert.deepEqual(await pending,h.jobState.result);
   assert.equal(releases().length,1);assert.equal(releases()[0].options.method,'POST');
+  assert.equal(h.calls.requests.some(r=>r.route==='/images/keep'),false);
 });
 
 test('ongoing stack cancellation remains visible while a running read finishes',async()=>{

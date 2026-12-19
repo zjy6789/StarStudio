@@ -127,6 +127,7 @@ def test_store_model_lifecycle_and_full_resolution_render(tmp_path):
     model_job = wait(store, dict(op='backgroundFit', image=source, protection=mask))
     assert model_job['state'] == 'done', model_job
     model = model_job['result']
+    assert store.release_job(model_job['id'])
     for view in ['model', 'result']:
         job = wait(store, dict(op='backgroundRender', image=source, strength=.6, view=view))
         assert job['state'] == 'done', job

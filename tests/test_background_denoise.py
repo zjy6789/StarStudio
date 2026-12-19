@@ -115,6 +115,7 @@ def test_store_cache_is_float64_private_reused_and_cleaned(tmp_path,monkeypatch)
     request=dict(op='denoiseFit',image=key,scope='starless',confirmedStarless=True)
     assert wait_for_job(store,store.job(dict(request,confirmedStarless=False)))['state']=='error'
     fitted=wait_for_job(store,store.job(request));assert fitted['state']=='done',fitted
+    assert store.release_job(fitted['id'])
     call=lambda options:wait_for_job(store,store.job(dict(op='denoiseRender',image=key,options=options)))
     first=call(dict(strength=.5,detail=.5,mode='chroma'));assert first['state']=='done',first
     candidate=store.denoise_models[key]['candidate']['image']

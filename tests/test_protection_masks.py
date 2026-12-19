@@ -155,6 +155,7 @@ def test_http_float_source_isolated_and_complete_mask_job(tmp_path):
         job = wait_for_job(server.store, server.store.job(dict(op="maskGenerate", image=key, options=dict(encoding="signed", grow=0, feather=0))))
         assert job["state"] == "done", job
         result = job["result"]
+        assert server.store.release_job(job["id"])
         assert server.store.get(result["image"]).shape == (1, 2, 1)
         target = tmp_path/"saved.tif"
         saved = wait_for_job(server.store, server.store.job(dict(op="maskSave", image=result["image"], output=str(target))))

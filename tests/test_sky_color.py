@@ -135,6 +135,7 @@ def test_color_cache_typed_source_cleanup_and_cancel(tmp_path):
     selection = store.save(sample)
     fit = wait_for_job(store, store.job(dict(op='colorFit', image=key, sampling=selection)))
     assert fit['state'] == 'done', fit
+    assert store.release_job(fit['id'])
     result = wait_for_job(store, store.job(dict(op='colorRender', image=key, options={'neutral': .5})))
     assert result['state'] == 'done', result
     np.testing.assert_array_equal(store.get(result['result']['image']), rendered(image, fit['result'], {'neutral': .5})[0])
