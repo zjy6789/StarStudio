@@ -1,5 +1,4 @@
 """Star registration and bounded-memory, scene-linear stacking."""
-import json
 import shutil
 import tempfile
 import time
@@ -13,9 +12,9 @@ import numpy as np
 import sep
 from scipy.spatial import cKDTree
 
-from .stack_io import ordered_paths, read_frame, preview_png, write_result, RAW_EXTENSIONS
+from .stack_io import ordered_paths, read_frame, preview_png, RAW_EXTENSIONS
 from .calibration import Calibration, selected_paths
-from .stack_layers import layer_targets, save_layers
+from .stack_layers import layer_targets, save_layers, save_single
 from .stack_quality import coverage_report, composition_preview, file_sha256
 from .ground_alignment import prepare_ground, register_ground
 from .linear_preparation import fingerprint
@@ -158,7 +157,38 @@ def reduce_tile(data, mode):
     raise ValueError('未知分块堆栈模式。')
 
 
-def stack(request, scratch, progress, message, cancelled=lambda:False):
+def stack(request, scratch, progress, message, cancelled=lambda:False, *, photoshop=True):
+    if request.get('target') != 'both':
+        return _stack_one(request,scratch,progress,message,cancelled,photoshop=photoshop)
+    if request.get('referenceGround',False):
+        raise ValueError('多帧地景和参考单帧只能选择一项。')
+    options = request.get('ground',{})
+    if not isinstance(options,dict) or set(options)-{'paths','reference','mode','alignGround','groundStart'}:
+        raise ValueError('地景堆栈设置无效。')
+    started = time.monotonic()
+    output = Path(request['output']).resolve()
+    layer_targets(output,request.get('format','dng'),multi=True)
+    sky = ordered_paths(request['paths'])
+    terrain = ordered_paths(options.get('paths',sky))
+    groups = selected_paths(request.get('calibration',{}))
+    inputs = set(sky+terrain+[p for group in groups.values() for p in group])
+    versions = {Path(p):fingerprint(Path(p)) for p in inputs}
+    ratio = len(terrain)/(len(terrain)+len(sky))
+    # Stage on the destination volume. The final layer publication renames the float TIFF unchanged.
+    with tempfile.TemporaryDirectory(prefix='.starstudio-ground-',dir=output.parent) as folder:
+        req = dict(options,paths=terrain,target='ground',format='tiff32',output=str(Path(folder)/'ground.tif'),
+                   mode=options.get('mode',request.get('mode','mean')),calibration=request.get('calibration',{}))
+        if terrain == sky:
+            req.setdefault('reference',request.get('reference'))
+        try:
+            ground = _stack_one(req,scratch,lambda f: progress(ratio*f),lambda s: message('地景 · '+s),cancelled)
+        except FrameAlignmentError as exc:
+            raise ValueError('地景组 · '+str(exc)) from exc
+        return _stack_one(dict(request,target='sky'),scratch,lambda f: progress(ratio+(1-ratio)*f),
+                          lambda s: message('天空 · '+s),cancelled,paired=ground,versions=versions,started=started)
+
+
+def _stack_one(request, scratch, progress, message, cancelled, *, photoshop=True, paired=None, versions=None, started=None):
     files = ordered_paths(request['paths'])
     target = request.get('target','sky')
     if target not in ('sky','ground'):
@@ -176,7 +206,10 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
     quality = request.get('qualityReport',False)
     if not isinstance(quality,bool):
         raise ValueError('质量报告选项必须为开关值。')
-    output = Path(request['output']).resolve()
+    destination = Path(request['output'])
+    if destination.is_symlink():
+        raise ValueError('请使用新的结果文件名。')
+    output = destination.resolve()
     format = request.get('format','dng')
     if format not in {'dng','tiff16','tiff32','fits16','fits32'}:
         raise ValueError('未知保存格式。')
@@ -196,11 +229,12 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
         raise ValueError('参考地景选项必须为开关值。')
     if ground and layered:
         raise ValueError('地景降噪不需要再导出单帧参考地景。')
-    layer_files = layer_targets(output,format) if layered else None
+    layered = layered or paired is not None
+    layer_files = layer_targets(output,format,paired is not None) if layered else None
     if not layered and (output.exists() or output.with_suffix(output.suffix+'.json').exists()):
         raise ValueError('堆栈结果或同名报告已存在，请更换结果名称。')
     photoshop_output = output
-    if format in {'fits16','fits32'} and not layered:
+    if format in {'fits16','fits32'} and not layered and photoshop:
         photoshop_output = Path(request.get('photoshopOutput',output.with_name(output.stem+'_PS.tif'))).resolve()
         if photoshop_output.suffix.lower() != '.tif' or not photoshop_output.parent.is_dir():
             raise ValueError('Photoshop 临时结果需要存在的文件夹与 .tif 扩展名。')
@@ -208,9 +242,9 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
             raise ValueError(f'供 Photoshop 打开的 TIFF 已存在：{photoshop_output}。请使用另一个输出名称。')
     strokes = request.get('mask',[])
     reference_index = selected_reference(files,request.get('reference'))
-    started = time.monotonic()
+    started = started or time.monotonic()
     records = []
-    versions = {Path(p):fingerprint(Path(p)) for p in files+calibration_files}
+    versions = versions or {Path(p):fingerprint(Path(p)) for p in files+calibration_files}
     def check():
         if cancelled():
             raise ValueError('堆栈已取消。')
@@ -226,7 +260,10 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
         check()
         message('读取基准帧…')
         reference, meta = read(files[reference_index])
+        check()
         shape = reference.shape
+        if paired and paired['shape'] != list(shape):
+            raise ValueError('天空和地景尺寸不一致，请分别堆栈并在 Photoshop 中调整构图。')
         h, w, c = shape
         needed = reference.nbytes*(len(files)+3 if mode in {'median','sigma'} else 5)
         if shutil.disk_usage(work).free < needed:
@@ -340,8 +377,9 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
                            'resampling':'Lanczos4 once; reference is not resampled',
                            'calibration':calibration_info}
                 if ground:
-                    summary.update(alignGround=adjust, groundStart=horizon if adjust else None,
-                                   resampling='Lanczos4 once for moved frames' if adjust else 'none')
+                    moved = sum(not np.array_equal(r['matrix'],np.eye(3)) for r in records)
+                    summary.update(alignGround=adjust, groundStart=horizon if adjust else None, resampledFrames=moved,
+                                   resampling='Lanczos4 once for moved frames' if moved else 'none')
                     if calibration_info:
                         calibration_info['order'] = calibration_info['order'].replace(
                             'star alignment','ground alignment' if adjust else 'fixed pixel stack')
@@ -350,18 +388,11 @@ def stack(request, scratch, progress, message, cancelled=lambda:False):
                     summary['quality'] = coverage_report(count,len(files),check)
                     composition = composition_preview(result,meta,summary['quality']['crop'])
                 if layered:
-                    summary = save_layers(layer_files,result,reference_map,meta,format,summary,started,check)
+                    if paired:
+                        summary['target'] = 'both'
+                    summary = save_layers(layer_files,result,reference_map,meta,format,summary,started,check,paired)
                 else:
-                    encoding = write_result(output,result,meta,format,calibration=calibration_info)
-                    if format in {'fits16','fits32'}:
-                        # Native Photoshop does not read FITS. Preserve the requested
-                        # astronomical file and open a full float32 temporary TIFF.
-                        check()
-                        write_result(photoshop_output,result,meta,'tiff32')
-                    if quality:
-                        summary['quality']['sourceSHA256'] = file_sha256(output,check)
-                    summary.update(encoding=encoding,photoshopOutput=str(photoshop_output),seconds=round(time.monotonic()-started,2))
-                    output.with_suffix(output.suffix+'.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
+                    save_single(output,photoshop_output,result,meta,format,summary,started,check)
                 if quality:
                     summary['recordSHA256'] = file_sha256(output.with_suffix(output.suffix+'.json'))
                     summary['compositionPreview'] = composition

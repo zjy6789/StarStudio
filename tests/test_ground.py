@@ -8,6 +8,7 @@ import tifffile
 from backend.ground_alignment import prepare_ground, register_ground
 from backend.stack_io import write_result
 from backend.stacking import stack
+from test_stack_layers import sequence
 
 
 def frames(tmp_path):
@@ -97,3 +98,55 @@ def test_changed_source_does_not_publish(tmp_path):
         stack(dict(target='ground', paths=paths, format='tiff32', output=str(tmp_path/'changed.tif')),
               tmp_path, lambda _: None, message)
     assert not (tmp_path/'changed.tif').exists()
+
+
+@pytest.mark.parametrize('independent',[False,True])
+def test_layered_uses_independent_frame_counts_and_unmodified_values(tmp_path,sequence,independent):
+    import json
+    paths = sequence['paths']
+    selected = paths[:2] if independent else paths
+    options = dict(paths=selected,mode='mean') if independent else {}
+    out = tmp_path/'sky.dng'
+    result = stack(dict(sequence,target='both',output=str(out),ground=options,qualityReport=True),
+                   tmp_path,lambda _: None,lambda _: None)
+    layers = result['layers']
+    assert result['target'] == 'both' and result['frames'] == 3 and layers['referenceFrames'] == len(selected)
+    assert result['ground']['reference'] == selected[len(selected)//2]
+    assert layers['referenceResampled'] is False and layers['referenceVisible'] is False
+    assert Path(layers['reference']).name == 'StarStudio_ground_PS.tif'
+    expected = np.mean([tifffile.imread(path) for path in selected], axis=0, dtype='f8').astype('f4')
+    np.testing.assert_array_equal(tifffile.imread(layers['reference']),expected)
+    assert out.exists() and Path(layers['sky']).is_file()
+    assert json.loads((tmp_path/'sky.dng.json').read_text('utf8'))['ground'] == result['ground']
+    assert not list(tmp_path.glob('.starstudio-*'))
+
+
+def test_pair_different_sizes_or_cancellation_leave_no_output(tmp_path,sequence):
+    paths = frames(tmp_path)
+    out = tmp_path/'sky.tif'
+    request = dict(sequence,target='both',ground=dict(paths=paths),format='tiff32',output=str(out))
+    with pytest.raises(ValueError,match='尺寸不一致'):
+        stack(request,tmp_path,lambda _:None,lambda _:None)
+    canceled = []
+    with pytest.raises(ValueError,match='取消'):
+        stack(request,tmp_path,lambda _:None,lambda s:canceled.append(s) if s.startswith('天空') else None,
+              lambda: bool(canceled))
+    assert not out.exists() and not list(tmp_path.glob('StarStudio*'))
+    assert not list(tmp_path.glob('.starstudio-*'))
+
+
+def test_new_file_at_save_and_similarly_named_scratch_are_safe(tmp_path,monkeypatch):
+    from backend import stack_layers
+    paths = frames(tmp_path)
+    old = tmp_path/'地景.tif.part'
+    old.write_bytes(b'not staging')
+    out = tmp_path/'地景.tif'
+    write = stack_layers.write_result
+    def collision(*args, **kwargs):
+        out.write_bytes(b'other app')
+        return write(*args, **kwargs)
+    monkeypatch.setattr(stack_layers, 'write_result', collision)
+    with pytest.raises(ValueError, match='已存在'):
+        ground(tmp_path,paths)
+    assert old.read_bytes() == b'not staging' and out.read_bytes() == b'other app'
+    assert not (tmp_path/'地景.tif.json').exists() and not list(tmp_path.glob('.starstudio-*'))
