@@ -31,12 +31,14 @@ def test_panel_to_bridge_preserves_final_pixels_through_gesture_and_apply(tmp_pa
     if glow:
         assert report['joint']
         stars, first, final = report['endpointHashes']
-        assert first != final and stars != first
+        # Adaptive glow follows the original catalog, independent of shrink strength.
+        assert first == final and stars != first
+        assert first != sha256(bytes(pixels.nbytes)).hexdigest()
         assert report['counts']['posted'] == 2
     raw = np.ones((*pixels.shape[:2], 4), np.float32)
     raw[..., :3] = pixels.astype(np.float32)/65535
-    exact, _ = process_stars(raw, dict(reduction=dict(enabled=True, strength=.38),
-                                       glow=dict(enabled=glow)), tmp_path)
+    exact, _ = process_stars(raw, dict(reduction=dict(enabled=True, strength=.38, dim=.6, bright=.75),
+                                       glow=dict(enabled=glow, adaptive=1)), tmp_path)
     assert report['lastHash'] == sha256(encode16(exact)).hexdigest()
     assert report['writtenRGB16'] == sha256(encode16(exact[..., :3])).hexdigest()
     assert report['counts']['fullBytes'] == 2*pixels.nbytes
@@ -69,7 +71,8 @@ def test_radius_flow_uses_the_last_setting_and_compares_exact_rgb16(tmp_path, im
     assert report['immediateFull'] == immediate
     raw = np.ones((*pixels.shape[:2], 4), np.float32)
     raw[..., :3] = pixels.astype(np.float32)/65535
-    exact, _ = process_stars(raw, dict(reduction=dict(enabled=True), glow=dict(enabled=True, radius=18)), tmp_path)
+    exact, _ = process_stars(raw, dict(reduction=dict(enabled=True, strength=.35, dim=.6, bright=.75),
+                                       glow=dict(enabled=True, adaptive=1, radius=18)), tmp_path)
     assert report['lastHash'] == sha256(encode16(exact)).hexdigest()
 
 
