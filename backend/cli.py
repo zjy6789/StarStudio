@@ -72,7 +72,7 @@ def doctor():
     from .starnet_install import discover_starnet
     deps = {}
     for name, module in [('numpy','numpy'), ('Pillow','PIL'), ('scipy','scipy'), ('tifffile','tifffile'),
-                         ('opencv-python-headless','cv2'), ('ExifRead','exifread'), ('rawpy','rawpy')]:
+                         ('opencv-python-headless','cv2'), ('ExifRead','exifread'), ('rawpy','rawpy'), ('sep','sep')]:
         try:
             deps[name] = metadata.version(name) if find_spec(module) else None
         except metadata.PackageNotFoundError:
@@ -80,7 +80,7 @@ def doctor():
     engine = discover_starnet()
     starnet = dict(found=bool(engine.get('executable')), product=engine.get('product'),
                    licenseFile=bool(engine.get('installation', {}).get('licensePath')), consent='notChecked')
-    return dict(python=sys.version.split()[0], isolated=sys.prefix != sys.base_prefix,
+    return dict(python=sys.version.split()[0], isolated=bool(getattr(sys, 'frozen', False) or sys.prefix != sys.base_prefix),
                 dependencies=deps, optional=dict(sirilFound=siril_path().is_file(), starNet=starnet))
 
 
@@ -136,6 +136,9 @@ def main(argv=None):
             code, reason, msg = 3, 'INPUT', '输入不兼容，请检查图像格式、参数与坐标。'
             if isinstance(exc, InvalidInput):
                 msg = str(exc)
+        elif isinstance(exc, PermissionError):
+            code, reason = 5, 'IO'
+            msg = f"无法访问文件或创建输出目录，请检查读写权限（错误 {getattr(exc, 'winerror', None) or exc.errno}）。"
         elif isinstance(exc, OSError):
             code, reason, msg = 5, 'IO', '读写失败，请检查文件是否可用、空间是否足够。'
         else:

@@ -157,6 +157,22 @@ def test_rejects_output_claimed_by_another_writer_before_publish(capsys, source,
     assert not list(tmp_path.glob('.starstudio-*'))
 
 
+def test_staging_permission_error_is_not_retried_as_a_name_collision(capsys, source, tmp_path, monkeypatch):
+    import os
+    mkdir = os.mkdir
+    attempts = []
+    def deny(path, *args, **kwargs):
+        if Path(path).name.startswith('.starstudio-'):
+            attempts.append(path)
+            assert len(attempts) == 1
+            raise PermissionError('denied')
+        return mkdir(path, *args, **kwargs)
+    monkeypatch.setattr(os, 'mkdir', deny)
+    result = cli(capsys, *compare(source, tmp_path/'new'), code=5)
+    assert result['error']['code'] == 'IO'
+    assert len(attempts) == 1 and list(tmp_path.iterdir()) == [source]
+
+
 def test_bad_arguments_have_stable_exit_codes(capsys, source, tmp_path):
     out = tmp_path/'output'
     cli(capsys, 'compare', source, '--output', out, code=2)

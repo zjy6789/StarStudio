@@ -4,7 +4,8 @@ from hashlib import sha256
 import io
 from pathlib import Path
 import re
-import tempfile
+import secrets
+import shutil
 
 TIFF = {'.tiff', '.tif'}
 
@@ -122,11 +123,19 @@ def check_destination(path):
 def staging(out):
     """Only publish a complete new directory. Windows rename refuses a competing writer."""
     check_destination(out)
-    with tempfile.TemporaryDirectory(dir=out.parent, prefix='.starstudio-') as tmp:
-        path = Path(tmp)
+    # Windows tempfile.mkdtemp retries PermissionError as a name collision
+    # even if every candidate is denied. Request one private directory.
+    parent = out.parent.resolve()
+    path = parent/('.starstudio-'+secrets.token_hex(16))
+    path.mkdir(mode=0o700)
+    try:
         yield path
         check_destination(out)
         path.rename(out)
+    except BaseException:
+        if path.resolve() == path and path.parent == parent:
+            shutil.rmtree(path)
+        raise
 
 
 @contextmanager

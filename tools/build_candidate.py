@@ -89,7 +89,9 @@ def main():
         licenses(stage, args.sources)
         shutil.copy2(ROOT/'docs/CANDIDATE.md', stage/'使用说明.md')
         cli = '@echo off\nchcp 65001 >nul\n"%~dp0runtime\\StarStudioBridge.exe" '
-        (stage/'starstudio.cmd').write_text(cli+'%*\nexit /b %errorlevel%\n', encoding='ascii')
+        (stage/'starstudio.cmd').write_text(
+            '@echo off\nchcp 65001 >nul\nif "%~1"=="" (\n"%~dp0runtime\\StarStudioBridge.exe" --help\n) else (\n'
+            '"%~dp0runtime\\StarStudioBridge.exe" %*\n)\nexit /b %errorlevel%\n', encoding='ascii')
         (stage/'准备面板.cmd').write_text(cli+'--prepare\npause\n', encoding='ascii')
         head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
         (stage/'BUILD.txt').write_text(name+'\n'+head+'\n', encoding='ascii')
