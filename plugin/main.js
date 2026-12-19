@@ -13,6 +13,8 @@ let blendSourceKey=null;
 const photoStages=new Map();
 let detailUI=null,frameUI=null;
 const stages=['unknown','developed','linear'];
+const unknownStage='请先在「照片阶段」确认输入。DNG 经 Camera Raw 打开到 Photoshop，通常选「已显影照片」。';
+const linearStage='当前是线性堆栈母版。请保留母版，在副本上完成显影，再选「已显影照片」。';
 const layerPairs=new Map();
 
 function separationPair(doc,starID) {
@@ -53,7 +55,9 @@ function inputState() {
   const doc=host.app.documents.find(d=>d.id===docID);
   $('startCurrent').disabled=busy || !doc;
   $('photoStage').disabled=busy || !doc;
-  $('photoStage').selectedIndex=Math.max(0,stages.indexOf(photoStages.get(docID) || 'unknown'));
+  const stage=Math.max(0,stages.indexOf(photoStages.get(docID) || 'unknown'));
+  $('photoStage').selectedIndex=stage;
+  $('stageHint').textContent=[unknownStage,'分离后保留原图层。',linearStage][stage];
   $('inputHint').textContent=doc
     ? '来源：'+doc.title+'。'+(isPreview(host.app.activeDocument?.id)?'当前查看临时预览，来源仍为这张文档。':'去星前请确认照片阶段；已有星点可在加工页手动选择。')
     : '尚未打开照片。可先在 Photoshop 打开已显影照片，或从多张原片堆栈开始。';
@@ -439,11 +443,7 @@ async function extract(expectedDoc=docID,expectedLayer=value('source')) {
   if(doc.id!==expectedDoc || layer.id!==expectedLayer)
     throw Error('分离来源已变化，请确认当前文档与图层后重新执行。');
   const stage=photoStages.get(doc.id) || 'unknown';
-  if(stage!=='developed') {
-    throw new Error(stage==='linear'
-      ? '当前是线性堆栈母版。请保留母版，在 Camera Raw / Photoshop 的副本中完成显影后，确认「已显影照片」再去星。'
-      : '请先在「照片阶段」确认这是已显影照片。不能仅凭 16/32 位判断线性；确认不会修改照片像素。');
-  }
+  if(stage!=='developed') throw new Error(stage==='linear'?linearStage:unknownStage);
   const docKey=doc.id,layerKey=layer.id,history=doc.activeHistoryState.id;
   const width=doc.width,height=doc.height,depth=doc.bitsPerChannel;
   const active=doc.activeLayers.map(l=>l.id).join(',');
@@ -554,6 +554,10 @@ $('startCurrent').addEventListener('click',()=>showPage('separate'));
 $('photoStage').addEventListener('change',()=>{
   if(docID!=null) photoStages.set(docID,stages[$('photoStage').selectedIndex] || 'unknown');
   inputState();
+  if([unknownStage,linearStage].includes($('status').textContent)) {
+    if(photoStages.get(docID)==='developed') status('已确认显影，请核对源图层。');
+    else status($('stageHint').textContent,true);
+  }
 });
 $('photoScene').addEventListener('change',()=>{inputState();if(settingsFile) saveModelSettings();});
 $('executable').value=config.starnet || '';

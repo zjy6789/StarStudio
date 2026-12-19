@@ -279,9 +279,19 @@ test('stage confirmation belongs to the source document and is never inferred fr
 
 test('unconfirmed and linear inputs stop extraction before image upload with concrete next steps',async()=>{
   const h=panel({saved:{executable:'D:\\engine\\starnet2.exe',acceptedLicenses:['revision-1']}});await h.settle();
+  await h.emit('separateTab');
+  assert.match(h.get('stageHint').textContent,/DNG.*Camera Raw.*已显影照片/);
   await h.emit('extract');assert.match(h.get('status').textContent,/照片阶段.*已显影/);
-  h.get('photoStage').selectedIndex=2;await h.emit('photoStage','change');await h.emit('extract');
+  h.get('photoStage').selectedIndex=2;await h.emit('photoStage','change');
+  assert.match(h.get('stageHint').textContent,/母版.*副本/);
+  await h.emit('extract');
   assert.match(h.get('status').textContent,/保留母版.*副本/);
+  h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');
+  assert.doesNotMatch(h.get('status').textContent,/保留母版/);
+  assert.match(h.get('stageHint').textContent,/原图层/);
+  h.get('status').textContent='StarNet 路径无效';
+  h.get('photoStage').selectedIndex=0;await h.emit('photoStage','change');
+  assert.equal(h.get('status').textContent,'StarNet 路径无效');
   assert.ok(h.calls.requests.every(request=>['/health','/starnet-info'].includes(request.route)));
   assert.equal(h.get('extract').disabled,false);
 });
