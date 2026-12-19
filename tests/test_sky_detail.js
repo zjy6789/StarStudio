@@ -494,6 +494,25 @@ test('a Photoshop copy suffix on the output sky does not allow duplicate enhance
   assert.equal(h.requests.length,2);
 });
 
+test('reopened cloud groups with an old Photoshop copy suffix still block only their own mode',async()=>{
+  for(const suffix of [' 拷贝',' 拷贝 2',' copy',' copy 3',' 拷贝 拷贝 2']) {
+    const h=harness(false),doc=h.source;
+    const parts=['云气细纹理','银河明暗与暗带'].map(name=>h.layer(doc,name));
+    parts.forEach(l=>l.blendMode='linearLight');
+    const group=h.layer(doc,'云气增强 · 银河细节'+suffix);
+    Object.assign(group,{layers:parts,visible:true,opacity:52,blendMode:'passThrough'});
+    parts[0].visible=false;
+    doc.layers.unshift(group);
+    await assert.rejects(h.send('detailChoose'),/同类增强/);
+    assert.equal(h.requests.length,0);
+    h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
+    await h.send('detailChoose');
+    assert.equal(h.requests.length,1);
+    assert.equal(group.name,'云气增强 · 银河细节'+suffix);
+    assert.equal(group.opacity,52);assert.equal(parts[0].visible,false);
+  }
+});
+
 test('a lost Linear Light band in a copied sky stops star application without archiving the original',async()=>{
   const h=harness(false),doc=h.source;
   h.backdrop.visible=true;h.backdrop.opacity=h.backdrop.fillOpacity=100;

@@ -54,7 +54,9 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
         continue;
       }
       if(prior && prior.base!==layer.id) throw new Error('此增强组来自其他底图，请核对图层顺序。');
-      if(prior?prior.mode===mode():item.name===groupName()) throw new Error(duplicateMessage);
+      // Older PSDs retained Photoshop's localized suffix on a duplicated sky.
+      if(prior?prior.mode===mode():item.name.replace(/(?: (?:拷贝|copy)(?: \d+)?)+$/i,'')===groupName())
+        throw new Error(duplicateMessage);
     }
     return {doc,docID:doc.id,layer,parents:parents.join('/'),history:doc.activeHistoryState.id,top:stack[0],sky:host.skyVisibility(doc,layer)};
   }
