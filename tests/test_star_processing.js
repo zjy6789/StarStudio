@@ -1958,6 +1958,27 @@ test('cloud edits of the paired output follow the original stars back to the sam
   assert.equal(h.calls.applied.at(-1).source,11);
 });
 
+test('undoing a paired star output recovers its surviving sky without guessing from titles',async()=>{
+  const h=processingHarness();
+  const apply=h.host.applyStarResult;
+  const copies=[{id:52,name:'背景副本'},{id:53,name:'背景副本'}];
+  h.host.applyStarResult=async args=>({...await apply(args),background:copies[h.calls.applied.length-1]});
+  h.values.processBackground=12;h.start();await h.flush();
+  for (const copy of copies) {
+    await h.emit('processExecute','click');await h.flush();
+    h.layers.set(copy.id,copy);h.ui.cloudApplied(h.doc,copy);
+    h.values.processBackground=h.ui.confirmedInputs(7).processBackground;
+    h.ui.pageChanged();await h.flush();
+  }
+  assert.equal(h.values.processBackground,53);
+  const pair=()=>h.ui.confirmedInputs(7,Array.from(h.layers.values()));
+  h.layers.delete(53);
+  assert.equal(pair().processBackground,52);
+  h.layers.delete(52);
+  assert.equal(pair().processBackground,12);
+  assert.equal(h.ui.confirmedInputs(8,Array.from(h.layers.values())),null);
+});
+
 test('repeated applications replace their own earlier results even after switching background or selecting an earlier output',async()=>{
   const h=processingHarness();await h.enableGlow();h.finish('job1');await h.tick(150);
   await h.emit('processExecute','click');await h.flush();

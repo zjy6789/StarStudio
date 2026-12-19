@@ -909,7 +909,21 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   },true));
   reset();updateActions();
   return {updateActions,forgetClosedPreview,previewDocumentID:()=>previewState?.docID,previewSourceID:()=>previewState?.sourceDocID,isModalBusy:()=>modalBusy,
-    confirmedInputs:id=>id===confirmed?.docID?confirmed:null,
+    confirmedInputs(id,layers) {
+      if(id!==confirmed?.docID) return null;
+      let sky=confirmed.processBackground;
+      // Ctrl+Z can remove several successive output copies. Only follow
+      // known copy IDs back to a surviving input of the same photo and stars.
+      if(layers && sky!=null && !layers.some(l=>l.id===sky)) {
+        for(let i=applied.length-1;i>=0;i--) {
+          const r=applied[i];
+          if(r.docID!==id || r.sourceID!==confirmed.processSource || r.copyID!==sky) continue;
+          sky=r.skyID;
+          if(layers.some(l=>l.id===sky)) return {...confirmed,processBackground:sky};
+        }
+      }
+      return confirmed;
+    },
     cloudApplied(doc,layer) {
       // Carry the edited sky back only to the pair that created this copy.
       if(confirmed?.docID===doc.id && applied.some(r=>r.docID===doc.id && r.copyID===layer.id &&

@@ -169,7 +169,7 @@ function refresh(followActive=false) {
   const previous=doc.id===docID;
   layerList=host.layers(doc); docID=doc.id;
   const options=layerList.map(x=>({label:x.name, value:x.id}));
-  const inputs=processUI?.confirmedInputs?.(doc.id);
+  const inputs=processUI?.confirmedInputs?.(doc.id,layerList);
   for (const id of ['source','processSource','processBackground','backgroundSource','residualOriginal','residualModel']) {
     const old=inputs && (id==='processSource' || id==='processBackground')?inputs[id]:previous?value(id):null;
     if(id==='source') {
