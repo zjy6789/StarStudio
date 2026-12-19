@@ -37,6 +37,17 @@ test('gray stars keep the correction inside a Linear Light group with an additiv
     const group=paired?root.layers[0]:root;
     assert.equal(group.blendMode,'linearLight');assert.equal(group.layers[1],layer);
     assert.equal(layer.blendMode,'normal');assert.equal(group.layers[0].blendMode,'linearDodge');
+    // Reopening the PSD leaves the layer tree but no panel session records.
+    const [light]=group.layers;
+    layer.parent=light.parent=group;
+    assert.equal(h.host.starEncoding(doc,layer),'gray');
+    assert.equal(h.host.starEncoding(doc,light),'black');
+    const mode=group.blendMode;
+    group.blendMode='normal';
+    assert.equal(h.host.starEncoding(doc,layer),'black');
+    group.blendMode=mode;
+    light.name='Unrelated lighting';
+    assert.equal(h.host.starEncoding(doc,layer),'black');
     if(paired) {assert.equal(root.blendMode,'normal');assert.equal(root.layers[1].name,'背景副本');}
     assert.equal(h.history.length,1);assert.equal(h.visible(h.original.id),false);
   }

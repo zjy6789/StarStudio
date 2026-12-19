@@ -552,7 +552,16 @@ function starBlendModes(doc) {
 
 function starEncoding(doc, layer) {
   if(doc.bitsPerChannel===constants.BitsPerChannelType.THIRTYTWO) return 'signed';
-  return layer?.blendMode===constants.BlendMode.LINEARLIGHT?'gray':'black';
+  if(layer?.blendMode===constants.BlendMode.LINEARLIGHT) return 'gray';
+  // Split gray output applies Linear Light to the pair, not to the star pixels.
+  if(layer?.blendMode===constants.BlendMode.NORMAL && layer.name.endsWith('_processed')) {
+    const group=layer.parent,source=layer.name.slice(0,-'_processed'.length);
+    if(group?.blendMode===constants.BlendMode.LINEARLIGHT && group.name===source+' · 星点加工合成' &&
+       group.layers.length===2 && group.layers[1].id===layer.id &&
+       group.layers[0].name===source+'_glow' && group.layers[0].blendMode===constants.BlendMode.LINEARDODGE)
+      return 'gray';
+  }
+  return 'black';
 }
 
 function setStarBlendMode(layer, mode, doc) {
