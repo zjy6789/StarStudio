@@ -204,7 +204,7 @@ def test_invalid_flat_and_cancel_cleanup(tmp_path):
     with pytest.raises(ValueError,match='平暗场'):
         selected_paths({'darkflat':[flat]})
     with Calibration({},selected_paths({'bias':[flat]}),tmp_path,lambda _:None,lambda _:None,lambda:True) as cal:
-        with pytest.raises(ValueError,match='取消'):cal.prepare(light)
+        with pytest.raises(InterruptedError,match='取消'):cal.prepare(light)
     assert not list(tmp_path.glob('cal-*.npy'))
 
 

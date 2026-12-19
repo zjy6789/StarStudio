@@ -66,7 +66,7 @@ class Calibration:
 
     def check(self):
         if self.cancelled():
-            raise ValueError('堆栈已取消。')
+            raise InterruptedError('堆栈已取消。')
 
     def warn(self, text):
         if text not in self.warnings:

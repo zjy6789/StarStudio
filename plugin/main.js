@@ -377,7 +377,8 @@ async function job(request, started=()=>{}) {
     }
     if (state.state==='canceled') throw Object.assign(new Error('处理已取消。'),{jobState:state.state});
     if (state.state==='done') return state.result;
-    if(request.op==='extract' && extraction?.canceled) status('正在取消星点分离…');
+    if(state.cancel && (request.op==='stack' || request.op==='stackCrop')) status('正在取消，完成当前读写后停止…');
+    else if(request.op==='extract' && extraction?.canceled) status('正在取消星点分离…');
     else status(state.state==='queued'?'等待本地处理…':(state.message || '本地处理…')+' '+Math.round(state.progress*100)+'%');
     await new Promise(resolve=>setTimeout(resolve, 700));
   }

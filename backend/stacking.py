@@ -256,7 +256,7 @@ def _stack_one(request, scratch, progress, message, cancelled, *, photoshop=True
     versions = versions or {Path(p):fingerprint(Path(p)) for p in files+calibration_files}
     def check():
         if cancelled():
-            raise ValueError('堆栈已取消。')
+            raise InterruptedError('堆栈已取消。')
     with tempfile.TemporaryDirectory(prefix='stack-',dir=scratch) as work, ExitStack() as resources:
         work = Path(work)
         calibration = None

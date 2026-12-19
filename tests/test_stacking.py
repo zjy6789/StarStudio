@@ -222,6 +222,6 @@ def test_cancel_does_not_create_partial_output(tmp_path):
     for i in range(2):
         p=tmp_path/f'{i}.tif';write_result(p,stars(),{'space':'prophoto'},'tiff32');files.append(str(p))
     output=tmp_path/'cancelled.tif'
-    with pytest.raises(ValueError,match='取消'):
+    with pytest.raises(InterruptedError,match='取消'):
         stack({'paths':files,'output':str(output),'format':'tiff32'},tmp_path,lambda _:None,lambda _:None,lambda:True)
     assert not output.exists() and not list(tmp_path.glob('stack-*'))

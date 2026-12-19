@@ -22,7 +22,7 @@ def demosaic(cfa, pattern, cancelled=lambda: False):
     blue = divmod(pattern.index('B'),2)
     for y in range(0,cfa.shape[0],128):
         if cancelled():
-            raise ValueError('堆栈已取消。')
+            raise InterruptedError('堆栈已取消。')
         start, end = max(0,y-2), min(cfa.shape[0],y+130)
         source = cfa[start:end]
         rows = min(128,cfa.shape[0]-y)

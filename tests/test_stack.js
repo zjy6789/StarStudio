@@ -349,6 +349,25 @@ test('active stack can be canceled, locks selection, and releases controls after
   h.failure=null;h.gate=null;await h.execute();assert.deepEqual(h.calls.jobs.at(-1).mask,[]);
 });
 
+for(const retry of [false,true])test('a failed cancel can be retried without losing stop intent, retry='+retry,async()=>{
+  const h=panel();await h.select();let finish;h.gate=new Promise(resolve=>{finish=resolve;});
+  const pending=h.execute();await new Promise(setImmediate);
+  h.cancelReply=Promise.reject(new Error('network'));
+  await h.emit('stackCancel');
+  assert.equal(h.get('stackCancel').disabled,false);
+  assert.match(h.get('stackCancel').textContent,/重试/);
+  if(retry){
+    h.cancelReply=null;
+    await h.emit('stackCancel');
+    assert.equal(h.get('stackCancel').disabled,true);
+  }
+  finish();await pending;
+  assert.equal(h.calls.api.length,retry?2:1);
+  assert.equal(h.calls.open.length,0);
+  assert.equal(h.get('stackCancel').textContent,'取消');
+  assert.match(h.calls.status.at(-1).message,/已保存.*未.*打开/);
+});
+
 for(const layered of [false,true])test('late cancel leaves the saved '+(layered?'layers':'stack')+' on disk without opening Photoshop',async()=>{
   const h=panel();await h.select();const folder=layered?resultFolder(h):null;
   let finish,reply;h.gate=new Promise(resolve=>{finish=resolve;});

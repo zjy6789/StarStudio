@@ -292,6 +292,9 @@ class Store:
             try:
                 reader = self._star_reader(request["image"], job) if operation in ("processStars", "enhance", "extract") else nullcontext()
                 with self.worker, reader:
+                    if operation == "stack" and job.get("cancel"):
+                        job["state"] = "canceled"
+                        return
                     job["state"] = "running"
                     def progress(x):
                         job["progress"] = round(float(x), 3)
@@ -766,6 +769,8 @@ class Store:
                     if failed in self.images:
                         self.delete(failed)
                 if operation in ("fitsInspect", "fitsImport", "denoiseFit", "denoiseRender", "colorFit", "colorRender", "maskGenerate", "maskSave", "stackCrop", "processStars", "enhance", "extract", "prepareInspect", "prepareLinear", "backgroundFit", "backgroundRender", "stretchInspect", "stretchRender", "stretchSave") and job.get("cancel"):
+                    job["state"] = "canceled"
+                elif operation == "stack" and isinstance(e, InterruptedError) and job.get("cancel"):
                     job["state"] = "canceled"
                 else:
                     if operation == "stack" and getattr(e,"failed_file",None):

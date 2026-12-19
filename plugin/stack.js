@@ -81,7 +81,8 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   $('groundReset').addEventListener('click',()=>{groundSelection=null;showTarget();});
   function updateActions(busy=false) {
     $('stackExecute').disabled=busy || !selection;
-    $('stackCancel').disabled=!activeJob || activeJob.canceled;
+    $('stackCancel').disabled=!activeJob || activeJob.canceled && !activeJob.retry;
+    $('stackCancel').textContent=activeJob?.retry?'重试取消':'取消';
     $('stackCoverageSave').disabled=busy || !quality;
     const cropReady=quality?.crop && quality.sourceSHA256 && reportResult?.recordSHA256;
     $('stackCoverageView').disabled=busy || !reportResult?.compositionPreview;
@@ -337,11 +338,15 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   function started(id) {activeJob={id,canceled:false};updateActions(true);}
   $('stackCancel').addEventListener('click',async()=>{
     const task=activeJob;
-    if(!task || task.canceled)return;
-    task.canceled=true;updateActions(true);
+    if(!task || task.canceled && !task.retry)return;
+    task.canceled=true;task.retry=false;updateActions(true);
     status('正在取消，完成当前读写后停止…');
     try {await api('/jobs/'+task.id,undefined,false,'DELETE');}
-    catch(e) {if(task===activeJob)status('未能通知后台取消：'+e.message,true);}
+    catch(e) {
+      if(task!==activeJob)return;
+      task.retry=true;updateActions(true);
+      status('未能通知后台，请重试取消。'+e.message,true);
+    }
   });
   $('stackExecute').addEventListener('click',()=>run(async()=>{
     if(!selection) throw new Error('请先选择照片。');

@@ -105,6 +105,16 @@ test('job error keeps the exact failed stack file and partial alignment records'
   });
 });
 
+test('ongoing stack cancellation remains visible while a running read finishes',async()=>{
+  const h=panel();await h.settle();
+  h.jobState={state:'running',progress:.4,cancel:true,message:'正在读取'};
+  const pending=assert.rejects(h.stackOptions.job({op:'stack'}),error=>error.jobState==='canceled');await h.settle();
+  assert.match(h.get('status').textContent,/正在取消/);
+  h.jobState={state:'canceled',progress:.4};
+  await h.timeout(700);
+  await pending;
+});
+
 test('hiding the panel leaves processing and ignores document changes until shown again',async()=>{
   const h=panel();await h.settle();await h.emit('processTab');
   await h.tick(800);

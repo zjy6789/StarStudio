@@ -138,7 +138,7 @@ def test_pair_different_sizes_or_cancellation_leave_no_output(tmp_path,sequence)
     with pytest.raises(ValueError,match='尺寸不一致'):
         stack(request,tmp_path,lambda _:None,lambda _:None)
     canceled = []
-    with pytest.raises(ValueError,match='取消'):
+    with pytest.raises(InterruptedError,match='取消'):
         stack(request,tmp_path,lambda _:None,lambda s:canceled.append(s) if s.startswith('天空') else None,
               lambda: bool(canceled))
     assert not out.exists() and not list(tmp_path.glob('StarStudio*'))

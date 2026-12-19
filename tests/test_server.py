@@ -475,6 +475,44 @@ def test_malformed_job_is_rejected_before_enqueue(tmp_path, payload):
     assert store.jobs == {}
 
 
+def test_queued_stack_cancellation_skips_decode_and_reservation(tmp_path, monkeypatch):
+    from backend import stacking
+    def unexpected(*args):
+        raise RuntimeError('canceled request started stacking')
+    monkeypatch.setattr(stacking, 'stack', unexpected)
+    store = Store(tmp_path)
+    with store.worker:
+        key = store.job(dict(op='stack'))
+        store.signal_job(key, cancel=True)
+    job = wait_for_job(store, key)
+    assert job['state'] == 'canceled' and 'result' not in job and 'error' not in job
+
+
+@pytest.mark.parametrize('real_error', [False, True])
+def test_stack_cancel_keeps_real_io_errors_but_reports_acknowledged_cancels_as_canceled(tmp_path, monkeypatch, real_error):
+    from backend import stacking
+    store = Store(tmp_path)
+    ready, release = threading.Event(), threading.Event()
+    def stack(request, work, progress, message, cancelled):
+        ready.set()
+        assert release.wait(5)
+        if real_error:
+            raise OSError('save failed')
+        if cancelled():
+            raise InterruptedError('堆栈已取消。')
+        return {}
+    monkeypatch.setattr(stacking, 'stack', stack)
+    key = store.job(dict(op='stack'))
+    assert ready.wait(5)
+    store.signal_job(key, cancel=True)
+    release.set()
+    job = wait_for_job(store, key)
+    if real_error:
+        assert job['state'] == 'error' and 'save failed' in job['error']
+    else:
+        assert job['state'] == 'canceled' and 'result' not in job and 'error' not in job
+
+
 def test_failed_jobs_finish_and_do_not_block_valid_work(tmp_path):
     store = Store(tmp_path)
     for request in [{"op": "unknown"}, {"op": "extract"}, {"op": "processStars"}]:
