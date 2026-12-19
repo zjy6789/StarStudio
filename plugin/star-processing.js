@@ -87,22 +87,26 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   function previewMode(target) {
     return last?.result.jointBasis && target.options.reduction.enabled && target.options.glow.enabled?'joint':basisMode(target);
   }
+  function editableStars(info,blend) {
+    return info.size===16 && info.components===4 &&
+      ((info.starEncoding==='black' && blend==='screen') || (info.starEncoding==='gray' && blend==='linearLight'));
+  }
   function basisKey(target,mode,unlit=false) {
     if(!target || target.selectionOnly || !host.readStarBasis) return null;
     mode=mode || previewMode(target);
     const {info,options}=target;
-    if(info.size!==16 || info.components!==4 || info.starEncoding!=='black' || info.width*info.height*12>300*1024*1024 ||
+    if(!editableStars(info,value('processBlend')) || info.width*info.height*12>300*1024*1024 ||
        (mode!=='joint' && !options[mode].enabled) || options.coma.enabled || options.color.enabled || options.curve.enabled ||
-       value('processBlend')!=='screen') return null;
+       (mode==='joint' && info.starEncoding!=='black')) return null;
     // Only opaque star pixels live in the group. The backdrop affects
     // compositionVersion and the displayed result, never these pixels.
     if(mode==='joint') {
       const {strength:r,...reduction}=options.reduction,{strength:g,...glow}=options.glow;
-      return JSON.stringify([info.sourceKey,mode,reduction,glow]);
+      return JSON.stringify([info.sourceKey,info.starEncoding,mode,reduction,glow]);
     }
     const {strength,...fixed}=options[mode];
     const other=mode==='glow'?options.reduction:options.glow;
-    return JSON.stringify([info.sourceKey,mode,fixed,!unlit && other.enabled?other:null]);
+    return JSON.stringify([info.sourceKey,info.starEncoding,mode,fixed,!unlit && other.enabled?other:null]);
   }
   function usableBasis(target,key) {
     const basis=previewState?.basis;
@@ -151,7 +155,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const neutral=joint?state.basis?.unlitKey===unlitKey:
       interval[0]===0 && !(mode==='glow'?target.options.reduction.enabled:target.options.glow.enabled);
     const alternate=joint || result.alternateBasis===mode?mode:null;
-    host.readStarBasis(result.image,data,api,current,neutral,mode==='reduction'?exact:null,alternate).then(bands=>{
+    host.readStarBasis(result.image,data,api,current,neutral,mode==='reduction' && data.starEncoding==='black'?exact:null,alternate).then(bands=>{
       if(!bands || !current()) return;
       return native(async()=>{
         const valid=()=>current() && target.doc.activeHistoryState.id===target.history;
@@ -522,7 +526,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         schedule();
       });
       const split=document.createElement('div');
-      split.innerHTML='<label class="processCompare"><input id="processSplitGlow" type="checkbox">辉光单独成层</label><div class="muted">适用于不透明的 16 位 RGB 黑底滤色星点。</div>';
+      split.innerHTML='<label class="processCompare"><input id="processSplitGlow" type="checkbox">辉光单独成层</label><div class="muted">适用于不透明的 16 位 RGB 星点，支持黑底滤色和灰底线性光。</div>';
       advanced.appendChild(split);
     }
     toggle.addEventListener('click',()=>{
@@ -586,7 +590,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const current=()=>frame===displayed && preview===previewState && version===compositionVersion &&
       !paused && !selectionError && !isBusy() && currentPage()==='process' && !$('processOriginal').checked &&
       desired?.key===key && target.doc.activeHistoryState.id===target.history;
-    if(host.starView && request.packed16 && (request.reductionBasis || request.glowBasis) &&
+    if(host.starView && request.starEncoding==='black' && request.packed16 && (request.reductionBasis || request.glowBasis) &&
        preview?.basis && frame?.sourceKey===target.info.sourceKey && frame.composition===compositionKey &&
        (frame.quick || frame.key) && current()) {
       const box=await host.starView(preview);
@@ -703,10 +707,12 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       const request=starRequest(target);
       const key=basisKey(target);
       if(key) request[basisMode(target)+'Basis']=true;
-      if(key && request.packed16 && target.options.glow.enabled && target.options.reduction.enabled)
-        request.alternateBasis=request.jointBasis=true;
+      if(key && request.packed16 && target.options.glow.enabled && target.options.reduction.enabled) {
+        request.alternateBasis=true;
+        if(request.starEncoding==='black') request.jointBasis=true;
+      }
       if(request.glowBasis || request.alternateBasis) request.glowCurve=true;
-      if(request.packed16 && request.reductionBasis && (target.options.glow.enabled || !usableBasis(target,key)))
+      if(request.starEncoding==='black' && request.packed16 && request.reductionBasis && (target.options.glow.enabled || !usableBasis(target,key)))
         request.basisChanges=true;
       const result=await process(request,target);
       if(!result) return;
@@ -757,8 +763,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       return backdrop;
     }
     checkedBackground();
-    if(splitGlow && (blend!=='screen' || target.info.size!==16 || target.info.components!==4 || target.info.starEncoding!=='black'))
-      throw new Error('独立辉光需要 16 位 RGB 黑底星点和滤色模式，请调整输入或取消「辉光单独成层」。');
+    if(splitGlow && !editableStars(target.info,blend))
+      throw new Error('独立辉光需要 16 位 RGB 黑底滤色或灰底线性光星点，请调整输入或取消「辉光单独成层」。');
     let output,result,temporary=false;
     try {
       if(target.enabled) {

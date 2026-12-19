@@ -215,6 +215,36 @@ def test_star_selection_is_preview_only_and_skips_inline_thumbnails(tmp_path):
     assert set(store.images) == {key}
 
 
+@pytest.mark.parametrize('mode', ['reduction', 'glow'])
+def test_gray_star_endpoints_and_additive_glow_preserve_negative_corrections(tmp_path, mode):
+    from backend.star_processing import encode16, process_stars
+    store = Store(tmp_path)
+    h, w = 80, 113
+    raw = np.full((h, w, 4), 32768, '<u2')
+    raw[..., -1] = 65535
+    raw[35:45, 45:56, :3] = [39000, 48000, 59000]
+    raw[45:49, 45:56, :3] = [30000, 31100, 32400]
+    key = store.create(w, h, 4)
+    store.images[key]['upload16'] = True
+    store.upload_band(key, 'image', dict(y=0, rows=h, format='u16'), raw.tobytes())
+    settings = dict(reduction=dict(enabled=True, dim=.6, bright=.75),
+                    glow=dict(enabled=True, adaptive=1, strength=1.2, selection=0, radius=4))
+    req = dict(op='processStars', settings=settings, packed16=True, image=key, starEncoding='gray')
+    flags = {mode+'Basis': True, 'glowCurve': True, 'jointBasis': True, 'basisChanges': True,
+             'alternateBasis': True, 'previewRegion': [20, 15, 45, 52]}
+    preview = wait_for_job(store, store.job(dict(req, **flags)))['result']
+    assert preview[mode+'Basis'] and 'jointBasis' not in preview and 'basisChanges' not in preview
+    for i, value in enumerate([0., 1.] if mode == 'reduction' else preview['glowBasis']):
+        opts = dict(settings, **{mode: dict(settings[mode], strength=value)})
+        exact = process_stars(store.get(key), opts, tmp_path, encoding='gray')[0]
+        np.testing.assert_array_equal(store.basis_band(preview['image'], i, 0, h), encode16(exact[..., :3]))
+    split = wait_for_job(store, store.job(dict(req, splitGlow=True)))['result']
+    stars, glow = store.get(split['image']), store.get(split['glowImage'])
+    assert glow[46, 52, 0] > 0 and stars[46, 52, 0] < .5
+    np.testing.assert_allclose(stars[..., :3]+glow, store.get(preview['image'])[..., :3], atol=1e-7)
+    assert np.array_equal(encode16(stars[46, 52, :3]), raw[46, 52, :3])
+
+
 def test_native_ps16_upload_roundtrips_every_code_and_rejects_malformed_stripes(tmp_path, monkeypatch):
     from backend import star_processing
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)

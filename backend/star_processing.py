@@ -462,6 +462,10 @@ def star_basis_band(image, cache, basis, end, rows):
             np.negative(rgb, out=rgb)
         else:
             rgb = cv2.cvtColor(source[area], cv2.COLOR_RGBA2RGB)
+            if basis.get('gray'):
+                signed = rgb*2-1
+                correction = np.minimum(signed, 0)
+                np.maximum(signed, 0, out=rgb)
             if reduction and (end or mode != 'reduction'):
                 stage = cache['reduction']
                 amount = reduction['strength'] if mode == 'glow' else 1.
@@ -470,6 +474,8 @@ def star_basis_band(image, cache, basis, end, rows):
                            bright=reduction.get('bright', 0))
             if glow is not None:
                 apply_glow(rgb, cache['glow']['halo'][rows][area], glow)
+            if basis.get('gray'):
+                rgb = (rgb+correction+1)*.5
         np.clip(rgb, 0, 1, out=rgb)
         output[area] = encode16(rgb)
 
@@ -1069,10 +1075,14 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
         if glow_output is None:
             apply_glow(rgb, halo, strength, canceled)
         else:
-            # Screening the same response over black produces an editable
-            # layer. Keep the unlit stars and the cached halo untouched.
+            # Screen on black. Gray stores half the signed difference, so
+            # add only the positive increment inside the Linear Light group.
             glow_output.fill(0)
             apply_glow(glow_output, halo, strength, canceled)
+            if encoding == 'gray':
+                def increment(area):
+                    glow_output[area] *= (1-rgb[area])*.5
+                _pixel_blocks(rgb.shape, 131072, increment, canceled)
             np.clip(glow_output, 0, 1, out=glow_output)
     progress(.95)
     check_cancel(canceled)

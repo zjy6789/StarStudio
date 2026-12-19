@@ -27,6 +27,21 @@ test('editable glow and reduced stars form one undoable output with or without a
   }
 });
 
+test('gray stars keep the correction inside a Linear Light group with an additive glow',async()=>{
+  for(const paired of [false,true]) {
+    const h=setup(),doc=h.source;
+    h.original.visible=h.backdrop.visible=true;
+    const {root,layer}=await h.host.applyStarResult({doc,source:h.original,background:paired?h.backdrop:null,
+      meta:{...h.meta,starEncoding:'gray'},result:{...h.result,packed16:true,glowImage:'halo'},blend:'linearLight'},
+      async path=>new Uint16Array(doc.width*doc.height*(path.includes('halo')?3:4)).buffer,()=>{});
+    const group=paired?root.layers[0]:root;
+    assert.equal(group.blendMode,'linearLight');assert.equal(group.layers[1],layer);
+    assert.equal(layer.blendMode,'normal');assert.equal(group.layers[0].blendMode,'linearDodge');
+    if(paired) {assert.equal(root.blendMode,'normal');assert.equal(root.layers[1].name,'背景副本');}
+    assert.equal(h.history.length,1);assert.equal(h.visible(h.original.id),false);
+  }
+});
+
 test('split output declines nonstandard gamma before modifying the project',async()=>{
   const h=setup();
   h.action.batchPlay=async()=>[{colorSettings:{RGBBlendGamma:true}}];
@@ -485,6 +500,17 @@ async function warmBasis(h) {
   state.basis=await h.host.installStarBasis(state,'r1',bands,h.meta,()=>true);
   return {state,doc,bands};
 }
+
+test('gray star endpoints interpolate encoded data inside their own Linear Light group',async()=>{
+  const h=setup(),meta={...h.meta,starEncoding:'gray'};
+  const state=await h.host.canvasStarPreview(null,h.result,meta,h.background,'linearLight',h.api,()=>{});
+  const bands=await h.host.readStarBasis('processed',meta,async()=>new Uint16Array(meta.width*8*3).buffer,()=>true);
+  state.basis=await h.host.installStarBasis(state,'gray',bands,meta,()=>true);
+  assert.equal(state.basis.group.blendMode,'linearLight');
+  assert.equal(await h.host.showStarBasis(state,.4,()=>true),true);
+  assert.equal(state.basis.high.opacity,40);assert.equal(state.basis.high.blendMode,'normal');
+  assert.equal(state.basis.visible,true);
+});
 
 test('glow curvature maps only preview opacity while preserving exact endpoints',async()=>{
   const h=setup(),{state}=await warmBasis(h);

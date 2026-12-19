@@ -312,9 +312,10 @@ async function removeStarBasis(group) {
 
 async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction',unlitKey=null) {
   const doc=app.activeDocument;
+  const gray=meta.starEncoding==='gray' && mode!=='joint';
   if(!isCurrent() || !doc || doc.id!==state.docID || doc.id===meta.docID || state.sourceDocID!==meta.docID ||
      doc.width!==meta.width || doc.height!==meta.height || doc.bitsPerChannel!==constants.BitsPerChannelType.SIXTEEN ||
-     state.blend!=='screen' || !state.image || !ownsStarPreview(state,doc)) return null;
+     state.blend!==(gray?'linearLight':'screen') || !state.image || !ownsStarPreview(state,doc)) return null;
   const joint=mode==='joint',label=joint?'缩星与辉光':mode==='glow'?'辉光':'缩星';
   const refresh=joint && bands[0]===null;
   if(refresh && (!state.basis || state.basis.visible || state.basis.region ||
@@ -367,7 +368,7 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction',
     if(light && group.layers[0].id!==light.id) light.move(group.layers[0],constants.ElementPlacement.PLACEBEFORE);
     if(group.layers[light?1:0].id===low.id) high.move(low,constants.ElementPlacement.PLACEBEFORE);
     if(ends.some((item,i)=>group.layers[i].id!==item.id)) throw new Error('预览层顺序已变化。');
-    group.visible=false;group.blendMode=constants.BlendMode.SCREEN;
+    group.visible=false;group.blendMode=gray?constants.BlendMode.LINEARLIGHT:constants.BlendMode.SCREEN;
     if(light) {light.blendMode=constants.BlendMode.SCREEN;light.visible=true;}
     low.visible=true;high.visible=true;group.visible=false;
     group.move(effect,constants.ElementPlacement.PLACEBEFORE);
@@ -595,7 +596,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       if(next.basis) {
         const group=doc.layers.find(l=>l.id===next.basis.groupID);
         if(!group) next.basis=null;
-        else if(next.originalKey!==originalKey || blendMode!=='screen') {
+        else if(next.originalKey!==originalKey || next.blend!==blendMode || !['screen','linearLight'].includes(blendMode)) {
           if(next.basis.region && !next.basis.visible) await next.basis.region.delete();
           await removeStarBasis(group);next.basis=null;
         } else {
@@ -919,9 +920,10 @@ async function applyStarResult({doc,source,background,blend,result,meta,preview,
       layer.blendMode===constants.BlendMode.SCREEN && layer.opacity===100 && layer.fillOpacity===100 ? layer : null;
   }
   const split=result?.glowImage;
-  if(split && (blend!=='screen' || meta.size!==16 || meta.components!==4 || meta.starEncoding!=='black' ||
+  const gray=split && meta.starEncoding==='gray' && blend==='linearLight';
+  if(split && (!gray && (blend!=='screen' || meta.starEncoding!=='black') || meta.size!==16 || meta.components!==4 ||
       !await documentBlending()))
-    throw new Error('独立辉光需要常规 RGB 滤色混合。请取消「辉光单独成层」后应用，保留现有色彩设置。');
+    throw new Error('独立辉光需要常规 RGB 混合。请取消「辉光单独成层」后应用，保留现有色彩设置。');
   const reuse=!split && !!exactLayer();
   const current=()=>history===undefined || doc.activeHistoryState.id===history;
   const bands=reuse?null:await readStarResult(result,meta,api,current);
@@ -944,19 +946,28 @@ async function applyStarResult({doc,source,background,blend,result,meta,preview,
       layer.move(copy,constants.ElementPlacement.PLACEBEFORE);
     }
     if(copy || split) {
-      const fromLayers=copy?[layer,copy]:[layer];
+      const fromLayers=copy && !gray?[layer,copy]:[layer];
       if(split) {
         layer.opacity=100;
-        if(!copy) layer.blendMode=constants.BlendMode.NORMAL;
+        if(!copy || gray) layer.blendMode=constants.BlendMode.NORMAL;
         const light=await write(doc,split,glowMeta,source.name+'_glow',api,report,context,null,glowBands);
-        light.visible=true;light.opacity=100;light.blendMode=constants.BlendMode.SCREEN;
+        light.visible=true;light.opacity=100;
+        light.blendMode=gray?constants.BlendMode.LINEARDODGE:constants.BlendMode.SCREEN;
         light.move(layer,constants.ElementPlacement.PLACEBEFORE);
         fromLayers.unshift(light);
       }
-      const blendMode=copy?constants.BlendMode.NORMAL:constants.BlendMode.SCREEN;
+      const blendMode=gray?constants.BlendMode.LINEARLIGHT:copy?constants.BlendMode.NORMAL:constants.BlendMode.SCREEN;
       root=await doc.createLayerGroup({name:source.name+' · 星点加工合成',fromLayers,blendMode});
       if(!root) throw new Error('无法创建星点加工组，已停止应用。');
       if(split) root.blendMode=blendMode;
+      if(gray && copy) {
+        // Add light to the encoded correction before applying Linear Light,
+        // keeping the negative difference intact even over a dark sky.
+        root.move(copy,constants.ElementPlacement.PLACEBEFORE);
+        root=await doc.createLayerGroup({name:source.name+' · 天空与星点',fromLayers:[root,copy],
+          blendMode:constants.BlendMode.NORMAL});
+        if(!root) throw new Error('无法创建天空与星点组，已停止应用。');
+      }
     }
     if(context.isCancelled) throw new Error('用户取消了操作。');
     await archiveLayer(doc,source);

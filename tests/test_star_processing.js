@@ -1519,6 +1519,19 @@ test('Screen keeps the same opaque star group when adding a first background, ch
   }
 });
 
+test('16-bit gray Linear Light edits warm individual endpoints without requesting joint screen or sparse patches',async()=>{
+  const h=await reductionHarness({glow:true,alternate:true,configure:h=>{
+    h.layers.get(11).blendMode='linearLight';h.values.processBlend='linearLight';
+  }});
+  const first=h.jobs.get('job1').request;
+  assert.equal(first.starEncoding,'gray');assert.equal(first.reductionBasis,true);assert.equal(first.alternateBasis,true);
+  assert.ok(!first.jointBasis && !first.basisChanges);
+  h.drag(.49);await h.flush();assert.equal(h.calls.quick.at(-1).strength,.49);
+  await h.tick(180);await h.complete('job2');
+  h.elements.get('processSplitGlow').checked=true;
+  await h.emit('processExecute','click');assert.equal(h.calls.jobs.at(-1).request.splitGlow,true);
+});
+
 test('unsupported star and composition combinations bypass basis generation',async()=>{
   for(const configure of [
     h=>h.doc.bitsPerChannel='thirtytwo',h=>h.doc.mode='gray',h=>h.values.processBlend='lighten',

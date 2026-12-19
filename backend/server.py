@@ -508,10 +508,12 @@ class Store:
                         options["canceled"] = lambda: job.get("cancel", False)
                         purpose = "star-source" if encoding == "signed" and self.images[request["image"]]["purpose"] == "star-source" else "image"
                         pixels = self.get(request["image"], purpose)
-                        if encoding == 'black' and self.images[request["image"]].get('opaque16'):
+                        if encoding in ('black', 'gray') and self.images[request["image"]].get('opaque16'):
                             self.processing_cache['opaque16'] = pixels
                         mode = 'glow' if request.get("glowBasis") is True else 'reduction'
-                        want_basis = request.get(mode+"Basis") is True and encoding == 'black' and scale == 1
+                        gray_basis = (encoding == 'gray' and request.get('packed16') is True
+                                      and self.processing_cache.get('opaque16') is pixels)
+                        want_basis = request.get(mode+"Basis") is True and (encoding == 'black' or gray_basis) and scale == 1
                         box = request.get('previewRegion')
                         split = request.get('splitGlow') is True
                         if request.get('selectionOnly') is True:
@@ -519,12 +521,12 @@ class Store:
                                 raise ValueError('筛选图仅用于预览。')
                             options['selection_only'] = True
                         if split:
-                            if (encoding != 'black' or scale != 1 or request.get('preview') or want_basis or
+                            if (encoding not in ('black', 'gray') or scale != 1 or request.get('preview') or want_basis or
                                     box is not None or pixels.shape[2] != 4 or
                                     self.processing_cache.get('opaque16') is not pixels):
-                                raise ValueError('独立辉光需要完全不透明的 16 位 RGB 黑底星点。请取消单独输出后重试。')
+                                raise ValueError('独立辉光需要完全不透明的 16 位 RGB 星点。请取消单独输出后重试。')
                             options['glow_output'] = np.empty((*pixels.shape[:2], 3), 'f4')
-                        if want_basis and request.get('packed16') is True and box is not None:
+                        if want_basis and not gray_basis and request.get('packed16') is True and box is not None:
                             try:
                                 patch = preview_region(pixels, box, request['settings'], self.path,
                                                        self.processing_cache, options['canceled'])
@@ -593,6 +595,8 @@ class Store:
                                     raise InterruptedError("星点加工已取消")
                                 if basis is None:
                                     break
+                                if gray_basis:
+                                    basis['gray'] = True
                                 if name == mode:
                                     self.basis = dict(image=result['image'], source=request['image'], params=basis)
                                 else:
@@ -601,11 +605,11 @@ class Store:
                                 result[name+'Basis'] = basis.get('interval', True)
                                 if 'curve' in basis:
                                     result['glowCurve'] = basis['curve']
-                                if name == 'reduction' and request.get('basisChanges') is True and result.get('packed16'):
+                                if not gray_basis and name == 'reduction' and request.get('basisChanges') is True and result.get('packed16'):
                                     self.basis['changes'] = result['basisChanges'] = True
                                 if name == 'reduction' and basis['glow'] is not None:
                                     result['haloReuseLimit'] = basis['maxDelta']
-                            if request.get('jointBasis') is True and 'alternateBasis' in result and 'glowCurve' in result:
+                            if not gray_basis and request.get('jointBasis') is True and 'alternateBasis' in result and 'glowCurve' in result:
                                 from .star_processing import joint_basis
                                 try:
                                     shared = joint_basis(pixels, request['settings'], self.processing_cache,
