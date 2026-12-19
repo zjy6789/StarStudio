@@ -639,3 +639,16 @@ last-frame22-flow.json。与 `a9a5d82` 控制器做旧新新旧旧新六轮对�
 | 同上 | 245 ms | 19 / 11 | 30 | 98 / 1069 |
 
 第一组输入间隔 145/185/230/265 ms，第二组 230/275 ms，第三组 145/185/230/275 ms。第三组的 115 ms 只在临时进程中切换，未公开新的面板参数。第一组末次提交均未进入等待。第二组延后时在松手后约 0–11 ms 启动全图，直接计算可在松手前 9–58 ms 启动。减少被打断的完整计算和改善局部响应值得保留，不能据此认为松手到全图必然更快。原型记录 radius24-stage-pilot 的计数挂到了错误的参数位置，已剔除。
+
+### 复现半径手势
+
+`c2e6f46` 扩展了现有回环工具。准备直立、扁平、未压缩、包含 RGB ICC 的黑底 RGB16 星点 TIFF。输出用新文件名。依赖本项目环境及 Node，不启动、安装或读取 Photoshop。下面两行的 `$src` 指同一张输入。时间单位均为毫秒。
+
+~~~powershell
+.\.venv\Scripts\python.exe -B -m tools.p0_flow $src .\artifacts\radius.json --glow --radius-ms 230 --region-delay-ms 58 --release-ms 121 --verify
+.\.venv\Scripts\python.exe -B -m tools.p0_flow $src .\artifacts\direct.json --glow --radius-ms 230 --region-delay-ms 58 --release-ms 121 --verify --immediate-full
+~~~
+
+从初始半径 12 开始，模拟 100% 中央视野，依次输入 10–18 px，间隔 230 ms，每次尝试局部写回前人为等 58 ms，最后一个值停留 121 ms 后松手。第二条只在测试服务端关闭延后整图。分别查看 `radius.inputs`、`jobs`、`patches`、`clears`、`finish` 以及 `release`、`beforeRelease`、`fullAfterRelease`。前五个字段的 ms 与 `marks` 同起点。未提交的输入也有记录。停留较长时全图可能已在松手前完成。验证时比较输入摘要、参数、RGB16/还原不透明 RGBA16 的摘要及对应快速端点，图层历史和写回只在测试替身检查，`photoshop` 必须为 false。此工具不报告可见帧率。
+
+实拍 3100×2020，flow-radius24-b-regular/immediate.json。两轮各上传 1 次、结束 2 个任务、取消 7 个。经过 12 px 时恢复已有精算，所以各撤下一次临时层。5 / 2 次在松手前完成局部回调，松手至最后一块 38 / 151 ms，全图 1017 / 1065 ms。两个报告的输入、参数、精算和快速层摘要各自一致。样本只用于复现，不可从这两轮推算长期性能。
