@@ -299,6 +299,29 @@ test('an eye toggle inside a detail group without history protects the modified 
   assert.ok(h.app.documents.includes(tab));assert.equal(h.history.length,0);
 });
 
+test('changed cloud previews cannot be regenerated or exposed as new inputs after cancel',async()=>{
+  const h=harness(false);
+  await h.send('detailChoose');
+  const tab=h.app.activeDocument;
+  tab.layers[1].layers[0].visible=false;
+  h.app.activeDocument=h.source;
+  await assert.rejects(h.send('detailChoose'),/已改动|预览.*变化/);
+  assert.equal(h.requests.length,1);
+  h.app.activeDocument=tab;
+  await h.send('detailCancel');
+  assert.equal(h.app.activeDocument,tab);
+  assert.equal(h.ui.previewDocumentID(),null);
+  assert.equal(h.ui.isDetachedPreview(tab.id),true);
+  assert.match(h.get('status').textContent,/保留.*源照片/);
+  h.app.activeDocument=h.source;
+  await h.send('detailChoose');
+  assert.equal(h.ui.isDetachedPreview(tab.id),true);
+  assert.notEqual(h.ui.previewDocumentID(),tab.id);
+  await tab.closeWithoutSaving();
+  h.ui.updateActions();
+  assert.equal(h.ui.isDetachedPreview(tab.id),false);
+});
+
 test('copied cloud bands survive star processing with opacity and eye state intact',async()=>{
   const h=harness(false);
   h.select(h.backdrop);

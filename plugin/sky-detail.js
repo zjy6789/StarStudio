@@ -11,6 +11,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     'airglow-green':'绿色气辉候选','airglow-red':'红色气辉候选'};
   const groupName=()=> '云气增强 · '+names[$('detailMode').selectedIndex];
   const applied=new Map();
+  const detached=new Set();
   const duplicateMessage='此底图已有同类增强。请调整对应增强层的不透明度，或选择其他模式。';
   $('detailMode').selectedIndex=1;
   const mode=()=>modes[$('detailMode').selectedIndex];
@@ -82,6 +83,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     $('detailSummary').textContent=instructions();
   }
   function updateActions(busy=isBusy()) {
+    for(const id of detached) if(!contains(id)) detached.delete(id);
     if(preview && !contains(preview.tabID)) clearPreview();
     let selected=false;
     try {selected=!!selectedLayer('backgroundSource').layer;} catch(_) {}
@@ -90,7 +92,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     const scope=$('detailWeights').checked;
     let reason=!selected?'请先选择无星底图。':!preview?'请先生成增强预览。':scope?'关闭「查看作用范围」后可应用。':'';
     if(!busy && !reason) {
-      try {validate(preview);} catch(_) {reason='文档或预览已变化，请重新生成增强预览。';}
+      try {validate(preview);} catch(_) {reason='文档或预览已变化，请取消后回到源照片重新生成预览。';}
     }
     const applyButton=$('detailApply');
     applyButton.disabled=busy || !!reason;
@@ -121,7 +123,10 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
         if(contains(restore)) app.activeDocument=restore===p.input.docID?p.input.doc:active;
       }
     },{commandName:'关闭云气预览'});
+    const kept=contains(p.tabID);
+    if(kept) detached.add(p.tabID);
     clearPreview();
+    return kept;
   }
 
   async function create(input,meta,result) {
@@ -184,13 +189,15 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     },{commandName:'预览云气增强'});
   }
   async function choose() {
+    if(preview && contains(preview.tabID) && !owned(preview))
+      throw Error('云气预览已改动或另存。请先取消，保留修改后回到源照片。');
     const input=source();
     amount();
     await host.checkCloudBase(input.doc,input.layer);
     const external=mode()==='siril';
     const file=external?await fs.getFileForOpening({types:['tif','tiff'],allowMultiple:false}):null;
     if(external && !file) return;
-    await discard();
+    if(await discard()) throw Error('已保留改动的预览，请回到源照片重新生成。');
     await ensureService();
     if(!current(input) || app.activeDocument?.id!==input.doc.id)
       throw new Error('请回到无星底图所在的原工程再生成预览。');
@@ -314,10 +321,15 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
       canceled=true;
       try {await api('/jobs/'+task,undefined,false,'DELETE');} catch(e) {status(e.message,true);}
     } else if(!isBusy()) {
-      try {await discard();updateActions();status('已退出云气预览，原工程未修改。');}
+      try {
+        const kept=await discard();
+        updateActions();
+        status(kept?'已保留改动的预览。请回到源照片继续处理。':'已退出云气预览，原工程未修改。');
+      }
       catch(e) {status(e.message,true);}
     }
   });
-  return {updateActions,previewDocumentID:()=>preview?.tabID ?? null,previewSourceID:()=>preview?.input.docID};
+  return {updateActions,isDetachedPreview:id=>detached.has(id),
+    previewDocumentID:()=>preview?.tabID ?? null,previewSourceID:()=>preview?.input.docID};
 }
 module.exports={setup};

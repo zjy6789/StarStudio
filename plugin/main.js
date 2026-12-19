@@ -142,14 +142,17 @@ function previewSource(id) {
     if(ui?.previewDocumentID()===id) return ui.previewSourceID();
   return residualUI?.previewSourceID(id);
 }
-function isPreview(id) { return previewSource(id)!=null; }
+function isPreview(id) { return previewSource(id)!=null || !!detailUI?.isDetachedPreview?.(id); }
 function sourceDocument() {
   const active=host.app.activeDocument;
+  if(active && detailUI?.isDetachedPreview?.(active.id)) return null;
   const source=processUI?.isModalBusy()?docID:previewSource(active?.id);
   // A panel reload can leave behind an unsaved tab from a previous session.
   // A recognizable name can block unsafe input, never establish ownership.
   if(source==null && active && /^星点加工预览(?:$| · )/.test(active.title) && !active.path &&
      active.layers.some(l=>['原星点预览','星点预览','背景预览'].includes(l.name))) return null;
+  if(source==null && active && /^云气增强预览 · /.test(active.title) && !active.path &&
+     active.layers.some(l=>['原无星底图','已有云气增强','作用范围'].includes(l.name))) return null;
   return source==null?active:host.app.documents.find(d=>d.id===source);
 }
 function workingDocument() {

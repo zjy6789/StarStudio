@@ -75,6 +75,7 @@ function panel(options={}) {
       if(name==='./linear-preparation.js')return {setup:options=>{prepareSetups++;h.prepareOptions=options;return {updateActions(){},setLastMaster:(file,format)=>{h.lastMaster={file,format};}};}};
       if(name==='./background.js')return {setup:options=>{h.backgroundOptions=options;return {updateActions(){},sync(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.backgroundPreviewID};}};
       if(name==='./sky-detail.js')return {setup:options=>{h.detailOptions=options;return {
+        isDetachedPreview:id=>h.detachedCloud===id,
         updateActions(){h.detailChecks=(h.detailChecks||0)+1;},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.detailPreviewID};}};
       if(name==='./protected-stretch.js')return {setup:options=>{h.stretchOptions=options;return {updateActions(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.stretchPreviewID,setLastPrepared:file=>{h.lastPrepared=file;}};}};
       if(name==='./star-processing.js')return {setup:options=>{processSetups++;h.processOptions=options;return processUI;}};
@@ -424,6 +425,23 @@ test('a leftover preview from an earlier panel session must not become a new pho
   assert.throws(()=>h.processOptions.selectedLayer('processSource'),/源照片/);
   h.host.app.activeDocument=h.doc;await h.tick(800);
   assert.equal(h.get('processSource').menu.children.length,2);
+});
+
+test('detached or leftover cloud previews cannot supply a temporary layer to any tool',async()=>{
+  const h=panel();await h.settle();await h.emit('backgroundTab');
+  const tab={...h.doc,id:91,title:'云气增强预览 · night',
+    layers:[{id:11,name:'云气增强 · 银河细节'},{id:12,name:'原无星底图'}]};
+  h.host.app.documents.push(tab);h.host.app.activeDocument=tab;await h.tick(800);
+  assert.throws(()=>h.processOptions.selectedLayer('source'),/源照片/);
+  tab.title='另存的草稿.psd';tab.path='D:/work';h.detachedCloud=tab.id;
+  await h.tick(800);
+  for(const id of ['source','backgroundSource','processSource','processBackground'])
+    assert.equal(h.get(id).menu.children.length,0);
+  assert.throws(()=>h.processOptions.selectedLayer('source'),/源照片/);
+  h.host.app.activeDocument=h.doc;await h.tick(800);
+  assert.equal(h.processOptions.selectedLayer('source').doc,h.doc);
+  h.host.app.activeDocument=tab;h.detachedCloud=null;await h.tick(800);
+  assert.equal(h.processOptions.selectedLayer('source').doc,tab);
 });
 
 test('returning to an edited preview never offers its internal fast layers as sources',async()=>{
