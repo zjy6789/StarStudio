@@ -52,6 +52,9 @@ def generate(fixtures, output):
     encode16(halo).tofile(output/'grayHalo.bin')
     enhanced,weight,_=local_enhance(sky[box].astype('f4')/65535,'milkyway',1)
     rgba('enhanced',enhanced)
+    original=sky[box].astype('f4')/65535
+    airglow,_,_=local_enhance(original,'airglow-red',1)
+    rgba('addition',.5+(airglow-original)*.5)
     encode16(np.repeat(weight[...,None],3,axis=2)).tofile(output/'weights.bin')
     source=(ROOT/'tools/field_host.psjs').read_text(encoding='utf8')
     for name in ('host','framing','sky-detail'):

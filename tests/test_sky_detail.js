@@ -37,9 +37,9 @@ function harness(external=true) {
     job:async(request,started)=>{
       requests.push(request);started('testing');if(h.wait)await h.wait;
       if(h.error)throw h.error;
-      if(request.mode!=='siril')return {image:'result',packed16:true,weightImage:'weights',
+      if(request.mode!=='siril')return {image:'result',packed16:true,difference:!h.legacy && request.difference,weightImage:'weights',
         signal:{mode:request.mode,coverage:.08}};
-      return {image:'result',packed16:true,alignment:{alignment:'registered',verifiedRegions:18,totalRegions:20,
+      return {image:'result',packed16:true,difference:request.difference,alignment:{alignment:'registered',verifiedRegions:18,totalRegions:20,
         medianResidualPx:.13,sourceICC:null}};
     },
     report(){},status:(message,error)=>messages.push({message,error}),refresh(){},
@@ -162,12 +162,61 @@ test('Siril refuses incompatible inputs and releases bridge storage on processin
   assert.equal(h.source.layers.length,2);assert.equal(h.ui.previewDocumentID(),null);
 });
 
-test('Siril leaves an existing stack of clipped adjustments in place',async()=>{
+test('Siril leaves an unconfirmed stack of clipped adjustments in place',async()=>{
   const h=harness(),upper=h.layer(h.source,'局部曲线');
   upper.isClippingMask=true;h.source.layers.unshift(upper);
   await assert.rejects(h.send('detailChoose'),/剪贴/);
   assert.equal(h.requests.length,0);
   assert.equal(h.source.layers[0],upper);
+});
+
+test('airglow adds its own change above existing Milky Way detail, retaining both strengths',async()=>{
+  const h=harness(false);
+  h.get('detailAmount').value=40;
+  await h.send('detailChoose');await h.send('detailApply');
+  const first=h.source.layers[0];
+  h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+  h.get('detailAmount').value=25;
+  await h.send('detailChoose');
+  assert.equal(h.requests.at(-1).difference,true);
+  const tab=h.app.activeDocument;
+  assert.equal(tab.layers[1].blendMode,'linearLight');
+  assert.equal(tab.layers[2].layers[0].opacity,40);
+  await h.send('detailApply');
+  const [second,prior,base]=h.source.layers;
+  assert.equal(second.opacity,25);assert.equal(second.blendMode,'linearLight');
+  assert.ok(second.isClippingMask && prior.isClippingMask);
+  assert.equal(prior,first);assert.equal(first.opacity,40);assert.equal(base,h.original);
+  assert.equal(h.history.length,2);
+  await assert.rejects(h.send('detailChoose'),/同类增强/);
+});
+
+test('a second enhancement stops if the first is unclipped or the bridge returns a full image',async()=>{
+  for(const reason of ['background','unclipped','oldBridge']) {
+    const h=harness();
+    h.original.isBackgroundLayer=reason==='background';
+    await h.send('detailChoose');await h.send('detailApply');
+    h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+    if(reason==='unclipped') h.source.layers[0].isClippingMask=false;
+    h.legacy=reason==='oldBridge';
+    await assert.rejects(h.send('detailChoose'),h.legacy?/配套/:/剪贴/);
+    assert.equal(h.app.documents.length,1);
+    assert.equal(h.source.layers.length,3);
+    assert.equal(h.history.length,1);
+  }
+});
+
+test('a changed prior layer in an additional preview prevents writeback and closing user work',async()=>{
+  const h=harness();
+  await h.send('detailChoose');await h.send('detailApply');
+  h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+  await h.send('detailChoose');
+  const tab=h.app.activeDocument;
+  tab.layers[2].layers[0].visible=false;
+  await assert.rejects(h.send('detailApply'),/已变化/);
+  await h.send('detailCancel');
+  assert.ok(h.app.documents.includes(tab));
+  assert.equal(h.history.length,1);
 });
 
 test('cancellation during registration cannot publish its late result',async()=>{

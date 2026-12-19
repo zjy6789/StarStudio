@@ -529,6 +529,17 @@ class Store:
                                 output, weights, stats = local_enhance(
                                     source, mode, protection=self.get(mask) if mask else None, **options)
                             details = dict(signal=stats)
+                        if request.get('difference') is True:
+                            # A second clipped effect adds only its own change in Linear Light.
+                            # Preserve the original source and its alpha for later adjustments.
+                            for y in range(0, len(output), 128):
+                                if job.get('cancel'):
+                                    raise InterruptedError('云气增强已取消。')
+                                rgb = output[y:y+128, :, :3]
+                                rgb -= source[y:y+128, :, :3]
+                                rgb *= .5
+                                rgb += .5
+                            details['difference'] = True
                         saved = self.save_star_result(output)
                         self.images[saved]['packed16'] = True
                         job['result'] = dict(image=saved, packed16=True, **details)

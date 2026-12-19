@@ -99,6 +99,31 @@ def test_input_limits():
         local_enhance(np.dstack([v, np.zeros(v.shape[:2], 'f4')]), 'nebula', .5)
 
 
+@pytest.mark.parametrize('mode', ['milkyway', 'airglow-green', 'nebula'])
+def test_sky_adjustment_encodes_only_its_change_from_the_original(tmp_path, mode):
+    raw = np.rint(field(1 if mode=='airglow-green' else 0)*65535).astype('<u2')
+    h, w = raw.shape[:2]
+    store = Store(tmp_path/'bridge')
+    key = store.create(w, h, 4)
+    store.images[key]['upload16'] = True
+    store.upload_band(key, 'image', dict(y=0, rows=h, format='u16', opaque='1'), raw.tobytes())
+    base = store.get(key).copy()
+    expected, _, _ = local_enhance(base, mode, 1)
+    jid = store.job(dict(op='enhance', image=key, mode=mode, strength=1, difference=True))
+    for _ in range(80):
+        job = store.status(jid,'done')
+        if job['state'] not in ('queued','running'):
+            break
+    assert job['state']=='done', job
+    result = job['result']
+    assert result['difference'] is True
+    pixels = store.get(result['image'])
+    np.testing.assert_allclose(base[..., :3]+2*pixels[..., :3]-1, expected[..., :3], rtol=0, atol=2e-7)
+    np.testing.assert_array_equal(pixels[..., 3], 1)
+    np.testing.assert_array_equal(base, store.get(key))
+    store.release_images()
+
+
 def test_direct_cli_and_bridge_offer_matching_weights_and_respect_selections(tmp_path, capsys):
     raw = np.rint(field(0)*65535).astype('<u2')
     h, w = raw.shape[:2]

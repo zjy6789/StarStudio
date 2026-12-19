@@ -79,7 +79,7 @@ async function main(){
   check(doc.bitsPerChannel===constants.BitsPerChannelType.SIXTEEN,'RGB16');
   const meta={docID:doc.id,width:doc.width,height:doc.height,components:4,size:16,colorSpace:'RGB',starEncoding:'black',sourceKey:'field'};
   const disk={};
-  for(const key of ['input','effect','separate','halo','gray','grayEffect','grayStars','grayHalo','enhanced','weights'])
+  for(const key of ['input','effect','separate','halo','gray','grayEffect','grayStars','grayHalo','enhanced','addition','weights'])
     disk[key]=await (await fs.getEntryWithUrl(root+'/'+key+'.bin')).read({format:storage.formats.binary});
   async function api(url,body,binary,method) {
     if(method==='DELETE')return {};
@@ -236,7 +236,8 @@ async function main(){
   const initial=doc.activeHistoryState;
   const ui=detail.exports.setup({run:fn=>fn(),api,status:msg=>{report.detailStatus=msg;},report:noop,
     selectedLayer:()=>({doc,layer:background}),isBusy:()=>false,refresh:noop,ensureService:async()=>{},
-    job:async request=>({image:'enhanced',weightImage:'weights',packed16:true,signal:{mode:request.mode,coverage:.2}})});
+    job:async request=>({image:request.difference?'addition':'enhanced',difference:request.difference,
+      weightImage:'weights',packed16:true,signal:{mode:request.mode,coverage:.2}})});
   control('detailMode').selectedIndex=1;
   control('detailMode').change();
   await control('detailChoose').click();
@@ -256,14 +257,40 @@ async function main(){
   const cloudState=doc.activeHistoryState;
   doc.activeHistoryState=initial;
   check(!diff(await capture(doc),original),'sky undo');
-  await step('sky with stars');
+  await step('airglow over Milky Way');
   doc.activeHistoryState=cloudState;
   const detailLayer=doc.layers.find(item=>item.isClippingMask);
   check(!!detailLayer && !diff(await capture(doc),after),'sky redo');
+  control('detailMode').selectedIndex=4;control('detailMode').change();
+  control('detailAmount').value=25;
+  await control('detailChoose').click();
+  const airID=ui.previewDocumentID();owned.add(airID);
+  const air=app.documents.find(d=>d.id===airID);
+  const both=await capture(air);
+  report.airSignal=diff(both,after);
+  check(report.airSignal>10,'airglow changes enhanced sky');
+  control('detailBefore').checked=true;await control('detailBefore').change();
+  report.airBeforeDelta=diff(await capture(air),after);
+  check(report.airBeforeDelta===0,'before retains first enhancement');
+  control('detailBefore').checked=false;await control('detailBefore').change();
+  await control('detailApply').click();
+  const airLayer=host.skyLayers(doc,background)[0];
+  report.airApplyDelta=diff(await capture(doc),both);
+  check(report.airApplyDelta===0 && airLayer.blendMode===constants.BlendMode.LINEARLIGHT &&
+    host.skyLayers(doc,background).length===3,'two independent sky effects');
+  const airState=doc.activeHistoryState;
+  airLayer.opacity=0;
+  check(!diff(await capture(doc),after),'zero airglow keeps Milky Way intact');
+  doc.activeHistoryState=airState;
+  doc.activeHistoryState=cloudState;
+  check(!diff(await capture(doc),after),'undo only airglow');
+  doc.activeHistoryState=airState;
+  check(!diff(await capture(doc),both),'redo airglow');
+  await step('sky with stars');
   const chosen=await host.transaction(doc,'Stars over enhanced sky',async context=>{
     const layer=await host.write(doc,'input',meta,'stars2',api,noop,context,null,[new Uint16Array(disk.input)]);
     host.setStarBlendMode(layer,'screen',doc);
-    layer.move(detailLayer,constants.ElementPlacement.PLACEBEFORE);
+    layer.move(airLayer,constants.ElementPlacement.PLACEBEFORE);
     return layer;
   });
   const anchor=doc.activeHistoryState,starSky=await capture(doc);
@@ -287,8 +314,9 @@ async function main(){
   report.appliedSkyWithStarsDelta=diff(updated,await capture(doc));
   check(report.appliedSkyWithStarsDelta===0 && detailLayer.isClippingMask,'star apply keeps cloud layer and preview');
   const cloudCopy=out.root.layers[1];
-  check(cloudCopy.layers.length===2 && cloudCopy.layers[0].isClippingMask &&
-    cloudCopy.layers[0].opacity===detailLayer.opacity && cloudCopy.layers[1].id!==background.id,'cloud remains editable');
+  check(cloudCopy.layers.length===3 && cloudCopy.layers[0].isClippingMask && cloudCopy.layers[1].isClippingMask &&
+    cloudCopy.layers[0].opacity===airLayer.opacity && cloudCopy.layers[1].opacity===detailLayer.opacity &&
+    cloudCopy.layers[2].id!==background.id,'cloud remains editable');
   const prev=doc.activeHistoryState;
   await step('reapply stars');
   const backAgain={doc,layer:background,key:prev.id};
@@ -311,7 +339,10 @@ async function main(){
     owned.add(preview.docID);
     const tab=app.documents.find(d=>d.id===preview.docID);
     const expected=await capture(tab);
-    check(tab.layers[0].id===preview.effectID && tab.layers[1].layers.length===2,'stars outside cloud group');
+    const backdrop=tab.layers[1].layers;
+    check(tab.layers[0].id===preview.effectID && backdrop.length===3 &&
+      backdrop[0].blendMode===constants.BlendMode.LINEARLIGHT && backdrop[0].isClippingMask &&
+      backdrop[1].isClippingMask && !backdrop[2].isClippingMask,'stars outside cloud group');
     app.activeDocument=doc;
     const split={...full,image:gray?'grayStars':'separate',glowImage:gray?'grayHalo':'halo'};
     const edit=await host.applyStarResult({doc,source:src,background,blend,history:anchor.id,
