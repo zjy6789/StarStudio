@@ -249,6 +249,16 @@ test('optional calibration file/folder choices, clearing, and dark-flat dependen
   await h.execute();assert.deepEqual(h.calls.jobs.at(-1).calibration.dark,[]);
 });
 
+test('a calibration folder with RAW and JPEG sidecars only selects calibratable photos',async()=>{
+  const h=panel();await h.select();
+  h.folder={getEntries:async()=>[file('dark.NEF'),file('dark.JPG'),file('preview.png')]};
+  await h.emit('stackDarkFolder');assert.equal(h.get('stackDarkSummary').textContent,'1 张');
+  h.folder={getEntries:async()=>[file('dark.jpg')]};
+  await assert.rejects(h.emit('stackDarkFolder'),/RAW.*TIFF/);
+  await h.execute();
+  assert.deepEqual(h.calls.jobs.at(-1).calibration.dark,[file('dark.NEF').nativePath]);
+});
+
 test('linear TIFF confirmation follows the inspected batch, not canceled pickers or reference changes',async()=>{
   const h=panel(),confirmed=h.get('stackLinearTiff');
   h.files=[file('sky1.tif'),file('sky2.tif')];await h.select();

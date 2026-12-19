@@ -103,3 +103,44 @@ def test_ground_rejects_calibration_overlap_or_invalid_input(tmp_path, capsys):
     assert '校准' in r['error']['message'] and not dest.exists()
     bad = cli(capsys,'ground',paths[0],paths[0],'--output',dest,code=3)
     assert bad['error']['code'] == 'INPUT' and not dest.exists()
+
+
+@pytest.mark.parametrize('role',['dark','bias','darkflat'])
+def test_flat_cannot_double_as_a_dark_or_bias_in_preflight_or_backend(tmp_path, capsys, role):
+    from backend.stacking import stack
+    paths = frames(tmp_path)
+    flat, lights = paths[0], paths[1:]
+    out = tmp_path/'result'
+    report = cli(capsys, 'ground', *lights, '--linear-tiff', '--flat', flat, '--'+role, flat,
+                 '--output', out, '--dry-run', code=3)
+    assert '平场' in report['error']['message'] and not out.exists()
+    request = dict(paths=lights, target='ground', format='tiff32', output=str(tmp_path/'out.tif'),
+                   calibration={'flat':[flat],role:[flat],'linearTiff':True})
+    with pytest.raises(ValueError,match='平场.*相同文件'):
+        stack(request,tmp_path,lambda _:None,lambda _:None)
+    assert not (tmp_path/'out.tif').exists()
+
+
+def test_preflight_checks_independent_ground_and_flat_by_file_identity(tmp_path,capsys):
+    paths = frames(tmp_path)
+    alias = tmp_path/'第二个名字.tif'
+    alias.hardlink_to(paths[2])
+    args = ['stack', *paths[:2], '--ground', *paths[2:4], '--linear-tiff', '--output', tmp_path/'result', '--dry-run']
+    r = cli(capsys, *args, '--bias', alias, code=3)
+    assert '亮场' in r['error']['message']
+    r = cli(capsys, 'ground', *paths[:2], '--flat', paths[2], '--dark', alias,
+            '--linear-tiff', '--output', tmp_path/'result', '--dry-run', code=3)
+    assert '平场' in r['error']['message']
+    # Reuse between the sky and ground, and a matched dark and flat-dark, remains valid.
+    cli(capsys,'stack',*paths[:2],'--ground','--flat',paths[2],'--dark',paths[3],
+        '--darkflat',paths[3],'--linear-tiff','--output',tmp_path/'result','--dry-run')
+
+
+def test_preflight_cannot_use_rendered_flats_with_sensor_lights(tmp_path,capsys):
+    raw = [tmp_path/'a.nef',tmp_path/'b.nef']
+    flat = tmp_path/'flat.tif'
+    for file in [*raw,flat]:
+        file.touch()
+    result = cli(capsys,'stack',*raw,'--flat',flat,'--linear-tiff','--output',tmp_path/'out','--dry-run',code=3)
+    assert 'RAW' in result['error']['message'] and 'TIFF' in result['error']['message']
+    assert not (tmp_path/'out').exists()

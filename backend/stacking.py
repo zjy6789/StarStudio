@@ -181,7 +181,7 @@ def stack(request, scratch, progress, message, cancelled=lambda:False, *, photos
     layer_targets(output,request.get('format','dng'),multi=True)
     sky = ordered_paths(request['paths'])
     terrain = ordered_paths(options.get('paths',sky))
-    groups = selected_paths(request.get('calibration',{}))
+    groups = selected_paths(request.get('calibration',{}),sky+terrain)
     inputs = set(sky+terrain+[p for group in groups.values() for p in group])
     versions = {Path(p):fingerprint(Path(p)) for p in inputs}
     ratio = len(terrain)/(len(terrain)+len(sky))
@@ -228,11 +228,9 @@ def _stack_one(request, scratch, progress, message, cancelled, *, photoshop=True
     if output.suffix.lower() not in ({'.fit','.fits','.fts'} if suffix == '.fit' else {suffix}):
         raise ValueError('输出扩展名与保存格式不一致。')
     settings = request.get('calibration',{})
-    groups = selected_paths(settings)
+    groups = selected_paths(settings,files)
     calibration_files = [p for paths in groups.values() for p in paths]
     inputs = {p.casefold() for p in files+calibration_files}
-    if {p.casefold() for p in files} & {p.casefold() for p in calibration_files}:
-        raise ValueError('亮场素材不能同时作为校准场，请检查文件选择。')
     if str(output).casefold() in inputs:
         raise ValueError('输出不能覆盖堆栈素材。')
     layered = request.get('referenceGround',False)

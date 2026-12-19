@@ -49,6 +49,7 @@ def _inputs(paths, lights=True):
 
 
 def run_stack(args, report, progress):
+    from .calibration import selected_paths
     from .stacking import stack, selected_reference, FrameAlignmentError
     from .stack_io import RAW_EXTENSIONS
     from .stack_quality import file_sha256
@@ -93,10 +94,13 @@ def run_stack(args, report, progress):
         report.update(groundFrames=len(terrain),groundMode=req['ground']['mode'])
     elif not sky:
         req.update(align)
-    if {p.casefold() for p in paths+terrain}.intersection(p.casefold() for files in calibration.values() for p in files):
-        raise InvalidInput('亮场与校准场不能包含相同文件。')
-    if calibration and not args.linear_tiff and any(Path(p).suffix.lower() in TIFF for p in paths+terrain):
-        raise InvalidInput('请核实校准用 TIFF 已线性显影并去除黑电平后再指定 --linear-tiff。')
+    if calibration:
+        try:
+            selected_paths(calibration, paths+terrain)
+        except ValueError as exc:
+            raise InvalidInput(str(exc)) from exc
+        if not args.linear_tiff and not raw:
+            raise InvalidInput('请核实校准用 TIFF 已线性显影并去除黑电平后再指定 --linear-tiff。')
     report.update(target=req['target'], frames=len(paths), mode=args.mode, format=fmt,
                   referenceIndex=reference, plannedOutputs=names, calibration={k:len(v) for k,v in calibration.items()})
     if args.dry_run:

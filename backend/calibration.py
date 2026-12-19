@@ -9,12 +9,12 @@ from pathlib import Path
 import numpy as np
 
 from .demosaic import demosaic
-from .stack_io import orient_tiff, read_sensor_frame, EXTENSIONS
+from .stack_io import orient_tiff, read_sensor_frame, EXTENSIONS, RAW_EXTENSIONS
 
 KINDS = {'bias':'偏置场','dark':'暗场','flat':'平场','darkflat':'平暗场'}
 
 
-def selected_paths(request):
+def selected_paths(request, lights=()):
     groups = {}
     for kind in KINDS:
         paths = sorted({str(Path(p).resolve()) for p in request.get(kind,[])})
@@ -23,6 +23,25 @@ def selected_paths(request):
         groups[kind] = paths
     if groups['darkflat'] and not groups['flat']:
         raise ValueError('平暗场用于校准平场；请选择平场，或清除平暗场。')
+    if not any(groups.values()):
+        return groups
+    suffixes = {Path(p).suffix.lower() for group in (*groups.values(),lights) for p in group}
+    if suffixes - RAW_EXTENSIONS - {'.tif','.tiff'}:
+        raise ValueError('校准请使用原始 Bayer RAW 或线性 TIFF，不能使用 JPEG/PNG。')
+    if suffixes & RAW_EXTENSIONS and suffixes - RAW_EXTENSIONS:
+        raise ValueError('校准场与亮场不能混用传感器 RAW 和已显影 TIFF。')
+
+    def identity(p):
+        stat = Path(p).stat()
+        return (stat.st_dev, stat.st_ino) if stat.st_ino else str(p).casefold()
+
+    ids = {kind:{identity(p) for p in paths} for kind, paths in groups.items()}
+    for kind in ('dark', 'bias', 'darkflat'):
+        if ids['flat'] & ids[kind]:
+            raise ValueError(f'平场与{KINDS[kind]}不能包含相同文件，请检查校准场选择。')
+    calibration = set().union(*ids.values())
+    if any(identity(p) in calibration for p in lights):
+        raise ValueError('亮场与校准场不能包含相同文件，请检查文件选择。')
     return groups
 
 

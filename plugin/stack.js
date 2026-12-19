@@ -1,7 +1,8 @@
 const host=require('./host.js');
 const fs=require('uxp').storage.localFileSystem;
 const $=id=>document.getElementById(id);
-const extensions=['arw','cr2','cr3','nef','nrw','raf','orf','rw2','pef','srw','dng','raw','tif','tiff','png','jpg','jpeg'];
+const calibrationExtensions=['arw','cr2','cr3','nef','nrw','raf','orf','rw2','pef','srw','dng','raw','tif','tiff'];
+const extensions=[...calibrationExtensions,'png','jpg','jpeg'];
 
 function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   let selection=null, strokes=[], drawing=null, activeJob=null, quality=null;
@@ -167,13 +168,13 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
       calibrationHint();
     }
     function selectCalibration(entries) {
-      const paths=entries.filter(e=>e.isFile && extensions.includes(e.name.split('.').pop().toLowerCase())).map(e=>e.nativePath);
-      if(!paths.length) throw new Error('没有支持的校准文件；文件夹只读取当前层级。');
+      const paths=entries.filter(e=>e.isFile && calibrationExtensions.includes(e.name.split('.').pop().toLowerCase())).map(e=>e.nativePath);
+      if(!paths.length) throw new Error('本层没有校准文件，请选择原始 Bayer RAW 或线性 TIFF。');
       calibration[kind]=paths;$('stackLinearTiff').checked=false;showSelection();
       status('已选择 '+paths.length+' 张校准场；执行堆栈时合成主校准场。');
     }
     $(prefix+'Files').addEventListener('click',()=>run(async()=>{
-      const entries=await fs.getFileForOpening({allowMultiple:true,types:extensions});
+      const entries=await fs.getFileForOpening({allowMultiple:true,types:calibrationExtensions});
       if(entries?.length) selectCalibration(entries);
     }));
     $(prefix+'Folder').addEventListener('click',()=>run(async()=>{
