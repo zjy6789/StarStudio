@@ -4,7 +4,7 @@
 
 ## 首次使用
 
-独立试用包解压后即可在该目录运行下面的命令，免装 Python。使用项目源码时，在项目根目录使用独立的 Python 3.12 x64 环境。已有 .venv 时先运行 doctor，缺少环境才按源码根目录 README.md 创建。不要用公共环境给项目装依赖。
+**独立试用包**直接在解压根目录使用 `.\starstudio.cmd`，无需 Python。**仅源码开发**使用项目独立的 Python 3.12 x64 环境。已有 .venv 时先运行 doctor，缺少环境才按源码根目录 README.md 创建。
 
 ~~~powershell
 .\starstudio.cmd info --parameters --json
@@ -18,9 +18,18 @@
 
 ## 最小工作流
 
+**已有无星底图和星点图，需要看合成效果**，直接用 [工作流 v1](WORKFLOW_SCHEMA.md) 的 run 命令。两张图须已对齐，尺寸和色彩配置一致。把 examples/workflows/sky-stars.json 复制到照片副本目录，填入 sky 和 stars 文件名。灰底线性光星点请改成 `"encoding": "gray"`，黑底滤色星点保留 `"encoding": "black"`。compare 和 benchmark 只接受黑底星点。
+
+~~~powershell
+.\starstudio.cmd run "D:\照片副本\sky-stars.json" --output "D:\照片副本\第一轮" --dry-run --json
+.\starstudio.cmd run "D:\照片副本\sky-stars.json" --output "D:\照片副本\第一轮" --json
+~~~
+
+先检查 dry-run，成功后再执行第二条。comparison.tif 从左至右为原合成和各候选的同一区域。按 report.json 中的 variants 找到全幅和独立图层，交由摄影师选择。换参数后换新输出目录，可加 `--reuse "D:\照片副本\第一轮"` 复用未改动的分支。
+
 如从成组 RAW 起步，先 inspect，核对画幅、镜头、曝光和时间。使用 stack 或 ground 的 --dry-run 检查所选组，正式执行后检查 coverageMin、coverageMax、groundResampled 及同名记录中的逐帧配准。默认整组参与，失败不会自动删帧。需要在 Camera Raw 和 Siril 分别继续处理时，使用 `stack --siril`，读取报告的 `siril.file`，避免重复堆栈。固定机位的双层示例见 [命令参考](CLI_REFERENCE.md)。请先显影并分离星点，再进入下方流程。
 
-已有 16 位分离图层时，先分别处理星点和无星背景。以下两条命令互不依赖。用新的输出目录，正式运行前可加 --dry-run。无 ICC 时仅在确认输入的情况下显式使用 --allow-untagged。
+**仅需单独处理星点或无星背景**，可从以下两条命令中按需选用。用新的输出目录，正式运行前可加 --dry-run。无 ICC 时仅在确认输入的情况下显式使用 --allow-untagged。
 
 ~~~powershell
 .\starstudio.cmd process ".\星点.tif" --encoding black --strength .35 --glow 1 --glow-radius 12 --selection .78 --glow-color 1.2 --output ".\星点结果" --json
@@ -59,8 +68,7 @@ version-comparison.tif 上排是基准、下排是新结果，每列同一强度
 ## 自动化边界
 
 - stdout 只解析 --json 的单个对象。进度在 stderr。PowerShell 的 $LASTEXITCODE 非零或 ok 为 false 时停止下游操作。详见 [命令、参数与错误](CLI_REFERENCE.md)。
-- Agent 调用优先直接向项目 .venv\Scripts\python.exe 传递参数数组，入口为 tools\starstudio.py。不要把用户文件名拼入可执行的命令文本。中文路径与空格可原样作为单独参数。
+- 试用包使用 starstudio.cmd。仅在源码目录可用 .venv\Scripts\python.exe 和 tools\starstudio.py。将路径作为独立参数传递，避免把用户文件名拼入可执行的命令文本。
 - 不请求外部服务，不覆盖输入，不开启 Photoshop，不发送按键。执行中可用 Ctrl+C。中断、参数错误或空间不足后先检查报告和输出目录，再决定是否重试。强行结束进程后可能残留临时目录，先确认来源和没有运行中的任务。
-- 已有一对无星底图和星点时，使用 [工作流 v1](WORKFLOW_SCHEMA.md) 的 run 命令。先 dry-run，再输出最多 12 组候选。读取 comparison.tif 和对应作用区域，交由摄影师选择。再次调整时使用 --reuse 复用同一版本的有效分支。
 - 只有已显影的 RGB16 照片时，先用 separate 和用户指定的 [StarNet CLI](https://starnetastro.com/cli-tools/) 做 --dry-run。核对版本与许可后再运行。新版需要用户已确认的许可文件指纹，不可替用户同意。用输出目录中的 workflow.json 接续 run，保留原始分离文件。
 - 当前没有 ps 指令、工程写回、常驻任务、远程取消或中途断点续跑。需要 Photoshop 验证的画布性能、混合与撤销独立记录在源码的 docs/P0_NATIVE_PREVIEW.md。
