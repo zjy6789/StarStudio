@@ -8,7 +8,7 @@ import tifffile
 
 from .cli_files import TIFF, InvalidInput, UsageError, check_destination, staging, star_input
 from .linear_preparation import fingerprint
-from .sky_detail import enhance
+from .sky_detail import enhance, linear_light_bands
 from .sky_signal import local_enhance
 from .stack_quality import file_sha256
 from .star_processing import encode16
@@ -35,6 +35,11 @@ def run_detail(args, report, progress):
             raise InvalidInput('无星图尺寸不符。请对齐或启用自动配准。')
         report.update(input=meta, mode=args.mode, reference=other, strength=args.strength, autoAlign=external and not args.aligned_only,
                       plannedOutputs=['enhanced.tif', 'report.json'])
+        layers = {} if args.layers else None
+        if args.layers:
+            roles = ['structure','texture'] if args.mode in ('siril','milkyway') else [args.mode]
+            report['layers'] = dict(blend='linearLight', opacity=args.strength, bottomToTop=roles)
+            report['plannedOutputs'].extend(role+'.tif' for role in roles)
         if not external:
             if min(base.shape[:2]) < 128:
                 raise InvalidInput('直接增强需要短边至少 128 像素。')
@@ -51,24 +56,29 @@ def run_detail(args, report, progress):
         def update(f):
             progress(int(90*f), 100)
         if external:
-            result, stats = enhance(data, reference, args.strength, auto_align=not args.aligned_only, progress=update)
+            result, stats = enhance(data, reference, args.strength, auto_align=not args.aligned_only, progress=update, layers=layers)
             stats['sourceICC'] = (other['icc'] or {}).get('name')
             report['alignment'] = stats
         else:
-            result, weights, report['signal'] = local_enhance(data, args.mode, args.strength, progress=update)
-        del data
+            result, weights, report['signal'] = local_enhance(data, args.mode, args.strength, progress=update, layers=layers)
         report['timings']['computeMs'] = round((perf_counter()-start)*1000, 3)
         with staging(args.output) as folder:
-            dest = folder/'enhanced.tif'
-            output = tifffile.memmap(dest, shape=result.shape, dtype=np.uint16, photometric='rgb',
-                                     metadata=None, iccprofile=icc)
-            try:
-                for y in range(0, len(output), 128):
-                    output[y:y+128] = encode16(result[y:y+128])
-                output.flush()
-            finally:
-                output._mmap.close()
-            report['hashes'] = {'enhanced.tif': file_sha256(dest)}
+            report['hashes'] = {}
+            def save(name, bands):
+                dest = folder/name
+                output = tifffile.memmap(dest, shape=data.shape, dtype=np.uint16, photometric='rgb',
+                                         metadata=None, iccprofile=icc)
+                try:
+                    for y, band in bands:
+                        output[y:y+len(band)] = band
+                    output.flush()
+                finally:
+                    output._mmap.close()
+                report['hashes'][name] = file_sha256(dest)
+            save('enhanced.tif', ((y, encode16(result[y:y+128])) for y in range(0, len(result), 128)))
+            del result
+            for role, field in (layers or {}).items():
+                save(role+'.tif', linear_light_bands(data, role, field))
             if not external:
                 path = folder/'weights.tif'
                 tifffile.imwrite(path, encode16(weights), photometric='minisblack', metadata=None)

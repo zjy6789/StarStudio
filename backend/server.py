@@ -54,12 +54,14 @@ class Store:
         self.images[key] = {"data": a, "rows": 0, "ready": False, "purpose": purpose}
         return key
 
-    def get(self, key, purpose="image"):
+    def get(self, key, purpose="image", *, transfer=False):
         entry = self.images[key]
         if entry["purpose"] != purpose:
             raise ValueError("专用来源不能用于普通图像作业")
         if not entry["ready"]:
             raise ValueError("图像上传尚未完成")
+        if entry.get('detail16') and not transfer:
+            raise ValueError("灰底效果层仅用于导出。")
         return entry["data"]
 
     def save(self, image):
@@ -84,6 +86,29 @@ class Store:
                 self.resident_bytes += image.nbytes
                 return key
         return self.save(image)
+
+    def save_detail_layers(self, source, layers, job):
+        from .sky_detail import linear_light_bands
+        h, w = source.shape[:2]
+        items = []
+        try:
+            for role, field in layers.items():
+                key = self.create(w, h, 3, dtype='<u2')
+                items.append(dict(role=role, image=key))
+                entry = self.images[key]
+                for y, band in linear_light_bands(source, role, field):
+                    if job.get('cancel'):
+                        raise InterruptedError('云气增强已取消。')
+                    entry['data'][y:y+len(band)] = band
+                entry['data'].flush()
+                entry.update(ready=True, rows=h, detail16=True)
+        except Exception:
+            for item in items:
+                self.delete(item['image'])
+            raise
+        first = items[0]['image']
+        self.images[first]['detailChildren'] = [item['image'] for item in items[1:]]
+        return first, items
 
     def preview(self, image):
         key = self.preview_key
@@ -116,6 +141,9 @@ class Store:
                 self.delete(entry['glowImage'])
             if entry.get('weightImage') in self.images:
                 self.delete(entry['weightImage'])
+            for child in entry.get('detailChildren', ()):
+                if child in self.images:
+                    self.delete(child)
         self.protection_masks.pop(key, None)
         self.color_models.pop(key, None)
         denoise = self.denoise_models.pop(key, None)
@@ -207,10 +235,14 @@ class Store:
 
     def image_band(self, key, purpose, y, rows, fmt):
         with self.basis_lock:
-            image = self.get(key, purpose)
+            image = self.get(key, purpose, transfer=True)
             if y < 0 or rows <= 0 or y+rows > image.shape[0] or rows*image.strides[0] > 64*1024*1024:
                 raise ValueError("无效图像块范围")
             band = image[y:y+rows]
+            if self.images[key].get('detail16'):
+                if fmt not in ('u16','rgb16'):
+                    raise ValueError('灰底效果层仅提供 RGB16 图像块。')
+                return band.tobytes()
             if fmt == 'f32':
                 return band.tobytes()
             if fmt == 'rgb16' and self.images[key].get('weights'):
@@ -522,26 +554,25 @@ class Store:
                         if source.shape[2] != 4 or not self.images[request['image']].get('opaque16'):
                             raise ValueError('云气增强需要完全不透明的 16 位 RGB 无星底图。')
                         mode = request.get('mode', 'siril')
-                        options = dict(strength=request.get('strength', .35), progress=progress,
+                        layers = {} if request.get('layers') is True else None
+                        options = dict(strength=request.get('strength', .35), progress=progress, layers=layers,
                                        canceled=lambda: job.get('cancel', False))
                         weights = None
-                        if mode == 'siril':
-                            job['message'] = '核对无星图配准并提取云气细节…'
-                            if request.get('protection'):
-                                raise ValueError('导入参考图请在结果层用蒙版保护。')
-                            output, stats = from_tiff(source, request['source'],
-                                                      auto_align=request.get('autoAlign', True), **options)
-                            details = dict(alignment=stats)
-                        else:
-                            job['message'] = '分析无星底图的局部信号…'
-                            mask = request.get('protection')
-                            if request.get('source') or mask == request['image']:
-                                raise ValueError('直接增强需要单独的保护选区，不能指定参考图。')
-                            with self._star_reader(mask, job) if mask else nullcontext():
-                                output, weights, stats = local_enhance(
-                                    source, mode, protection=self.get(mask) if mask else None, **options)
-                            details = dict(signal=stats)
-                        if request.get('difference') is True:
+                        mask = request.get('protection')
+                        if mask == request['image'] or (mode != 'siril' and request.get('source')):
+                            raise ValueError('请使用单独的保护选区，仅导入模式可以指定参考图。')
+                        with self._star_reader(mask, job) if mask else nullcontext():
+                            options['protection'] = self.get(mask) if mask else None
+                            if mode == 'siril':
+                                job['message'] = '核对无星图配准并提取云气细节…'
+                                output, stats = from_tiff(source, request['source'],
+                                                          auto_align=request.get('autoAlign', True), **options)
+                                details = dict(alignment=stats)
+                            else:
+                                job['message'] = '分析无星底图的局部信号…'
+                                output, weights, stats = local_enhance(source, mode, **options)
+                                details = dict(signal=stats)
+                        if layers is None and request.get('difference') is True:
                             # A second clipped effect adds only its own change in Linear Light.
                             # Preserve the original source and its alpha for later adjustments.
                             for y in range(0, len(output), 128):
@@ -552,8 +583,14 @@ class Store:
                                 rgb *= .5
                                 rgb += .5
                             details['difference'] = True
-                        saved = self.save_star_result(output)
-                        self.images[saved]['packed16'] = True
+                        if layers is not None:
+                            del output
+                            job['message'] = '分层写入灰底线性光…'
+                            saved, details['layers'] = self.save_detail_layers(source, layers, job)
+                            layers.clear()
+                        else:
+                            saved = self.save_star_result(output)
+                            self.images[saved]['packed16'] = True
                         job['result'] = dict(image=saved, packed16=True, **details)
                         if weights is not None:
                             key_mask = self.save(weights[..., None])

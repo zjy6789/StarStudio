@@ -8,10 +8,23 @@ import tifffile
 from .cli_files import InvalidInput, TIFF, star_input
 from .linear_preparation import fingerprint
 from .background import mask_data
-from .star_processing import smooth
+from .star_processing import encode16, smooth
 
 
 ALIGN_ERROR = '无法可靠确认无星图配准。请检查素材、裁切和畸变，或在 Photoshop 中先对齐后另存 TIFF。'
+
+
+def linear_light_bands(base, role, field):
+    """One full-strength RGB16 adjustment. Photoshop Linear Light adds 2*RGB-1."""
+    for y in range(0, len(base), 128):
+        rows = slice(y, y+128)
+        rgb = base[rows, :, :3]
+        if role in ('structure', 'texture'):
+            light = .5 + .5*field[rows, :, None]*rgb
+        else:
+            light = np.full(rgb.shape, .5, 'f4')
+            light[..., 1 if role == 'airglow-green' else 0] += .5*field[rows]
+        yield y, encode16(light)
 
 
 def _features(mono, scale):

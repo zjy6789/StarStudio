@@ -172,6 +172,56 @@ def test_file_and_bridge_match_keep_icc_and_do_not_overwrite(tmp_path, capsys):
     store.release_images()
 
 
+@pytest.mark.parametrize('mode', ['siril', 'milkyway', 'nebula', 'airglow-green', 'airglow-red'])
+def test_editable_layers_match_rgb16_cli_and_release_all_children(tmp_path, capsys, mode):
+    base, signal = field()
+    raw = np.rint(base*65535).astype('<u2')
+    src, ref, out = tmp_path/'无星 底图.tif', tmp_path/'参考图.tif', tmp_path/'分层'
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    tifffile.imwrite(src, raw, photometric='rgb', metadata=None, iccprofile=icc)
+    tifffile.imwrite(ref, signal, photometric='rgb', metadata=None)
+    args = ['enhance', str(src), '--mode', mode, '--layers', '--strength', '0.4', '--output', str(out), '--json']
+    if mode == 'siril':
+        args += ['--source', str(ref)]
+    roles = ['structure', 'texture'] if mode in ('siril', 'milkyway') else [mode]
+    assert main([*args,'--dry-run']) == 0 and not out.exists()
+    plan = json.loads(capsys.readouterr().out)
+    assert all(k+'.tif' in plan['plannedOutputs'] for k in roles)
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['layers']['opacity'] == .4
+    assert report['layers']['blend'] == 'linearLight'
+    store = Store(tmp_path/'bridge')
+    h, w = raw.shape[:2]
+    key = store.create(w, h, 4)
+    store.images[key]['upload16'] = True
+    store.upload_band(key, 'image', dict(y=0, rows=h, format='u16', opaque='1'), raw.tobytes())
+    protection = store.save(np.zeros((h,w,1), 'f4'))
+    jid = store.job(dict(op='enhance', mode=mode, image=key, source=str(ref) if mode=='siril' else None,
+                         protection=protection, strength=1, layers=True))
+    end = time.monotonic()+10
+    while store.jobs[jid]['state'] in ('queued', 'running') and time.monotonic()<end:
+        time.sleep(.01)
+    assert store.jobs[jid]['state'] == 'done', store.jobs[jid]
+    result = store.jobs[jid]['result']
+    assert [item['role'] for item in result['layers']] == roles
+    combined = raw.astype('f8')
+    for item in result['layers']:
+        path = out/(item['role']+'.tif')
+        assert path.name in report['hashes']
+        with tifffile.TiffFile(path) as t:
+            assert t.pages[0].tags.valueof(34675) == icc
+            plane = t.asarray()
+        for fmt in ('u16','rgb16'):
+            band = store.image_band(item['image'],'image',0,h,fmt)
+            np.testing.assert_array_equal(np.frombuffer(band,'<u2').reshape(raw.shape),plane)
+        combined += .4*(2*plane.astype('f8')-65535)
+    np.testing.assert_allclose(combined, tifffile.imread(out/'enhanced.tif'), rtol=0, atol=1.4)
+    store.delete(result['image'])
+    assert set(store.images)=={key, protection}
+    store.release_images()
+
+
 def test_failed_reference_writes_no_output_or_staging(tmp_path, capsys):
     src, ref, out = tmp_path/'base.tif', tmp_path/'ref.tif', tmp_path/'out'
     for name, seed in [(src, 2), (ref, 9)]:
