@@ -8,8 +8,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,isBusy,stage,o
   function key(doc,layer) {return owner(doc,layer)+':'+doc.activeHistoryState.id+':'+doc.bitsPerChannel;}
   async function remove(id) {if(id)try{await api('/images/'+id,undefined,false,'DELETE');}catch(e){console.error(e);}}
   async function closePreview() {
-    const doc=host.app.documents.find(d=>d.id===preview?.docID);preview=null;
-    if(doc) await host.core.executeAsModal(()=>doc.closeWithoutSaving(),{commandName:'关闭背景校正临时预览'});
+    await host.closeFloatPreview(preview);
+    preview=null;
   }
   async function clearModel() {
     model=null;sourceKey=null;$('backgroundReviewed').checked=false;

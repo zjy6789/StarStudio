@@ -832,13 +832,29 @@ async function floatDocument(meta,title,api,report,context) {
   } catch(error) {await doc.closeWithoutSaving();throw error;}
 }
 
+function ownedFloatPreview(state) {
+  if(!state || state.docID===state.sourceDocID) return null;
+  const doc=app.documents.find(d=>d.id===state.docID);
+  // Save As and visibility changes need not add a history entry.
+  return doc && !doc.path && doc.activeHistoryState.id===state.history &&
+    visibilityOf(doc.layers)===state.visibility ? doc : null;
+}
+
+async function closeFloatPreview(state) {
+  if(!ownedFloatPreview(state)) return;
+  await core.executeAsModal(async()=>{
+    const doc=ownedFloatPreview(state);
+    if(doc) await doc.closeWithoutSaving();
+  },{commandName:'关闭未编辑的临时预览'});
+}
+
 async function canvasBackgroundPreview(state,key,meta,title,api,report,label='背景校正',editableBase=false) {
   return core.executeAsModal(async context=>{
-    let doc=app.documents.find(d=>d.id===state?.docID);
+    let doc=state?.sourceDocID===meta.docID && ownedFloatPreview(state);
     let created=false;
     if(!doc) {
       const made=await floatDocument(meta,label+'预览 · '+meta.name,api,report,context);
-      doc=made.doc;state={docID:doc.id,originalID:made.original.id};created=true;
+      doc=made.doc;state={docID:doc.id,sourceDocID:meta.docID,originalID:made.original.id};created=true;
     }
     const history=await context.hostControl.suspendHistory({documentID:doc.id,name:'更新'+label+'预览'});
     try {
@@ -855,7 +871,7 @@ async function canvasBackgroundPreview(state,key,meta,title,api,report,label='�
       doc.layers.find(l=>l.id===state.originalID).visible=editableBase || !key;
       await context.hostControl.resumeHistory(history);
       app.activeDocument=doc;
-      return {...state,layerID:layer?.id,image:key};
+      return {...state,layerID:layer?.id,image:key,history:doc.activeHistoryState.id,visibility:visibilityOf(doc.layers)};
     } catch(error) {
       await context.hostControl.resumeHistory(history,false);
       if(created) await doc.closeWithoutSaving();
@@ -1075,3 +1091,4 @@ module.exports.readPackedResult=readStarResult;
 module.exports.copySky=copySky;
 module.exports.skyLayers=skyLayers;
 module.exports.skyVisibility=skyVisibility;
+module.exports.closeFloatPreview=closeFloatPreview;

@@ -11,6 +11,7 @@ function panel(){
     canvasFloatPreview:async(state,key,meta,title,api,report,label,editable)=>{calls.previews.push({key,meta,title,editable});await api('/images/source?y=0&rows=1',undefined,true);if(key)await api('/images/'+key+'?y=0&rows=1',undefined,true);if(h.previewFailure)throw h.previewFailure;
       if(!host.app.documents.some(d=>d.id===55))host.app.documents.push({id:55,closeWithoutSaving:async()=>{calls.closed.push(55);host.app.documents=host.app.documents.filter(d=>d.id!==55);}});return {docID:55};},
     applyFloatResult:async(meta,key,api,report,options)=>{calls.applied.push({meta,key,options});return {id:99};}};
+  host.closeFloatPreview=async state=>host.app.documents.find(d=>d.id===state?.docID)?.closeWithoutSaving();
   const context={module:{exports:{}},document:{getElementById:get},console,require:()=>host};
   vm.runInNewContext(fs.readFileSync('plugin/background-denoise.js','utf8'),context);
   h.ui=context.module.exports.setup({api:async(...args)=>{calls.requests.push(args);return {};},report(){},selectedLayer:()=>({doc:h.doc,layer:h.layer}),isBusy:()=>h.busy,stage:()=>h.stage,isUpdatingPickers:()=>h.updating,status(){},onApplied:d=>{h.applied=d;},

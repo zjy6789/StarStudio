@@ -18,8 +18,8 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,stage,onApplied=(
   function imageAPI(path,...args) {return api(meta && path.startsWith('/images/'+meta.id+'?')?path.replace('/images/','/color-sources/'):path,...args);}
   async function remove(id,path='/images') {if(id)try{await api(path+'/'+id,undefined,false,'DELETE');}catch(e){console.error(e);}}
   async function closePreview() {
-    const doc=host.app.documents.find(d=>d.id===preview?.docID);preview=null;
-    if(doc)await host.core.executeAsModal(()=>doc.closeWithoutSaving(),{commandName:'关闭颜色临时预览'});
+    await host.closeFloatPreview(preview);
+    preview=null;
   }
   async function clearModel() {
     const old=meta,ids=Object.values(renders).map(x=>x.image);meta=null;model=null;sourceKey=null;shownKey=null;

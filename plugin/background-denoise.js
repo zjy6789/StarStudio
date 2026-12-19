@@ -13,7 +13,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,stage,onApplied=(
   function renderKey(){return JSON.stringify(options());}
   function imageAPI(path,...args){return api(meta && path.startsWith('/images/'+meta.id+'?')?path.replace('/images/','/denoise-sources/'):path,...args);}
   async function remove(id,path='/images'){if(id)try{await api(path+'/'+id,undefined,false,'DELETE');}catch(e){console.error(e);}}
-  async function closePreview(){const doc=host.app.documents.find(d=>d.id===preview?.docID);preview=null;if(doc)await host.core.executeAsModal(()=>doc.closeWithoutSaving(),{commandName:'关闭降噪临时预览'});}
+  async function closePreview(){await host.closeFloatPreview(preview);preview=null;}
   async function clearModel(){
     const old=meta,ids=Object.values(renders).map(r=>r.image);meta=null;model=null;sourceKey=null;shownKey=null;
     for(const view of Object.keys(renders))delete renders[view];$('denoiseReviewed').checked=false;$('denoiseCorrelated').checked=false;$('denoiseSamples').src='';

@@ -10,6 +10,7 @@ function panel() {
   host.applyFloatResult=async(meta,key,api,report,options)=>{if(h.applyFailure)throw h.applyFailure;calls.applied.push({meta,key,options});const d=doc(400);host.app.activeDocument=d;return d;};
   const selected={name:'prepared.tif',nativePath:'D:\\fixtures\\prepared.tif',copyTo:async folder=>{calls.copies.push(folder.nativePath);const entry={name:'prepared.tif',isFile:true,nativePath:folder.nativePath+'\\prepared.tif',delete:async()=>{folder.entries=folder.entries.filter(e=>e!==entry);}};folder.entries.push(entry);return entry;}};
   h.file=selected;h.output={name:'output.tif',nativePath:'D:\\fixtures\\output.tif'};
+  host.closeFloatPreview=async state=>host.app.documents.find(d=>d.id===state?.docID)?.closeWithoutSaving();
   const storage={getFileForOpening:async()=>h.file,getFileForSaving:async()=>h.output,createSessionToken:file=>file.nativePath,
     getTemporaryFolder:async()=>({nativePath:'C:\\UXPTemp',createFolder:async name=>{const folder={nativePath:'C:\\UXPTemp\\'+name,entries:[],getEntries:async()=>folder.entries,delete:async()=>{if(folder.entries.length)throw new Error('Delete on non-empty folder not allowed');calls.deleted.push(folder.nativePath);}};h.temporaryFolder=folder;return folder;}})};
   const photoshop={action:{batchPlay:async()=>{host.app.activeDocument=h.alreadyOpen?user:doc(200);return [{}];}}};

@@ -11,8 +11,7 @@ function setup({run,api,job,status,report,isBusy,onSource=()=>{},onApplied=()=>{
   function currentKey() {return JSON.stringify(settings());}
   async function remove(id) {if(id)try{await api('/images/'+id,undefined,false,'DELETE');}catch(e){console.error(e);}}
   async function closePreview() {
-    const doc=host.app.documents.find(d=>d.id===preview?.docID);
-    if(doc)await host.core.executeAsModal(()=>doc.closeWithoutSaving(),{commandName:'关闭临时提亮预览'});
+    await host.closeFloatPreview(preview);
     preview=null;
   }
   async function dropTemporary() {

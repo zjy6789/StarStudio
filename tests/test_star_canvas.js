@@ -80,6 +80,38 @@ for(const size of [8,16,32]) test(`${size}-bit background preview and output use
   assert.deepEqual(h.source.layers,sourceLayers);assert.equal(h.source.bitsPerChannel,size);assert.equal(h.original.opacity,originalOpacity);assert.equal(h.original.visible,true);
 });
 
+test('editing, hiding layers or saving a float preview keeps that document on refresh or cleanup',async()=>{
+  for(const change of ['history','visibility','path','modal']) {
+    const h=setup(32);h.meta.id='input';
+    const show=(state,id)=>h.host.canvasFloatPreview(state,id,h.meta,'result',h.api,()=>{});
+    const first=await show(null,'corrected'),tab=h.app.activeDocument;
+    if(change==='history') tab.activeHistoryState.id++;
+    if(change==='visibility') tab.layers[0].visible=false;
+    if(change==='path') tab.path='saved.psd';
+    if(change==='modal') {
+      const modal=h.host.core.executeAsModal;
+      h.host.core.executeAsModal=action=>{tab.activeHistoryState.id++;return modal(action);};
+    }
+    const rows=h.writes.length;
+    const next=await show(first,'another');
+    assert.notEqual(next.docID,first.docID,change);
+    assert.ok(h.writes.slice(rows).every(w=>w.documentID!==first.docID));
+    await h.host.closeFloatPreview(first);
+    assert.ok(h.app.documents.includes(tab));
+    await h.host.closeFloatPreview(next);
+    assert.deepEqual(h.app.documents,[h.source,tab]);
+  }
+});
+
+test('float cleanup validates ownership again inside Photoshop before closing the tab',async()=>{
+  const h=setup(32);h.meta.id='input';
+  const first=await h.host.canvasFloatPreview(null,'result',h.meta,'preview',h.api,()=>{});
+  const tab=h.app.activeDocument,modal=h.host.core.executeAsModal;
+  h.host.core.executeAsModal=action=>{tab.path='edit.psd';return modal(action);};
+  await h.host.closeFloatPreview(first);
+  assert.ok(h.app.documents.includes(tab));
+});
+
 for(const size of [8,16,32]) test(`${size}-bit editable color preview/output keep a visible base and clipped opaque effect`,async()=>{
   const h=setup(size);h.meta.size=32;h.meta.id='input';const sourceLayers=h.source.layers.slice();
   const state=await h.host.canvasFloatPreview(null,'color',h.meta,'result',h.api,()=>{},'天空校色',true);

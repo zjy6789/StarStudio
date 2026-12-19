@@ -15,6 +15,7 @@ function panel() {
       const preview={id:55,closeWithoutSaving:async()=>{calls.closed.push(55);host.app.documents=host.app.documents.filter(d=>d.id!==55);}};
       if(!host.app.documents.some(d=>d.id===55))host.app.documents.push(preview);return {docID:55};},
     applyFloatResult:async(meta,key,api,report,options)=>{calls.applied.push({meta,key,options});return {id:99};}};
+  host.closeFloatPreview=async state=>host.app.documents.find(d=>d.id===state?.docID)?.closeWithoutSaving();
   const context={module:{exports:{}},document:{getElementById:get},console,require:()=>host};
   vm.runInNewContext(fs.readFileSync('plugin/sky-color.js','utf8'),context);
   h.ui=context.module.exports.setup({api:async(...args)=>{calls.requests.push(args);return {};},report(){},selectedLayer:()=>({doc:h.doc,layer:h.layer}),stage:()=>h.stage,isBusy:()=>h.busy,isUpdatingPickers:()=>h.updating,
