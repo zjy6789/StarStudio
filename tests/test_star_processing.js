@@ -127,6 +127,7 @@ function processingHarness(setupOverrides={}) {
   }
   const selectedLayer=id=>{const layer=layers.get(values[id]);if(!layer)throw new Error('No selected layer');return {doc,layer};};
   const context={document,require:path=>path.endsWith('.json')?require('../plugin/star-parameters.json'):host,module:{exports:{}},btoa:s=>Buffer.from(s).toString('base64'),
+    Date:{now:()=>harness.now??0},
     setTimeout(action,delay){const id=++timerID;timers.set(id,{action,delay});return id;},clearTimeout:id=>timers.delete(id)};
   vm.runInNewContext(fs.readFileSync('plugin/star-processing.js','utf8'),context);
   const options={api,status:(message,error)=>calls.status.push({message,error}),report(){},selectedLayer,
@@ -657,6 +658,69 @@ test('a brief pause on radius starts one viewport refinement, release adopts it'
   await h.tick(180);h.finish('job2');await h.tick(50);
   assert.equal(h.calls.jobs.length,2);
   assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+});
+
+test('radius cadence avoids wasted jobs, refines deliberate moves early and resets on release',async()=>{
+  const h=await reductionHarness({glow:true});
+  const box=[112,40,128,48];
+  h.host.starView=async()=>box;
+  const radius=(t,v)=>{h.now=t;h.emit('process_glow_radius_range','input',v);};
+  radius(0,13);radius(100,14);
+  await h.tick(80);
+  assert.equal(h.calls.jobs.length,1);
+  radius(250,15);await h.tick(12);
+  assert.equal(h.calls.jobs.length,2);
+  assert.deepEqual(h.jobs.get('job2').request.previewRegion,box);
+  h.emit('process_glow_radius_range','pointerup');
+  h.finish('job2');await h.tick(50);
+  radius(400,16);await h.tick(12);
+  assert.equal(h.calls.jobs.length,2);
+  h.emit('process_glow_radius_range','pointerup');await h.flush();
+  assert.equal(h.jobs.get('job3').request.settings.glow.radius,16);
+});
+
+test('a deliberate move can refine after the preceding canceled job releases its input',async()=>{
+  const h=await reductionHarness({glow:true});
+  h.host.starView=async()=>[112,40,128,48];
+  h.emit('process_glow_radius_range','input',13);await h.tick(80);
+  h.now=155;
+  h.emit('process_glow_radius_range','input',14);await h.tick(12);
+  assert.equal(h.jobs.get('job2').cancel,true);
+  assert.equal(h.calls.jobs.length,2);
+  await h.tick(50);
+  assert.equal(h.jobs.get('job3').request.settings.glow.radius,14);
+  assert.equal(h.calls.uploads.length,1);
+});
+
+for(const exit of [false,true]) test('an early radius probe waiting for cancellation drops '+(exit?'a closed page':'a superseded value'),async()=>{
+  let page='process';
+  const h=await reductionHarness({glow:true,overrides:{currentPage:()=>page}});
+  h.host.starView=async()=>[112,40,128,48];
+  h.emit('process_glow_radius_range','input',13);await h.tick(80);
+  h.now=145;
+  h.emit('process_glow_radius_range','input',14);await h.tick(12);
+  if(exit) {page='stack';h.ui.pageChanged();}
+  else {h.now=285;h.emit('process_glow_radius_range','input',15);}
+  await h.tick(50);
+  assert.equal(h.calls.jobs.length,2);
+  await h.tick(12);
+  if(exit) assert.equal(h.calls.jobs.length,2);
+  else assert.equal(h.jobs.get('job3').request.settings.glow.radius,15);
+});
+
+test('a radius gesture backs off after the submitted region misses the next input',async()=>{
+  const h=await reductionHarness({glow:true});
+  h.host.starView=async()=>[112,40,128,48];
+  const radius=(t,v)=>{h.now=t;h.emit('process_glow_radius_range','input',v);};
+  radius(0,13);radius(150,14);await h.tick(12);
+  assert.equal(h.calls.jobs.length,2);
+  radius(300,15);await h.tick(50);await h.tick(12);await h.tick(80);
+  assert.equal(h.jobs.get('job2').cancel,true);
+  assert.equal(h.calls.jobs.length,2);
+  radius(450,16);await h.tick(12);
+  assert.equal(h.calls.jobs.length,2);
+  h.emit('process_glow_radius_range','pointerup');await h.flush();
+  assert.equal(h.jobs.get('job3').request.settings.glow.radius,16);
 });
 
 test('an early region job cannot delay the last release or publish an abandoned setting',async()=>{

@@ -11,6 +11,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   let paused=false,modalBusy=false,compositionVersion=0,compositionKey=null,nativeQueue=Promise.resolve(),failedKey=null,runningKey=null;
   let displayed=null,compositionError=null,selectionError=null,canceling=null,pendingResultKey=null;
   let warming=null,quickPending=null,quickRunning=false,settled=false,viewTimer=null;
+  let radiusDrag=null;
   let strengthControl='reduction';
   let adoptingJob=false,applyTarget=null,session=null;
   const applied=[];
@@ -308,6 +309,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     api('/jobs/'+id,undefined,false,'DELETE').catch(()=>{if(canceling===id) canceling=null;});
   }
   function clearPending() {
+    radiusDrag=null;
     clearTimeout(viewTimer);viewTimer=null;
     clearTimeout(timer);timer=null;settled=false;
   }
@@ -321,25 +323,44 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     startWorker();
   }
   function released() {
+    radiusDrag=null;
     // A missed pointerup (including keyboard changes) still has the quiet timer.
     if(timer===null) return;
     clearTimeout(timer);onSettled();
   }
-  function checkEarlyView(target) {
+  function checkEarlyView(target,previousRadius) {
     // Nonlinear edits have no live opacity frame. During a short pause,
     // start the same job as release, only if Photoshop has a usable view.
     if(!host.starView || !previewState?.basis || !basisKey(target) || !meta ||
        meta.sourceKey!==target.info.sourceKey || displayed?.composition!==compositionKey ||
        !(displayed?.quick || displayed?.key) || $('processOriginal').checked) return;
-    const pending=timer,version=compositionVersion,preview=previewState;
+    let delay=80;
+    if(previousRadius!==undefined) {
+      const now=Date.now(),gap=previousRadius?now-previousRadius.time:0;
+      radiusDrag={time:now};
+      // At intermediate rates a normal debounce starts work just before
+      // the next input cancels it. Try an earlier frame on deliberate moves,
+      // then wait for release or a real pause if it could not keep up.
+      if(gap>=75 && gap<=320) {
+        if(previousRadius.awaitingFrame) {radiusDrag.awaitingFrame=true;return;}
+        delay=gap<130?140:12;
+      }
+    }
+    const early=delay===12,pending=timer,version=compositionVersion,preview=previewState;
     const current=()=>timer===pending && version===compositionVersion && preview===previewState &&
       !worker && !modalBusy && !isBusy() && currentPage()==='process' && !$('processOriginal').checked &&
       target.doc.activeHistoryState.id===target.history;
     viewTimer=setTimeout(async()=>{
       try {
-        if(current() && await host.starView(preview) && current()) released();
+        // The short probe can overlap the previous job's cancellation.
+        if(early && worker) await worker;
+        if(early && modalBusy) await nativeQueue;
+        if(current() && await host.starView(preview) && current()) {
+          if(early) radiusDrag.awaitingFrame=true;
+          clearTimeout(timer);onSettled();
+        }
       } catch(_) {} // The ordinary timer and pointerup still handle this edit.
-    },80);
+    },delay);
   }
   function parameterChanged(dragging=false) {
     // A slider never changes a layer selection. Revalidate the revision before
@@ -353,6 +374,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(next.key===desired.key) {desired=next;return;}
     for(const name of ['reduction','glow'])
       if(next.options[name].enabled && next.options[name].strength!==desired.options[name].strength) strengthControl=name;
+    const radius=dragging && next.options.glow.enabled && next.options.glow.radius!==desired.options.glow.radius;
+    const previousRadius=radius?radiusDrag:undefined;
     desired=next;failedKey=null;cancel();clearPending();
     if(pendingResultKey && !last?.presented) {
       ++compositionVersion;compositionKey=displayed?.composition ?? null;
@@ -370,7 +393,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const quick=quickPreview(next);
     previewHint();
     timer=setTimeout(onSettled,180);
-    if(!quick) checkEarlyView(next);
+    if(!quick) checkEarlyView(next,previousRadius);
   }
   function schedule(changedTool) {
     settingsHint();
@@ -529,7 +552,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         if(!canPublish()) return;
         if(await host.showStarRegion(preview,box,new Uint16Array(bytes),canPublish)) {
           frame.region=key;
-          if(canPublish()) previewHint();
+          if(canPublish()) {
+            if(radiusDrag) radiusDrag.awaitingFrame=false;
+            previewHint();
+          }
           else clearRegion(frame,preview);
         }
       });
