@@ -78,6 +78,32 @@ test('file and folder inspection filters inputs, selects the middle frame, and k
   h.folder=null;await h.emit('stackFolder');assert.equal(h.calls.jobs.length,2);
 });
 
+for(const picker of ['stackFolder','groundFolder'])test(picker+' counts RAW+JPEG pairs once and reports skipped companions',async()=>{
+  const h=panel(),raw=[file('Orion.10.NEF'),file('Orion.11.cr3')];
+  h.folder={getEntries:async()=>[file('ORION.11.jpeg'),...raw,file('Orion.10.JPG'),file('info.txt')]};
+  await h.emit(picker);
+  assert.deepEqual(h.calls.jobs[0].paths,raw.map(p=>p.nativePath));
+  assert.match(h.calls.status.at(-1).message,/跳过 2 张.*JPEG/);
+  h.folder={getEntries:async()=>[raw[0],file('Orion.10.jpg')]};
+  await assert.rejects(h.emit(picker),/至少两张/);
+  h.folder={getEntries:async()=>[]};
+  await assert.rejects(h.emit(picker),/至少两张/);
+  assert.equal(h.calls.jobs.length,1);
+});
+
+test('explicit file picks and unpaired photos reach normal format validation unchanged',async()=>{
+  const h=panel();
+  h.files=[file('a.NEF'),file('a.jpg'),file('b.NEF')];
+  await h.select();
+  assert.deepEqual(h.calls.jobs.at(-1).paths,h.files.map(p=>p.nativePath));
+  for(const files of [['a.jpg','b.jpeg'],['a.nef','b.jpg'],['a.nef','a.png'],['a.nef','a.tif']]) {
+    const entries=files.map(file);
+    h.folder={getEntries:async()=>entries};await h.emit('stackFolder');
+    assert.deepEqual(h.calls.jobs.at(-1).paths,entries.map(p=>p.nativePath));
+    assert.doesNotMatch(h.calls.status.at(-1).message,/跳过/);
+  }
+});
+
 test('basic purposes default to mean and float DNG while advanced disclosure never changes settings',async()=>{
   const h=panel();assert.equal(h.get('stackMeanIntent').classList.contains('selected'),true);
   assert.equal(h.get('stackRawGoal').classList.contains('selected'),true);assert.equal(h.calls.jobs.length,0);

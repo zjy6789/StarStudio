@@ -1,8 +1,19 @@
 const host=require('./host.js');
 const fs=require('uxp').storage.localFileSystem;
 const $=id=>document.getElementById(id);
-const calibrationExtensions=['arw','cr2','cr3','nef','nrw','raf','orf','rw2','pef','srw','dng','raw','tif','tiff'];
+const rawExtensions=['arw','cr2','cr3','nef','nrw','raf','orf','rw2','pef','srw','dng','raw'];
+const calibrationExtensions=[...rawExtensions,'tif','tiff'];
 const extensions=[...calibrationExtensions,'png','jpg','jpeg'];
+
+function photos(entries,folder) {
+  const extension=e=>e.name.split('.').pop().toLowerCase();
+  const files=entries.filter(e=>e.isFile && extensions.includes(extension(e)));
+  const stem=e=>e.name.slice(0,e.name.lastIndexOf('.')).toLowerCase();
+  const raw=new Set(folder?files.filter(e=>rawExtensions.includes(extension(e))).map(stem):[]);
+  const paths=files.filter(e=>!(/\.jpe?g$/i.test(e.name) && raw.has(stem(e)))).map(e=>e.nativePath);
+  const skipped=files.length-paths.length;
+  return {paths,note:skipped?'已跳过 '+skipped+' 张与 RAW 同名的 JPEG。':''};
+}
 
 function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   let selection=null, strokes=[], drawing=null, activeJob=null, quality=null;
@@ -53,18 +64,19 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     $('groundStartValue').textContent=$('groundStart').value+'%';
     if(!showGround()){groundView=true;showTarget();}else overlay();
   });
-  async function selectGround(entries) {
-    if(!entries?.length)return;
-    const paths=entries.filter(e=>e.isFile && extensions.includes(e.name.split('.').pop().toLowerCase())).map(e=>e.nativePath);
-    if(paths.length<2)throw new Error('请选择至少两张地景照片。');
+  async function selectGround(entries,folder=false) {
+    if(!folder && !entries?.length)return;
+    const {paths,note}=photos(entries,folder);
+    if(paths.length<2)throw new Error(note+'请选择至少两张地景照片。');
     const next=await job({op:'stackInspect',paths});
     if(selection && (next.width!==selection.width || next.height!==selection.height))
       throw new Error('天空和地景尺寸不同，请分别堆栈后再调整构图。');
     groundSelection=next;$('stackLinearTiff').checked=false;groundView=adjusting();showTarget();
+    status(note+'已选择 '+next.paths.length+' 张独立地景照片。');
   }
   $('groundFiles').addEventListener('click',()=>run(async()=>selectGround(await fs.getFileForOpening({allowMultiple:true,types:extensions}))));
   $('groundFolder').addEventListener('click',()=>run(async()=>{
-    const folder=await fs.getFolder();if(folder)await selectGround(await folder.getEntries());
+    const folder=await fs.getFolder();if(folder)await selectGround(await folder.getEntries(),true);
   }));
   $('groundReset').addEventListener('click',()=>{groundSelection=null;showTarget();});
   function updateActions(busy=false) {
@@ -262,11 +274,11 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     $('stackExcludedHint').textContent=excluded.length?'已排除 '+excluded.length+' 张：'+excluded.map(p=>p.split(/[\\/]/).pop()).join('、')+'。原文件保留，可撤回。':'';
     showTarget();updateActions();
   }
-  async function select(entries) {
-    const paths=entries.filter(e=>e.isFile && extensions.includes(e.name.split('.').pop().toLowerCase())).map(e=>e.nativePath);
-    if(paths.length<2) throw new Error('请选择至少两张支持的照片；文件夹只读取当前层级。');
+  async function select(entries,folder=false) {
+    const {paths,note}=photos(entries,folder);
+    if(paths.length<2) throw new Error(note+'请选择至少两张支持的照片；文件夹只读取当前层级。');
     await inspectSelection(paths,undefined,true);
-    status('已读取中间基准帧。'+(Object.values(calibration).some(group=>group.length)?
+    status(note+'已读取中间基准帧。'+(Object.values(calibration).some(group=>group.length)?
       '保留了已选校准场，请核对是否适用于这组照片。':'已选模式与格式保留。'));
   }
   $('stackReferenceChoice').addEventListener('change',()=>{
@@ -296,7 +308,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   }));
   $('stackFolder').addEventListener('click',()=>run(async()=>{
     const folder=await fs.getFolder();
-    if(folder) await select(await folder.getEntries());
+    if(folder) await select(await folder.getEntries(),true);
   }));
   $('stackMode').addEventListener('change',modeHint);
   $('stackClearMask').addEventListener('click',()=>{strokes=[];drawing=null;overlay();});
