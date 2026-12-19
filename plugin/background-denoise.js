@@ -84,9 +84,10 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,stage,onApplied=(
   $('denoiseReviewed').addEventListener('change',()=>updateActions());
   for(const id of ['denoiseStrength','denoiseDetail','denoiseMode','denoiseCorrelated'])$(id).addEventListener('change',dirty);
   $('denoiseScope').addEventListener('change',()=>{model=null;$('denoiseCorrelated').checked=false;dirty();});
-  for(const id of ['backgroundSource','backgroundUseActive'])$(id).addEventListener(id==='backgroundSource'?'change':'click',()=>{if(!isUpdatingPickers()){model=null;$('denoiseCorrelated').checked=false;dirty();}});
+  function sourceChanged(){if(!isUpdatingPickers()){model=null;$('denoiseCorrelated').checked=false;dirty();}}
+  $('backgroundSource').addEventListener('change',sourceChanged);
   $('denoiseCancel').addEventListener('click',()=>{if(jobID)api('/jobs/'+jobID,undefined,false,'DELETE').catch(e=>status(e.message,true));});
-  return {updateActions,previewDocumentID:()=>preview?.docID,previewSourceID:()=>preview?.sourceDocID,sync(){
+  return {updateActions,sourceChanged,previewDocumentID:()=>preview?.docID,previewSourceID:()=>preview?.sourceDocID,sync(){
     if(!meta || isBusy())return;try{validate();return;}catch(e){}
     model=null;shownKey=null;$('denoiseReviewed').checked=false;$('denoiseCorrelated').checked=false;$('denoisePreviewHint').textContent='来源或历史变化，请重新读取生成，旧降噪预览不能应用。';updateActions();
   }};

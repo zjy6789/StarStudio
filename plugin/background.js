@@ -97,8 +97,19 @@ function setup({run,api,job,status,report,selectedLayer,useActive,isBusy,stage,o
   $('backgroundProtect').addEventListener('click',()=>run(()=>capture('protection')));
   $('backgroundSample').addEventListener('click',()=>run(()=>capture('sampling')));
   $('backgroundClear').addEventListener('click',()=>run(async()=>{await clearModel();await clearMasks();}));
-  $('backgroundUseActive').addEventListener('click',()=>run(async()=>{useActive('backgroundSource');await clearModel();await clearMasks();}));
-  $('backgroundSource').addEventListener('change',()=>{if(!isUpdatingPickers())return run(async()=>{await clearModel();await clearMasks();});});
+  let pickError=null;
+  function sourceChanged() {
+    if(isUpdatingPickers())return;
+    if(pickError && $('status').textContent===pickError)status('确认无星底图后，预览增强效果。');
+    pickError=null;
+    return run(async()=>{await clearModel();await clearMasks();},false,true);
+  }
+  $('backgroundUseActive').addEventListener('click',()=>{
+    if(isBusy())return;
+    try {useActive('backgroundSource');return sourceChanged();}
+    catch(e){pickError=e.message;status(pickError,true);}
+  });
+  $('backgroundSource').addEventListener('change',sourceChanged);
   $('backgroundView').addEventListener('change',()=>run(show));
   $('backgroundReviewed').addEventListener('change',()=>updateActions());
   $('backgroundStrengthRange').addEventListener('input',()=>{$('backgroundStrength').value=$('backgroundStrengthRange').value;$('backgroundPreviewHint').textContent='强度已变化，当前画面仍为上一次预览；松开滑块后更新。';});

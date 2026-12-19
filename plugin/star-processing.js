@@ -921,7 +921,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   for(const id of ['processSource','processBackground','processBlend']) $(id).addEventListener('change',schedule);
   for(const [button,picker] of [['processUseActive','processSource'],['processBackgroundUseActive','processBackground']])
     $(button).addEventListener('click',()=>{
-      try {useActive(picker);schedule();} catch(e) {status(e.message,true);}
+      try {useActive(picker);schedule();} catch(e) {showPreviewError(e.message);}
     });
   $('processOriginal').addEventListener('change',async()=>{
     if(!desired) {schedule();return;}

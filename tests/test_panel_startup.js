@@ -31,6 +31,7 @@ function panel(options={}) {
     candidate:options.candidate||{executable:null}};
   const host={app:{documents:options.noDocument?[]:[doc],activeDocument:options.noDocument?null:doc},constants:{BitsPerChannelType:{EIGHT:8,SIXTEEN:16,THIRTYTWO:32},BlendMode:{LINEARDODGE:'linearDodge',LINEARLIGHT:'linearLight'}},
     documentInfo:doc=>doc,layers:doc=>doc.layers.map(layer=>({id:layer.id,name:layer.name,layer})),
+    closeFloatPreview:async()=>{},
     skyVisibility:()=>'',starEncoding:(doc,layer)=>doc.bitsPerChannel===32?'signed':layer?.blendMode==='linearLight'?'gray':'black',
     starBlendModes:doc=>doc.bitsPerChannel===32?['normal','lighten','linearDodge']:['normal','lighten','screen','linearDodge','linearLight'],
     core:{executeAsModal:async action=>action({})},transaction:async(doc,name,action)=>action({}),
@@ -72,7 +73,7 @@ function panel(options={}) {
       return {ok:true,json:async()=>route==='/jobs'?{id:'extract-job'}:route==='/jobs/extract-job'?(h.jobState || {state:'done',progress:1,result:{background:'bg',stars:'stars',provider:'test',starEncoding:h.jobRequest.preserveModelBackground?h.jobRequest.starEncoding:'black'}}):data};
     },
     require:name=>{
-      if(options.livePages && ['./star-processing.js','./sky-detail.js'].includes(name)) {
+      if(options.livePages && ['./star-processing.js','./sky-detail.js','./background.js','./background-denoise.js','./sky-color.js'].includes(name)) {
         const page={...context,module:{exports:{}}};
         vm.runInNewContext(fs.readFileSync('plugin/'+name,'utf8'),page);
         return {setup:args=>{
@@ -100,8 +101,8 @@ function panel(options={}) {
       if(name==='./protected-stretch.js')return {setup:options=>{h.stretchOptions=options;return {updateActions(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.stretchPreviewID,setLastPrepared:file=>{h.lastPrepared=file;}};}};
       if(name==='./star-processing.js')return {setup:options=>{processSetups++;h.processOptions=options;return processUI;}};
       if(name==='./protection-masks.js')return {setup:options=>{h.maskOptions=options;return {updateActions(){},sync(){}};}};
-      if(name==='./sky-color.js')return {setup:options=>{h.colorOptions=options;return {updateActions(){},sync(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.colorPreviewID};}};
-      if(name==='./background-denoise.js')return {setup:options=>{h.denoiseOptions=options;return {updateActions(){},sync(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.denoisePreviewID};}};
+      if(name==='./sky-color.js')return {setup:options=>{h.colorOptions=options;return {updateActions(){},sourceChanged(){},sync(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.colorPreviewID};}};
+      if(name==='./background-denoise.js')return {setup:options=>{h.denoiseOptions=options;return {updateActions(){},sourceChanged(){},sync(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.denoisePreviewID};}};
       if(name==='./residual-compare.js')return {setup:options=>{h.residualOptions=options;return {updateActions(){},sync(){},previewSourceID:id=>id===h.residualPreviewID?h.doc.id:undefined,isPreview:id=>id===h.residualPreviewID};}};
       throw new Error('Unexpected require '+name);
     }
@@ -931,6 +932,78 @@ test('returning to an edited preview never offers its internal fast layers as so
   assert.equal(h.processOptions.selectedLayer('processBackground').layer.name,'Sky');
   assert.ok(!h.get('processSource').menu.children.some(item=>item.textContent.includes('快速预览')));
 });
+
+test('Use current layer in a preview cannot silently pick a different layer from the source',async()=>{
+  const h=panel();await h.settle();
+  const sky={id:12,name:'无星底图'};
+  h.doc.layers.push(sky);h.doc.activeHistoryState.id++;await h.tick(800);
+  const tab={...h.doc,id:91,activeLayers:[{id:12,name:'星点预览'}]};
+  h.host.app.documents.push(tab);
+  for(const id of ['processSource','processBackground','backgroundSource']) {
+    h.get(id).selectedIndex=2;
+    h.previewID=id==='backgroundSource'?null:tab.id;
+    h.detailPreviewID=h.previewID?null:tab.id;
+    h.host.app.activeDocument=tab;await h.tick(800);
+    assert.throws(()=>h.processOptions.useActive(id),/预览.*源照片/);
+    assert.equal(h.processOptions.value(id),12);
+    h.host.app.activeDocument=h.doc;await h.tick(800);
+    h.processOptions.useActive(id);assert.equal(h.processOptions.value(id),11);
+  }
+  assert.equal(h.calls.uploads,0);
+});
+
+test('Use current layer explains nested backgrounds and keeps the last successful choice on a group',async()=>{
+  const h=panel();await h.settle();
+  const sky={id:21,kind:'pixel',name:'背景副本 拷贝'},group={id:22,name:'背景副本',layers:[sky]};
+  h.host.layers=require('./star_canvas_host.js')().host.layers;
+  h.doc.layers=[group];h.doc.activeLayers=[sky];h.doc.activeHistoryState.id++;await h.tick(800);
+  h.processOptions.useActive('backgroundSource');
+  h.doc.activeLayers=[group];
+  assert.throws(()=>h.processOptions.useActive('backgroundSource'),/展开.*无星底图/);
+  assert.equal(h.processOptions.value('backgroundSource'),sky.id);
+});
+
+test('choosing an active background stays local and a rejected group does not invalidate other controls',async()=>{
+  const h=panel({livePages:true});await h.settle();
+  h.host.constants.DocumentMode={RGB:'rgb'};h.doc.mode='rgb';
+  const sky={id:13,kind:'pixel',name:'背景副本 拷贝',visible:true},group={id:21,name:'背景副本',layers:[sky]};
+  h.host.layers=require('./star_canvas_host.js')().host.layers;
+  h.doc.layers=[group];h.doc.activeLayers=[group];h.doc.activeHistoryState.id++;await h.tick(800);
+  await h.emit('backgroundTab');
+  const traffic=h.calls.requests.length;
+  h.get('denoiseCorrelated').checked=true;
+  await h.emit('backgroundUseActive');await h.settle();
+  assert.match(h.get('status').textContent,/展开.*无星底图/);
+  assert.equal(h.get('denoiseCorrelated').checked,true);
+  assert.equal(h.processOptions.value('backgroundSource'),null);
+  h.doc.activeLayers=[sky];
+  await h.emit('backgroundUseActive');await h.settle();
+  assert.equal(h.processOptions.value('backgroundSource'),sky.id);
+  assert.equal(h.get('denoiseCorrelated').checked,false);
+  assert.match(h.get('status').textContent,/已选择.*背景副本 拷贝/);
+  assert.equal(h.calls.requests.length,traffic);
+});
+
+for(const [page,pick,button] of [['background','backgroundSource','backgroundUseActive'],['process','processSource','processUseActive']])
+  test('a manual '+page+' selection clears the active-group error without erasing newer status',async()=>{
+    const h=panel({livePages:true});await h.settle();
+    h.host.constants.DocumentMode={RGB:'rgb'};h.doc.mode='rgb';
+    const pixel={id:13,kind:'pixel',name:'背景副本 拷贝',visible:true},group={id:21,name:'背景副本',layers:[pixel]};
+    h.host.layers=require('./star_canvas_host.js')().host.layers;
+    h.doc.layers=[group];h.doc.activeLayers=[group];h.doc.activeHistoryState.id++;await h.tick(800);
+    await h.emit(page+'Tab');
+    const traffic=h.calls.requests.length;
+    for(const newer of [false,true]) {
+      await h.emit(button);await h.settle();
+      assert.match(h.get('status').textContent,/展开.*图层组/);
+      if(newer) h.processOptions.status('后来任务的消息');
+      h.get(pick).selectedIndex=1;await h.emit(pick,'change');await h.settle();
+      assert.doesNotMatch(h.get('status').textContent,/展开.*图层组/);
+      if(newer) assert.equal(h.get('status').textContent,'后来任务的消息');
+      h.get(pick).selectedIndex=0;await h.emit(pick,'change');await h.settle();
+    }
+    assert.equal(h.calls.requests.length,traffic);
+  });
 
 test('the layer timer follows source edits while an active preview keeps the source document selected',async()=>{
   const h=panel();await h.settle();

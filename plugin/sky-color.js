@@ -104,14 +104,15 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,stage,onApplied=(
   for(const id of ['colorNeutralEnabled','colorNeutral','colorBoostEnabled','colorBoost','colorBackgroundFactor','colorBright'])$(id).addEventListener('change',()=>{
     $('colorReviewed').checked=false;$('colorPreviewHint').textContent='参数已变化，当前画面仍为旧参数，请更新颜色预览。';updateActions();
   });
-  for(const id of ['backgroundSource','backgroundUseActive'])$(id).addEventListener(id==='backgroundSource'?'change':'click',()=>{
+  function sourceChanged() {
     if(isUpdatingPickers())return;
     model=null;shownKey=null;$('colorReviewed').checked=false;$('colorPreviewHint').textContent='来源已切换，请重新指定天空并生成；旧颜色预览不能应用。';
     updateActions();
-  });
+  }
+  $('backgroundSource').addEventListener('change',sourceChanged);
   $('colorCancel').addEventListener('click',()=>{if(jobID)api('/jobs/'+jobID,undefined,false,'DELETE').catch(e=>status(e.message,true));});
   hint();
-  return {updateActions,previewDocumentID:()=>preview?.docID,previewSourceID:()=>preview?.sourceDocID,sync() {
+  return {updateActions,sourceChanged,previewDocumentID:()=>preview?.docID,previewSourceID:()=>preview?.sourceDocID,sync() {
     if(!meta || isBusy())return;try{validate();return;}catch(e){}
     model=null;shownKey=null;$('colorReviewed').checked=false;$('colorPreviewHint').textContent='来源或历史已变化；请重新读取生成，旧颜色预览不能应用。';updateActions();
   }};

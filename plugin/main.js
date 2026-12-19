@@ -400,12 +400,23 @@ function syncLayers() {
   } catch(e) { status(e.message,true); updateActions(); }
 }
 function useActive(id) {
-  refresh();
-  const active=workingDocument().activeLayers;
+  const doc=workingDocument();
+  if(host.app.activeDocument?.id!==doc.id)
+    throw Error('当前是预览，请切回源照片后选层，或直接使用图层下拉菜单。');
+  const active=doc.activeLayers;
   if (active.length!==1) throw new Error('请只选中一个图层。');
+  if(active[0].layers?.length) throw Error(id==='processSource'?
+    '请展开图层组，选中里面的星点图层。':'请展开图层组，选中里面的无星底图。');
+  refresh();
   const index=pickerValues[id].findIndex(x=>x.value===active[0].id);
   if (index<0) throw new Error('请选择像素图层或智能对象。');
   $(id).selectedIndex=index;
+  if(id==='backgroundSource') {
+    skyTrail=[];
+    colorUI.sourceChanged();
+    denoiseUI.sourceChanged();
+  } else suggestedPair=null;
+  status('已选择「'+active[0].name+'」。');
 }
 async function connectService() {
   const version=require('./manifest.json').version;
@@ -711,11 +722,9 @@ $('photoStage').addEventListener('change',()=>{
 });
 $('photoScene').addEventListener('change',()=>{inputState();if(settingsFile) saveModelSettings();});
 $('backgroundSource').addEventListener('change',()=>{if(!updatingPickers) skyTrail=[];});
-$('backgroundUseActive').addEventListener('click',()=>{skyTrail=[];});
 for(const id of ['processSource','processBackground','processBlend','processRelation'])
   $(id).addEventListener('change',()=>{if(!updatingPickers) suggestedPair=null;});
-for(const id of ['processStart','processUseActive','processBackgroundUseActive'])
-  $(id).addEventListener('click',()=>{suggestedPair=null;});
+$('processStart').addEventListener('click',()=>{suggestedPair=null;});
 $('executable').value=config.starnet || '';
 for (const page of ['stack','prepare','stretch','background','separate','process']) $(page+'Tab').addEventListener('click',()=>showPage(page));
 $('modelOptions').addEventListener('click',()=>$('modelSettings').classList.toggle('expanded'));
