@@ -96,6 +96,15 @@ def test_rejects_bad_arguments_without_output(tmp_path, capsys, opts, code):
     assert not out.exists() and r['outputs'] == []
 
 
+def test_ground_cmyk_gives_a_color_error_and_never_publishes_a_false_rgb(tmp_path,capsys):
+    for i in range(2):
+        tifffile.imwrite(tmp_path/f'cmyk-{i}.tif',np.full((32,44,4),255,dtype='u1'),photometric='separated')
+    dest=tmp_path/'result'
+    failure=cli(capsys,'ground',tmp_path,'--output',dest,code=3)
+    assert failure['error']['code']=='INPUT' and 'RGB' in failure['error']['message']
+    assert not dest.exists() and not list(tmp_path.glob('.starstudio-*'))
+
+
 def test_ground_rejects_calibration_overlap_or_invalid_input(tmp_path, capsys):
     paths = frames(tmp_path)
     dest = tmp_path/'job'

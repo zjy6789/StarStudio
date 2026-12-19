@@ -119,6 +119,30 @@ def test_png_preserves_orientation_and_color_profile(tmp_path):
     np.testing.assert_array_equal(actual,np.rot90(image,-1).astype('f4')/255)
 
 
+@pytest.mark.parametrize('kind', ['separated', 'palette', 'cielab'])
+def test_stack_never_interprets_other_tiff_models_as_rgb_or_intensity(tmp_path, kind):
+    path=tmp_path/'not-rgb.tif'
+    if kind=='palette':
+        tifffile.imwrite(path,np.arange(48,dtype='u1').reshape(6,8),photometric=kind,
+                         colormap=np.zeros((3,256),dtype='u2'))
+    else:
+        channels=4 if kind=='separated' else 3
+        image=np.full((6,8,channels),255,dtype='u1')
+        image[...,0]=12
+        tifffile.imwrite(path,image,photometric=kind)
+    with pytest.raises(ValueError,match='RGB.*灰度'):
+        read_frame(path)
+
+
+def test_white_is_zero_tiff_matches_an_equivalent_black_is_zero_grayscale(tmp_path):
+    codes=np.arange(48,dtype='u2').reshape(6,8)*1300
+    for kind, image in [('minisblack',codes),('miniswhite',65535-codes)]:
+        path=tmp_path/(kind+'.tif')
+        tifffile.imwrite(path,image,photometric=kind)
+        actual,_=read_frame(path)
+        np.testing.assert_array_equal(actual,np.repeat(codes[...,None],3,axis=2).astype('f4')/65535)
+
+
 def test_linear_icc_and_tiff_preserve_precision(tmp_path):
     profile=ImageCms.ImageCmsProfile(__import__('io').BytesIO(linear_profile()))
     assert 'Star Studio Linear ProPhoto' in ImageCms.getProfileDescription(profile)

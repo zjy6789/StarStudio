@@ -306,12 +306,20 @@ def read_frame(path, *, sensor=False):
     if path.suffix.lower() in {'.tif', '.tiff'}:
         with tifffile.TiffFile(path) as f:
             p = f.pages[0]
+            if not ((p.photometric == tifffile.PHOTOMETRIC.RGB and p.samplesperpixel in (3, 4)) or
+                    (p.photometric in (tifffile.PHOTOMETRIC.MINISBLACK, tifffile.PHOTOMETRIC.MINISWHITE)
+                     and p.samplesperpixel == 1)):
+                raise ValueError('堆栈仅支持 RGB 或灰度 TIFF，请先转换其他颜色模式。')
             a = p.asarray()
             if not sensor:
                 orientation = p.tags.valueof(274, 1)
             if p.planarconfig == 2:
                 a = np.moveaxis(a, 0, -1)
             profile = p.tags[34675].value if 34675 in p.tags else None
+            if p.photometric == tifffile.PHOTOMETRIC.MINISWHITE:
+                if a.dtype.kind not in 'ub':
+                    raise ValueError('白色为零的浮点或带符号灰度 TIFF 请先转换为黑色为零的图像。')
+                a = ~a
         if a.dtype.kind == 'u':
             a = a.astype(np.float32)/np.iinfo(a.dtype).max
         else:

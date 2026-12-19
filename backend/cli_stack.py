@@ -122,7 +122,8 @@ def run_stack(args, report, progress):
             raise InvalidInput('素材对齐失败。请检查 failedIndex 对应的照片、基准和取样范围。') from exc
         except ValueError as exc:
             # Calibration and alignment errors sometimes include local file names.
-            for marker, reason in [('堆栈期间','处理时输入发生变化，请重新检查。'),('地景','请核对地景尺寸、纹理和取样范围。'),
+            for marker, reason in [('堆栈期间','处理时输入发生变化，请重新检查。'),('灰度 TIFF','请使用 RGB 或黑色为零的灰度 TIFF。'),
+                                   ('地景','请核对地景尺寸、纹理和取样范围。'),
                                    ('尺寸','请核对素材尺寸和颜色空间。'),('磁盘空间','可用空间不足，请使用均值或更换输出位置。'),
                                    ('曝光','请核对亮场与暗场、平场与平暗场的曝光。'),('校准','请核对校准场格式及相机。'),
                                    ('星点','可靠星点不足，请更换基准或检查照片。')]:
