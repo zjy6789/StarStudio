@@ -1,4 +1,4 @@
-"""Offline Star Studio tools. Only separate launches an explicitly supplied engine."""
+"""Offline Star Studio tools. Optional host discovery uses Adobe's read-only list command."""
 import argparse
 from hashlib import sha256
 from importlib import metadata
@@ -45,6 +45,8 @@ def parser():
         p = operations.add_parser(cmd, help=help_text, description=help_text, parents=[common], allow_abbrev=False)
         if cmd == 'info':
             p.add_argument('--parameters', action='store_true', help='附加完整参数规格')
+        if cmd == 'doctor':
+            p.add_argument('--photoshop', action='store_true', help='只读核对 Windows Adobe 宿主登记和面板副本，不安装')
         if cmd in ('stack','ground'):
             from .cli_stack import arguments
             arguments(p, cmd)
@@ -111,6 +113,58 @@ def doctor():
                 dependencies=deps, optional=dict(sirilFound=siril_path().is_file(), starNet=starnet))
 
 
+def photoshop_doctor(root):
+    import os
+    import re
+    import subprocess
+
+    plugin = root/'plugin'
+    spec = json.loads((plugin/'manifest.json').read_bytes())
+    minimum = spec['host']['minVersion']
+    info = dict(minVersion=minimum, panelVersion=spec['version'], listedVersions=[],
+                hostCheck='missingUPIA', panelMatch='notFound')
+    data = os.environ.get('APPDATA')
+    if data:
+        external = Path(data)/'Adobe/UXP/Plugins/External'/(spec['id']+'_'+spec['version'])
+        if external.is_dir():
+            try:
+                # Same-version installs can still point at a different unpacked copy.
+                bridge = json.loads((plugin/'bridge.json').read_bytes())
+                launcher = root/'tools/StarStudioLauncher.exe'
+                matches = (Path(bridge['launcher']) == launcher and launcher.is_file() and
+                           all(f.read_bytes() == (external/f.name).read_bytes() for f in plugin.iterdir() if f.is_file()))
+                info['panelMatch'] = 'same' if matches else 'different'
+            except (OSError, ValueError, KeyError, TypeError):
+                info['panelMatch'] = 'different'
+    common = os.environ.get('COMMONPROGRAMFILES')
+    if not common:
+        return info
+    agent = Path(common)/'Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.exe'
+    if not agent.is_absolute() or not agent.is_file():
+        return info
+    try:
+        check = subprocess.run([str(agent), '/list', 'all'], capture_output=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        info['hostCheck'] = 'timeout'
+        return info
+    except OSError:
+        info['hostCheck'] = 'listFailed'
+        return info
+    if check.returncode:
+        info['hostCheck'] = 'listFailed'
+        return info
+    # Extract only version numbers from product headers, never return the plugin inventory.
+    versions = re.findall(r'Photoshop[^\r\n(]*\([^\d\r\n]*(\d+\.\d+(?:\.\d+)*)\)',
+                          check.stdout.decode('utf8', 'ignore'), re.I)
+    info['listedVersions'] = sorted(set(versions))
+    info['hostCheck'] = 'unconfirmed'
+    if versions:
+        def parts(value):
+            return (tuple(map(int, value.split('.'))) + (0,))[:3]
+        info['hostCheck'] = 'meetsMinimum' if max(map(parts, versions)) >= parts(minimum) else 'belowMinimum'
+    return info
+
+
 def execute(args, result):
     def progress(done, total):
         if args.progress:
@@ -137,6 +191,12 @@ def execute(args, result):
                                      modes=ENHANCE_MODES, defaultMode='siril')
     elif args.command == 'doctor':
         result.update(doctor())
+        if args.photoshop:
+            host = result['photoshop'] = photoshop_doctor(ROOT)
+            if host['hostCheck'] != 'meetsMinimum':
+                result['warnings'].append('未能从 Adobe UPIA 确认满足最低版本的 Photoshop。可继续使用离线命令。')
+            if host['panelMatch'] != 'same':
+                result['warnings'].append('未核实已安装面板与此目录一致。请查看使用说明中的面板安装排查。')
         if not all(result['dependencies'].values()):
             raise ImportError('Missing dependency')
     elif args.command == 'inspect':

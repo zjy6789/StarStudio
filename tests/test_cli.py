@@ -88,6 +88,69 @@ def test_cli_offline_discovery_is_independent_of_workdir_and_does_not_start_a_se
     assert list(tmp_path.iterdir()) == []
 
 
+def test_photoshop_doctor_only_lists_and_reports_the_matching_panel(capsys, tmp_path, monkeypatch):
+    from backend import cli as commands
+    monkeypatch.setenv('COMMONPROGRAMFILES', str(tmp_path))
+    monkeypatch.setenv('APPDATA', str(tmp_path))
+    agent = tmp_path/'Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.exe'
+    agent.parent.mkdir(parents=True)
+    agent.touch()
+    invoked = []
+
+    def listing(args, **options):
+        invoked.append(args)
+        assert options['timeout'] <= 10
+        return subprocess.CompletedProcess(args, 0, b'3 extensions installed for Photoshop 2026 64 (ver 27.1.0)\n Enabled  Star Studio  0.5.1\n unrelated private plugin')
+
+    monkeypatch.setattr(subprocess, 'run', listing)
+    assert 'photoshop' not in cli(capsys, 'doctor')
+    assert not invoked
+    report = cli(capsys, 'doctor', '--photoshop')
+    assert [list(map(str, args)) for args in invoked] == [[str(agent), '/list', 'all']]
+    assert 'private' not in str(report) and tmp_path.name not in str(report)
+    info = report['photoshop']
+    assert info['hostCheck'] == 'meetsMinimum' and info['listedVersions'] == ['27.1.0']
+    assert info['panelMatch'] == 'notFound'
+    plugin = commands.ROOT/'plugin'
+    spec = json.loads((plugin/'manifest.json').read_bytes())
+    installed = tmp_path/'Adobe/UXP/Plugins/External'/(spec['id']+'_'+spec['version'])
+    installed.mkdir(parents=True)
+    (installed/'manifest.json').write_bytes((plugin/'manifest.json').read_bytes())
+    assert cli(capsys, 'doctor', '--photoshop')['photoshop']['panelMatch'] == 'different'
+    local = tmp_path/'副本'/'plugin'
+    local.mkdir(parents=True)
+    launcher = local.parent/'tools/StarStudioLauncher.exe'
+    launcher.parent.mkdir()
+    launcher.touch()
+    for folder in (installed, local):
+        (folder/'manifest.json').write_bytes((plugin/'manifest.json').read_bytes())
+        (folder/'bridge.json').write_text(json.dumps(dict(launcher=str(launcher), token='private')), encoding='utf8')
+    report = commands.photoshop_doctor(local.parent)
+    assert report['panelMatch'] == 'same' and 'private' not in str(report)
+    (installed/'bridge.json').write_text('{}', encoding='utf8')
+    assert commands.photoshop_doctor(local.parent)['panelMatch'] == 'different'
+    (local/'bridge.json').write_text('{}', encoding='utf8')
+    assert commands.photoshop_doctor(local.parent)['panelMatch'] == 'different'
+
+
+@pytest.mark.parametrize('mode, status', [('absent','missingUPIA'),('timeout','timeout'),('error','listFailed'),
+                                          ('empty','unconfirmed'),('old','belowMinimum')])
+def test_photoshop_host_uncertainty_does_not_block_offline_processing(capsys, tmp_path, monkeypatch, mode, status):
+    monkeypatch.setenv('COMMONPROGRAMFILES', str(tmp_path))
+    monkeypatch.setenv('APPDATA', str(tmp_path))
+    if mode != 'absent':
+        agent = tmp_path/'Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.exe'
+        agent.parent.mkdir(parents=True)
+        agent.touch()
+    def listing(args, **options):
+        if mode == 'timeout':
+            raise subprocess.TimeoutExpired(args, 10)
+        return subprocess.CompletedProcess(args, int(mode == 'error'), b'Photoshop 2023 64 (ver 24.4.1)' if mode == 'old' else b'')
+    monkeypatch.setattr(subprocess, 'run', listing)
+    result = cli(capsys, 'doctor', '--photoshop')
+    assert result['photoshop']['hostCheck'] == status and result['warnings']
+
+
 @pytest.mark.parametrize('encoding', ['black', 'gray'])
 def test_explicit_untagged_editable_stars_keep_encoding_and_require_opt_in(capsys, tmp_path, encoding):
     src, out = tmp_path/'原素材.tif', tmp_path/'另存'

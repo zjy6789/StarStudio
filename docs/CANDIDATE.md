@@ -4,7 +4,7 @@
 
 1. 将整个 ZIP 解压到固定、可写的新文件夹。请保留文件夹，面板需要从这里启动配套后台。
 2. 双击 `准备面板.cmd`，生成此目录专用的 `StarStudio-Candidate.ccx`。此步不会安装、更新或移除任何 Photoshop 插件。
-3. 如需试用，自己双击生成的 CCX，在 Adobe 安装界面确认名称为 **Star Studio 试用版**。进入 Photoshop 25 或更高版本的「增效工具 → Star Studio 试用版」。首次打开可能需要允许启动此目录中的 StarStudioLauncher.exe。
+3. 如需试用，双击生成的 CCX，在 Adobe 安装界面确认名称为 **Star Studio 试用版**。若出现「没有安装兼容的应用程序」，见下文「面板安装排查」。安装后进入 Photoshop 25 或更高版本的「增效工具 → Star Studio 试用版」。首次打开可能需要允许启动此目录中的 StarStudioLauncher.exe。
 4. 在照片副本中进入「星点加工」，选择分离出的星点图层，可选无星背景。外来黑底滤色星点可在高级混合与分离关系中确认。勾选「自然缩星」「亮星辉光」即可联合调整。两个快捷预设会分别重置其他效果。
 5. 右移筛选滑块让更少的亮星发光。勾选「查看筛选结果」可单看这些星，取消勾选恢复合成并允许应用。辉光色彩从 0 纯白，经 1 原星色，到 2 浓郁星色。高级参数可切回手动亮度筛选。若画面在计算中，等状态显示全分辨率更新后再判断。
 6. 结果显示在独立的 Photoshop 预览标签。用「查看原星点」或「查看原合成」比较，执行后在原工程生成加工结果。输入图层仍保留，避免重复叠星。可在原工程中一次撤销。不会自动保存工程。
@@ -24,6 +24,23 @@
 本版使用独立 ID、配置、后台互斥锁和本机端口 18765，不改日用版，不设开机自启。若用过更早的试用包，先关闭旧试用面板，等空闲后台自行退出（约两分钟），再从新目录准备并安装试用面板。勿分享生成的 CCX 和 bridge.json。删除时只卸载「Star Studio 试用版」，等待后台退出后再移除试用文件夹。
 
 同时打开多张照片时，预览标签对应创建它的源文档。写回时请保持在源照片或该照片的星点预览中。若在临时预览上手动修图，请把编辑另存到工作目录。插件会保留检测到已更改的预览，正式结果仍按面板参数从源图计算。
+
+## 面板安装排查
+
+在解压目录打开 PowerShell，运行 `.\starstudio.cmd doctor --photoshop`。这一步只检查，不启动 PS、不改动安装。
+
+- `hostCheck` 为 `meetsMinimum` 表示 Adobe 的插件管理工具 UPIA 列出了符合最低版本的 Photoshop。若为 `missingUPIA`、`listFailed`、`timeout` 或 `unconfirmed`，先检查 Creative Cloud 是否识别了这台电脑上的 Photoshop。`belowMinimum` 表示列出的版本都偏低。
+- `panelMatch` 为 `same` 表示当前用户的同版面板与本目录文件及启动路径一致。不要重复安装。`notFound` 表示未发现该版本，`different` 表示未能核对一致。切勿通过卸载日用 Star Studio 解决试用版问题。
+
+如果双击报错、UPIA 识别出符合要求的 Photoshop 且尚未安装此试用版，可改用 [Adobe 官方 UPIA](https://developer.adobe.com/uxp/guides/how-to/distribution/install/)。先在固定目录完成「准备面板」。**下列第二行会安装试用版**，请确认这是自己刚刚生成的 CCX。
+
+```powershell
+$upia = Join-Path $env:CommonProgramFiles 'Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe'
+& $upia /install (Resolve-Path -LiteralPath '.\StarStudio-Candidate.ccx' -ErrorAction Stop).Path
+.\starstudio.cmd doctor --photoshop
+```
+
+确认 `panelMatch` 为 `same` 后，在 PS 增效工具中单独打开「Star Studio 试用版」。同版本换了解压位置时，即使 UPIA 报成功也要做这项核对。仍有错误时请保留 UPIA 返回信息并留意路径隐私，无需改变 Photoshop 语言或开发者设置。也可继续使用下面的离线命令。
 
 ## 一次堆栈给 Camera Raw 和 Siril
 

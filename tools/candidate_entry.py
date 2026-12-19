@@ -53,6 +53,7 @@ def prepare(root):
     (root/(CCX+'.tmp')).replace(root/CCX)
     print(f'已生成 Star Studio 试用版 {version}，尚未安装。')
     print(root/CCX)
+    print('双击 CCX 安装。若 Adobe 提示没有兼容的应用程序，请查看使用说明.md 的「面板安装排查」。')
 
 
 def main():

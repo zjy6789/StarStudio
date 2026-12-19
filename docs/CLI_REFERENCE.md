@@ -5,7 +5,7 @@
 | 命令 | 选项与内容 |
 | --- | --- |
 | info | --parameters 列出面板和后台共用的星点参数定义，含默认值、最小最大值、建议步长和单位 |
-| doctor | 报告 Python、虚拟环境、数值与读取库版本、可选引擎的发现状态。不会执行引擎或启动后台 |
+| doctor [--photoshop] | 报告环境、依赖和可选引擎。加 --photoshop 时只读调用 Windows Adobe UPIA 的 /list all，返回 photoshop.hostCheck、listedVersions 和 panelMatch。仅 meetsMinimum 且 same 表示发现满足最低版本的宿主且本目录面板与安装副本一致。无法核实会附警告，不影响离线检查退出码。不安装或启动 PS |
 | separate TIFF --engine EXE --output NEW_DIR | 调用用户指定的 StarNet CLI。已显影 RGB16 照片分离出背景和星点，附带可直接运行的工作流 |
 | stack INPUT... --output NEW_DIR | 天空对齐堆栈。--landscape 排除固定对齐特征。--ground 可同时输出地景 |
 | ground INPUT... --output NEW_DIR | 地景独立多帧堆栈，默认不配准、不重采样 |
