@@ -512,7 +512,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(!candidate || confirmed?.docID!==candidate.doc.id) confirmed=null;
       if(candidate && (confirmed || changedTool==='start')) {
         if(previewSources.has(candidate.doc.id)) throw Error('临时预览不能作为来源，请回到源照片。');
-        confirmed={docID:candidate.doc.id,processSource:star,processBackground:sky};
+        if(confirmed?.processSource!==star || confirmed.processBackground!==sky)
+          confirmed={docID:candidate.doc.id,processSource:star,processBackground:sky};
       }
       const next=confirmed?candidate:null;
       if(next?.key!==desired?.key) {
@@ -931,10 +932,16 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         encoding:target.info.starEncoding,mode:blend,depth:target.doc.bitsPerChannel});
       // Writing a separate output changes source history, but not input pixels.
       const revised=selection();
+      // A copied sky with editable adjustments now lives in the visible
+      // composite. Later opacity or eye edits happen there, not in its archive.
+      const nextSky=backdrop?.skyState?composition.background:null;
+      if(confirmed && nextSky) {confirmed.processBackground=nextSky.id;confirmed.restoreSky=null;}
       if(previewState?.originalKey===JSON.stringify([target.doc.id,target.layer.id,target.info.sourceKey])) {
         previewState.originalKey=JSON.stringify([target.doc.id,target.layer.id,revised.info.sourceKey]);
-        if(backdrop && previewState.backgroundKey===target.doc.id+':'+backdrop.layer.id+':'+backdrop.key)
-          previewState.backgroundKey=target.doc.id+':'+backdrop.layer.id+':'+revised.history+':'+backdrop.skyState;
+        if(backdrop && previewState.backgroundKey===target.doc.id+':'+backdrop.layer.id+':'+backdrop.key) {
+          const sky=nextSky || backdrop.layer;
+          previewState.backgroundKey=target.doc.id+':'+sky.id+':'+revised.history+':'+host.skyVisibility(target.doc,sky);
+        }
       }
       if(meta) meta.sourceKey=revised.info.sourceKey;
       if(temporary && !splitGlow) {await remove(last?.result.image);last={key:revised.key,sourceKey:revised.info.sourceKey,encoding:target.info.starEncoding,result};temporary=false;}
@@ -951,16 +958,22 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   return {updateActions,forgetClosedPreview,previewDocumentID:()=>previewState?.docID,previewSourceID:()=>previewState?.sourceDocID,isModalBusy:()=>modalBusy,
     confirmedInputs(id,layers) {
       if(id!==confirmed?.docID) return null;
-      let sky=confirmed.processBackground;
-      // Ctrl+Z can remove several successive output copies. Only follow
-      // known copy IDs back to a surviving input of the same photo and stars.
-      if(layers && sky!=null && !layers.some(l=>l.id===sky)) {
+      const latest=confirmed.restoreSky ?? confirmed.processBackground;
+      if(!layers || latest==null) return confirmed;
+      // Keep the requested copy through undo/redo until an explicit change.
+      // Do not infer relationships from duplicate names or other documents.
+      let sky=latest;
+      if(!layers.some(l=>l.id===sky)) {
         for(let i=applied.length-1;i>=0;i--) {
           const r=applied[i];
           if(r.docID!==id || r.sourceID!==confirmed.processSource || r.copyID!==sky) continue;
           sky=r.skyID;
-          if(layers.some(l=>l.id===sky)) return {...confirmed,processBackground:sky};
+          if(layers.some(l=>l.id===sky)) break;
         }
+      }
+      if(sky!==confirmed.processBackground && layers.some(l=>l.id===sky)) {
+        confirmed.processBackground=sky;
+        confirmed.restoreSky=sky===latest?null:latest;
       }
       return confirmed;
     },
@@ -970,7 +983,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       const stars=value('processSource'),sky=value('processBackground');
       if(!applied.some(r=>r.docID===doc.id && r.copyID===layer.id && r.sourceID===stars && r.skyID===sky))
         return false;
-      if(confirmed) confirmed.processBackground=layer.id;
+      if(confirmed) {confirmed.processBackground=layer.id;confirmed.restoreSky=null;}
       return true;
     },
     previewSourceFor:id=>previewSources.get(id),

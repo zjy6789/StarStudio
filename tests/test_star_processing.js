@@ -2092,6 +2092,55 @@ test('cloud edits of the paired output follow the original stars back to the sam
   assert.equal(h.calls.applied.at(-1).source,11);
 });
 
+test('later star edits carry the visible cloud copy with manual opacity and texture edits',async()=>{
+  const h=processingHarness({refresh:()=>{
+    h.values.processBackground=h.ui.confirmedInputs(7,Array.from(h.layers.values())).processBackground;
+  }});
+  h.host.skyVisibility=(_doc,sky)=>sky.cloud?sky.id+':'+sky.cloud.texture:'';
+  const apply=h.host.applyStarResult;
+  h.host.applyStarResult=async args=>{
+    const result=await apply(args);
+    const copy={id:50+h.calls.applied.length,name:'背景副本'};
+    if(args.background?.cloud) copy.cloud={...args.background.cloud};
+    h.layers.set(copy.id,copy);
+    return {...result,background:copy};
+  };
+  h.values.processBackground=12;h.start();await h.flush();
+  const tab=h.ui.previewDocumentID();
+  await h.emit('processExecute','click');await h.flush();
+  assert.equal(h.values.processBackground,12);
+  const first=h.layers.get(51);first.cloud={strength:52,texture:false};
+  assert.equal(h.ui.cloudApplied(h.doc,first),true);
+  h.values.processBackground=h.ui.confirmedInputs(7).processBackground;
+  h.ui.pageChanged();await h.flush();
+  await h.emit('processExecute','click');await h.flush();
+  const visible=h.layers.get(52);
+  assert.deepEqual(visible.cloud,{strength:52,texture:false});
+  visible.cloud={strength:36,texture:true};
+  h.doc.activeHistoryState.id++;
+  h.ui.pageChanged();await h.flush();
+  assert.equal(h.calls.native.at(-1).background,52);
+  await h.emit('processExecute','click');await h.flush();
+  assert.equal(h.calls.applied.at(-1).background,52);
+  assert.deepEqual(h.layers.get(53).cloud,{strength:36,texture:true});
+  assert.deepEqual(first.cloud,{strength:52,texture:false});
+  assert.equal(h.ui.previewDocumentID(),tab);
+  assert.equal(h.values.processSource,11);
+  const last=h.layers.get(53);
+  async function history(restore) {
+    if(restore) h.layers.set(last.id,last);else h.layers.delete(last.id);
+    h.doc.activeHistoryState.id++;
+    h.values.processBackground=h.ui.confirmedInputs(7,Array.from(h.layers.values())).processBackground;
+    h.ui.pageChanged();await h.flush();
+  }
+  await history(false);assert.equal(h.calls.native.at(-1).background,52);
+  await history(true);assert.equal(h.calls.native.at(-1).background,53);
+  await history(false);
+  h.emit('processBackground','change',13);await h.flush();
+  await history(true);
+  assert.equal(h.ui.confirmedInputs(7).processBackground,13);
+});
+
 test('a repeated application identifies previous copies only for the selected sky and star',async()=>{
   let prior;
   const h=processingHarness({refresh:(_doc,_sky,_copy,ids)=>{prior=Array.from(ids);}});
