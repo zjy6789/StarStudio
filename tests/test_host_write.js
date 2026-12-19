@@ -49,6 +49,21 @@ test('clipped effect writes opaque alpha without changing downloaded weights or 
   assert.deepEqual(Array.from(written),[before[0],before[1],before[2],1]);assert.deepEqual(source,before);
 });
 
+for(const components of [2,3,4])test('16-bit separation streams full-range samples for '+components+' channels',async()=>{
+  const raw=new Uint16Array([0,1,32768,65535,3,4,5,6].slice(0,components*2));
+  const context={module:{exports:{}},Uint16Array,require:()=>({imaging:{
+    createImageDataFromBuffer:async (a,options)=>{
+      assert.equal(options.components,components);assert.equal(options.fullRange,true);
+      assert.deepEqual(a,raw);return {dispose(){}};
+    },putPixels:async()=>{}}})};
+  vm.runInNewContext(fs.readFileSync('plugin/host.js','utf8'),context);
+  const meta={size:16,width:2,height:1,components,packed16:true,colorSpace:components===2?'Grayscale':'RGB'};
+  await context.module.exports.write({id:1},'pair',meta,'effect',async url=>{
+    assert.equal(url,'/images/pair?y=0&rows=1&format='+(components===3?'rgb16':'u16'));return raw.buffer;
+  },()=>{},{},{id:2});
+  await assert.rejects(context.module.exports.write({id:1},'pair',meta,'effect',async()=>raw.slice(1).buffer,()=>{},{},{id:2}),/长度/);
+});
+
 test('a failed float input read deletes its incomplete upload',async()=>{
   const deleted=[],constants={BitsPerChannelType:{EIGHT:8,SIXTEEN:16},DocumentMode:{RGB:'RGB'}};
   const context={module:{exports:{}},require:()=>({constants,imaging:{getPixels:async()=>{throw new Error('read failed');}}}),Float32Array};

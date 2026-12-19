@@ -17,7 +17,10 @@ for(const size of [8,16,32]) for(const preserve of [false,true]) {
     const constants={BitsPerChannelType:{EIGHT:8,SIXTEEN:16,THIRTYTWO:32},BlendMode:{LINEARDODGE:'linearDodge',LINEARLIGHT:'linearLight'}};
     const host={constants,app:{documents:[doc],activeDocument:doc},documentInfo:()=>doc,layers:()=>[{id:11,name:source.name,layer:source}],
       core:{executeAsModal:async action=>action({})},
-      upload:async()=>({id:'input',size,width:3,height:2,components:4}),
+      upload:async(doc,layer,api,report,rev)=>{
+        if(size===16) {assert.equal(rev.history,1);assert.equal(rev.current(),true);}
+        return {id:'input',size,width:3,height:2,components:4};
+      },
       transaction:async(d,label,action)=>action({}),write:async(d,key,meta,name)=>{const layer={key,name,visible:true};writes.push(layer);return layer;},
       setStarBlendMode:(layer,mode)=>{layer.blendMode=mode;},starBlendModes:()=>size===32?['linearDodge']:['screen'],starEncoding:()=>size===32?'signed':'black'};
     const fetch=async(url,options)=>{
@@ -38,6 +41,7 @@ for(const size of [8,16,32]) for(const preserve of [false,true]) {
     context.module.exports.refresh();await context.module.exports.extract();
     assert.equal(requests.length,1);
     assert.equal(requests[0].preserveModelBackground,preserve);
+    assert.equal(requests[0].packed16,size===16);
     assert.equal(requests[0].starEncoding,size===32?'signed':'gray');
     assert.deepEqual(writes.map(layer=>layer.name),['Original_starless','Original_starmask']);
     assert.equal(writes[1].visible,false);

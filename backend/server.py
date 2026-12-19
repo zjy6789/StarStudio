@@ -727,6 +727,13 @@ class Store:
                             raise
                         job["result"] = {**saved, "starEncoding": encoding,
                                          "timings": timings, "provider": job.get("provider", "CPU（旧版）")}
+                        source = self.images[request["image"]]
+                        if request.get("packed16") is True and source.get("upload16") and encoding != "signed":
+                            # Both results inherit the full source alpha, including cropped layers.
+                            transfer = dict(packed16=True, rgb16=original.shape[2] == 4 and source.get('opaque16', False))
+                            job["result"].update(transfer)
+                            for image_id in saved.values():
+                                self.images[image_id].update(transfer)
                         timings["separateSeconds"] = time.perf_counter()-separate_started
                     elif operation == "mix":
                         b = self.get(request["background"])

@@ -390,17 +390,21 @@ async function extract(expectedDoc=docID,expectedLayer=value('source')) {
   const docKey=doc.id,layerKey=layer.id,history=doc.activeHistoryState.id;
   const width=doc.width,height=doc.height,depth=doc.bitsPerChannel;
   const active=doc.activeLayers.map(l=>l.id).join(',');
-  function checkSource() {
+  function checkSource(reading=false) {
     if(!host.app.documents.some(d=>d.id===docKey) || host.app.activeDocument?.id!==docKey ||
        doc.activeHistoryState.id!==history || doc.width!==width || doc.height!==height ||
-       doc.bitsPerChannel!==depth || !host.layers(doc).some(l=>l.id===layerKey) ||
+       doc.bitsPerChannel!==depth || (!reading && !host.layers(doc).some(l=>l.id===layerKey)) ||
        doc.activeLayers.map(l=>l.id).join(',')!==active)
       throw Error('分离来源或当前图层已变化，本次未写回。请返回源照片重新执行。');
+    return true;
   }
   status('读取源图层…');
-  const meta=await host.core.executeAsModal(()=>{
-    checkSource();return host.upload(doc,layer,api,report);
-  },{commandName:'读取源图层'});
+  checkSource();
+  const meta=depth===host.constants.BitsPerChannelType.SIXTEEN
+    ? await host.upload(doc,layer,api,report,{history,commandName:'读取源图层',current:()=>checkSource(true)})
+    : await host.core.executeAsModal(()=>{
+        checkSource();return host.upload(doc,layer,api,report);
+      },{commandName:'读取源图层'});
   const readSeconds=(Date.now()-started)/1000;
   const mode=meta.size===32 || value('decomposition')===1?'add':'screen';
   const preserveModelBackground=$('preserveModelBackground').checked;
@@ -408,7 +412,7 @@ async function extract(expectedDoc=docID,expectedLayer=value('source')) {
   const task={canceled:false};
   let result;
   try {
-    result=await job({op:'extract',image:meta.id,executable:modelExecutable(),license_sha256:modelInfo.license_sha256,stride,mode,preserveModelBackground,starEncoding},id=>{
+    result=await job({op:'extract',image:meta.id,executable:modelExecutable(),license_sha256:modelInfo.license_sha256,stride,mode,preserveModelBackground,starEncoding,packed16:meta.size===16},id=>{
       task.id=id;extraction=task;
       $('extract').textContent='取消星点分离';$('extract').disabled=false;
     });
@@ -434,8 +438,10 @@ async function extract(expectedDoc=docID,expectedLayer=value('source')) {
     checkSource();
     // Photoshop inserts new layers above the Layers palette selection.
     if(active!==String(layerKey)) doc.activeLayers=[layer];
-    bg=await host.write(doc,result.background,meta,layer.name+'_starless',api,report,context);
-    stars=await host.write(doc,result.stars,meta,layer.name+'_starmask',api,report,context);
+    const output=meta.size===16 && result.packed16
+      ? {...meta,packed16:true,components:result.rgb16 && meta.components===4?3:meta.components}:meta;
+    bg=await host.write(doc,result.background,output,layer.name+'_starless',api,report,context);
+    stars=await host.write(doc,result.stars,output,layer.name+'_starmask',api,report,context);
     const blend=preserveModelBackground && result.starEncoding==='gray'?'linearLight':mode==='add'?'linearDodge':'screen';
     host.setStarBlendMode(stars,blend,doc);
     // Separate editable outputs. Keep the star layer hidden so the visible

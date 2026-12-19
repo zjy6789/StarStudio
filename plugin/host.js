@@ -27,7 +27,7 @@ async function upload(doc, layer, api, report, snapshot=null) {
   const size = doc.bitsPerChannel === constants.BitsPerChannelType.EIGHT ? 8 : doc.bitsPerChannel === constants.BitsPerChannelType.SIXTEEN ? 16 : 32;
   const n = doc.mode === constants.DocumentMode.RGB ? 3 : 1;
   const components = n + 1;
-  // Star processing reads a specific revision in short modal calls. Other
+  // Star processing and separation read a specific revision in short modal calls. Other
   // callers already own a modal and continue to use the float protocol.
   const request={width,height,components};
   if(snapshot && size===16) request.upload16=true;
@@ -101,6 +101,7 @@ async function upload(doc, layer, api, report, snapshot=null) {
     await api('/images/'+id+'?y='+y+'&rows='+rows+format,data.buffer);
     report((y+rows)/height);
   }
+  check();
   return {id, width, height, components, size, profile, colorSpace:n===3?'RGB':'Grayscale', docID:doc.id, layerID:layer.id, name:layer.name};
   } catch(error) {
     try {await api('/images/'+id,undefined,false,'DELETE');} catch(cleanup) {console.error(cleanup);}
@@ -164,9 +165,10 @@ async function write(doc, key, meta, name, api, report, context, existingLayer, 
       raw=bands[y/rowsPerBlock];
       // Keep the full-range reference independent of PS16 conversion.
       if(meta.basisChanges) raw=raw.slice();
-    } else if(meta.weights) {
-      raw=new Uint16Array(await api('/images/'+key+'?y='+y+'&rows='+rows+'&format=rgb16',undefined,true));
-      if(raw.length!==meta.width*rows*3) throw Error('云气作用范围尺寸不符。');
+    } else if(meta.weights || meta.packed16) {
+      const format=meta.components===3?'rgb16':'u16';
+      raw=new Uint16Array(await api('/images/'+key+'?y='+y+'&rows='+rows+'&format='+format,undefined,true));
+      if(raw.length!==meta.width*rows*meta.components) throw Error('图像块数据长度不符。');
     }
     else {
       const response = await api('/images/'+key+'?y='+y+'&rows='+rows, undefined, true);

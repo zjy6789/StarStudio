@@ -657,6 +657,29 @@ def test_extract_write_error_reclaims_both_results(tmp_path, monkeypatch):
     assert set(store.images) == {key} and list(tmp_path.glob('*.npy')) == [tmp_path/f'{key}.npy']
 
 
+@pytest.mark.parametrize('channels,opaque,preserve', [(4, True, False), (4, False, True), (2, True, True)])
+def test_extract_packed16_matches_original_uxp_rounding(tmp_path, monkeypatch, channels, opaque, preserve):
+    store = Store(tmp_path)
+    key = store.create(48, 12, channels)
+    store.images[key]['upload16'] = True
+    data = np.random.default_rng(83).integers(65536, size=(12, 48, channels), dtype='<u2')
+    if opaque:
+        data[..., -1] = 65535
+    store.upload_band(key, 'image', dict(y=0, rows=12, format='u16'), data.tobytes())
+    monkeypatch.setattr('backend.server.starnet', lambda colors, *args: colors*.75+.125)
+    req = dict(op='extract', image=key, packed16=True, preserveModelBackground=preserve)
+    result = wait_for_job(store, store.job(req))['result']
+    assert result['packed16'] and result.get('rgb16', False) == (opaque and channels == 4)
+    for output in ('background', 'stars'):
+        image = result[output]
+        fmt = 'rgb16' if result.get('rgb16') else 'u16'
+        raw = store.image_band(image, 'image', 0, 12, fmt)
+        full = store.get(image)
+        expected = full[..., :3] if fmt == 'rgb16' else full
+        np.testing.assert_array_equal(np.frombuffer(raw, '<u2').reshape(expected.shape), np.floor(expected.astype('f8')*65535+.5))
+        np.testing.assert_array_equal(full[..., -1], store.get(key)[..., -1])
+
+
 @pytest.mark.parametrize('when', ['queued', 'running', 'saving', 'discard'])
 def test_extract_cancellation_releases_only_job_artifacts(tmp_path, monkeypatch, when):
     store = Store(tmp_path)
