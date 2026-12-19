@@ -287,6 +287,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(selectionError) message='图层选择无效；'+(displayed?'当前仍为上次完成画面。':'尚未生成预览。')+selectionError;
     else if(!desired) message=value('processSource')==null?'请选择星点和可选背景。':'确认图层后点击「开始预览」，可先调整参数。';
     else if(compositionError) message='预览更新失败；'+(displayed?'当前仍为上次完成画面。':'尚未生成预览。')+compositionError;
+    else if(failedKey===desired.key) message=desired.selectionOnly?'筛选计算失败，请重试预览。':
+      (displayed?.quick===desired.key?'快速预览 · 全图计算失败':'当前参数计算失败，画面尚未更新。');
     else if(displayed?.sourceKey!==desired.info.sourceKey) message='正在切换来源；当前预览尚未显示所选图层。';
     else if(displayed.composition!==compositionKey) message='正在更新背景与混合；当前仍为上次完成画面。';
     else if($('processOriginal').checked) message='正在查看'+originalName+'：仅绕过星点加工，背景、混合与预览文档保持不变。此勾选只比较，不改变执行参数。';
@@ -296,16 +298,16 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         (previewState.basis.mode==='joint' && desired.options.glow.enabled?' 缩星与辉光':previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
     else if(displayed.region?.key===desired.key) message='原像素局部预览 · 正在精算全图';
     else if(displayed.region) message='显示上次局部预览 · 正在更新';
-    else if(haloOutOfRange(desired,basisKey(desired)) && failedKey!==desired.key)
+    else if(haloOutOfRange(desired,basisKey(desired)))
       message='辉光变化较大，暂时保留上次画面，停手后自动精算。';
-    else if(displayed.quick===desired.key) message='快速预览'+(displayed.mode==='reduction' && desired.options.glow.enabled?' · 辉光待更新':'')+(failedKey===desired.key?' · 全图计算失败':' · 正在精算全图');
+    else if(displayed.quick===desired.key) message='快速预览'+(displayed.mode==='reduction' && desired.options.glow.enabled?' · 辉光待更新':'')+' · 正在精算全图';
     else if(displayed.quick) message='当前显示上次快速预览，正在更新。';
-    else message=(failedKey===desired.key?'当前参数计算失败；':'正在计算新参数；')+(displayed.key?'当前显示上次完成结果。':'当前显示'+originalName+'。');
+    else message='正在计算新参数；'+(displayed.key?'当前显示上次完成结果。':'当前显示'+originalName+'。');
     const scope=desired && !selectionError && !desired.selectionOnly?(value('processBackground')==null?'仅星点 · ':'仅星点与所选背景 · '):'';
     if(last?.key===desired?.key && last?.result.selectedStars!=null && displayed?.key===desired.key && !$('processOriginal').checked)
       message+=' 辉光选中约 '+last.result.selectedStars+' / '+last.result.detectedStars+' 颗。';
     const hint=$('processPreviewHint');
-    const issue=!!(selectionError || compositionError || (desired && failedKey===desired.key));
+    const issue=!!selectionError || previewFailed();
     const ready=!!(!issue && desired?.enabled && !$('processOriginal').checked &&
       displayed?.key===desired.key && displayed.composition===compositionKey);
     hint.classList.toggle('ready',ready);
@@ -344,7 +346,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     try {backdrop=selected.selectionOnly?null:background();} catch(e) {invalidateSelection(e);return Promise.resolve();}
     const blend=selected.selectionOnly?'normal':value('processBlend'),key=JSON.stringify([selected.info.sourceKey,result?.image,backdrop?.layer.id,backdrop?.key,blend]);
     if(key===compositionKey) {previewHint();return nativeQueue;}
-    compositionKey=key;compositionError=null;
+    compositionKey=key;
+    if(compositionError) {compositionError=null;updateActions();}
     const version=++compositionVersion;
     const shownKey=result?last.key:null;
     pendingResultKey=shownKey;
@@ -367,7 +370,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         if(version===compositionVersion) compositionKey=null;
         if(!e.stale && version===compositionVersion && !paused) {
           if(e.previewEdited) {invalidateSelection(e);return;}
-          compositionError=e.message || String(e);showPreviewError(compositionError);previewHint();
+          compositionError=e.message || String(e);showPreviewError(compositionError);previewHint();updateActions();
         }
       } finally {if(version===compositionVersion) pendingResultKey=null;}
     });
@@ -448,7 +451,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   function parameterChanged(dragging=false) {
     // A slider never changes a layer selection. Revalidate the revision before
     // processing and publishing, not by rebuilding every picker per input.
-    if(!desired || selectionError || compositionError || paused || isBusy() ||
+    if(!desired || selectionError || previewFailed() || paused || isBusy() ||
        isUpdatingPickers() || currentPage()!=='process' || value('processSource')!==desired.info.layerID) {
       schedule();return;
     }
@@ -507,7 +510,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         if(next?.enabled) status('参数已变化，正在准备全分辨率预览；当前画面仍为原合成或上次结果。');
       }
       else desired=next;
-      if(selectionError) failedKey=null;
+      if(selectionError || changedTool==='retry') failedKey=null;
       selectionError=null;
       previewLocation();
       if(!desired) previewRecovered('选择星点和可选背景，确认后开始预览。');
@@ -659,14 +662,18 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(worker) worker.then(release,release);
     else release();
   }
+  function previewFailed() {
+    return !!(desired && !selectionError && (compositionError || failedKey===desired.key));
+  }
   function updateActions(busy=false) {
-    const selected=value('processSource')!=null,active=!!confirmed;
+    const selected=value('processSource')!=null,active=!!confirmed,retry=previewFailed();
+    $('processStart').textContent=retry?'重试预览':'开始预览';
     $('processStart').disabled=busy || !selected || !!selectionError;
-    $('processStart').classList.toggle('collapsed',active);
+    $('processStart').classList.toggle('collapsed',active && !retry);
     $('processCompare').classList.toggle('collapsed',!active);
-    $('processExecute').classList.toggle('collapsed',!active);
+    $('processExecute').classList.toggle('collapsed',!active || retry);
     $('processSelection').disabled=busy || !active || !$('glowEnabled').checked;
-    $('processExecute').disabled=busy || !active || !selected || !!selectionError || !!desired?.selectionOnly;
+    $('processExecute').disabled=busy || !active || !selected || !!selectionError || retry || !!desired?.selectionOnly;
     $('processOriginal').disabled=busy || !active || !selected || !!selectionError || !!desired?.selectionOnly;
     $('processCompareLabel').classList.toggle('unavailable',$('processOriginal').disabled);
     $('processBlend').disabled=busy || desired?.info.starEncoding==='gray';
@@ -787,7 +794,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       failedKey=runningKey;
       if(desired?.key===runningKey) clearRegion();
       if(adoptingJob) throw e;
-      if(!selectionError && currentPage()==='process' && desired?.key===runningKey) {status(e.message || String(e),true);previewHint();}
+      if(!selectionError && currentPage()==='process' && desired?.key===runningKey) {
+        showPreviewError(e.message || String(e));previewHint();updateActions(isBusy());
+      }
     }).finally(()=>{
       worker=null;
       if(settled && (!desired || desired.key!==failedKey)) startWorker();
@@ -850,7 +859,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       });
     }
   }
-  $('processStart').addEventListener('click',()=>schedule('start'));
+  $('processStart').addEventListener('click',()=>schedule(previewFailed()?'retry':'start'));
   for(const id of ['processSource','processBackground','processBlend']) $(id).addEventListener('change',schedule);
   for(const [button,picker] of [['processUseActive','processSource'],['processBackgroundUseActive','processBackground']])
     $(button).addEventListener('click',()=>{
@@ -974,6 +983,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       else if(currentPage()==='process' && (next?.title!==old?.title || next?.front!==old?.front)) previewLocation();
     },
     async pause(applyStars=false){
+      if(applyStars && previewFailed()) throw Error('当前参数预览失败，请先点「重试预览」。');
       const snapshot=applyStars?{target:selection(),blend:value('processBlend'),initialBackground:background()}:null;
       if(snapshot && (previewSources.has(snapshot.target.doc.id) || confirmed &&
         (confirmed.docID!==snapshot.target.doc.id || confirmed.processSource!==snapshot.target.layer.id ||

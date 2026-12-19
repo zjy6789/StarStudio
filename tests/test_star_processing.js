@@ -2181,6 +2181,61 @@ test('failed native preview updates keep the previous picture labeled as failed 
   assert.doesNotMatch(h.elements.get('status').textContent,/Native write failed/);
 });
 
+for(const stage of ['canvas','worker']) test('a failed '+stage+' preview cannot write unseen settings and retries in the same tab',async()=>{
+  const h=processingHarness(),render=h.host.canvasStarPreview;
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  const preview=h.ui.previewDocumentID();
+  if(stage==='canvas') h.host.canvasStarPreview=async()=>{throw Error('Native write failed');};
+  h.emit('process_glow_strength_range','input',1.6);await h.tick(180);
+  h.jobs.get('job2').error='Failed to render';
+  h.finish('job2',stage==='canvas'?'done':'error');await h.tick(150);
+  const start=h.elements.get('processStart'),apply=h.elements.get('processExecute');
+  assert.equal(apply.disabled,true);assert.equal(start.classList.contains('collapsed'),false);
+  assert.equal(start.textContent,'重试预览');
+  await assert.rejects(h.emit('processExecute','click'),/重试预览/);
+  await h.flush();assert.equal(h.calls.outputs.length,0);assert.equal(h.calls.jobs.length,2);
+  h.host.canvasStarPreview=render;
+  h.emit('processStart','click');await h.tick(180);
+  if(stage==='worker') {h.finish('job3');await h.tick(150);}
+  assert.equal(h.calls.uploads.length,1);assert.equal(h.calls.jobs.length,stage==='canvas'?2:3);
+  assert.equal(h.calls.native.at(-1).result.image,stage==='canvas'?'resultjob2':'resultjob3');
+  assert.equal(h.ui.previewDocumentID(),preview);assert.equal(apply.disabled,false);
+  assert.equal(start.classList.contains('collapsed'),true);
+  assert.equal(h.elements.get('processPreviewHint').classList.contains('ready'),true);
+  assert.equal(h.calls.outputs.length,0);
+  await h.emit('processExecute','click');assert.equal(h.calls.outputs.length,1);
+});
+
+test('retrying a failed glow selection keeps the selected stars isolated and cannot apply the mask',async()=>{
+  const h=processingHarness();
+  h.values.processBackground=12;
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  const selection=h.elements.get('processSelection'),apply=h.elements.get('processExecute');
+  selection.checked=true;h.emit('processSelection','change');await h.tick(180);
+  h.jobs.get('job2').error='Failed selection';h.finish('job2','error');await h.tick(150);
+  assert.match(h.elements.get('processPreviewHint').textContent,/失败/);
+  h.emit('processStart','click');await h.tick(180);
+  assert.equal(h.calls.jobs[2].request.selectionOnly,true);
+  h.finish('job3');await h.tick(150);
+  assert.equal(h.calls.native.at(-1).background,null);assert.equal(selection.checked,true);
+  assert.equal(apply.disabled,true);assert.equal(h.calls.outputs.length,0);
+  selection.checked=false;h.emit('processSelection','change');await h.tick(180);
+  h.finish('job4');await h.tick(150);
+  assert.equal(h.calls.native.at(-1).background,12);assert.equal(apply.disabled,false);
+});
+
+test('a new slider value recovers from a failed job without automatically retrying the old value',async()=>{
+  const h=processingHarness();await h.enableGlow();
+  h.jobs.get('job1').error='Render failed';h.finish('job1','error');await h.tick(150);
+  assert.equal(h.elements.get('processExecute').disabled,true);
+  h.emit('process_glow_strength_range','input',1.2);await h.tick(180);
+  assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.jobs[1].request.settings.glow.strength,1.2);
+  h.finish('job2');await h.tick(150);
+  assert.equal(h.elements.get('processExecute').disabled,false);
+  assert.equal(h.elements.get('processStart').classList.contains('collapsed'),true);
+  assert.equal(h.elements.get('processPreviewHint').classList.contains('ready'),true);
+});
+
 for(const [picker,layer,expected] of [['processBackground',12,'合成'],['processSource',12,'合成'],
   ['processBackground',null,'星点'],['processSource',null,'选择星点']])
 test('resolving a same-layer error via '+picker+' '+layer+' updates the top status without a pixel job',async()=>{
