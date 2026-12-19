@@ -126,6 +126,7 @@ def execute(args, result):
         if args.parameters:
             from .cli_stack import MODES, FORMATS
             result['stack'] = dict(modes=MODES, formats=FORMATS, defaultMode='mean',
+                                   siril=dict(format='fits32',rowOrder='BOTTOM-UP',default=False),
                                    reference='middle', groundStart=dict(min=10,max=95,default=70,unit='%'))
             result['parameters'] = SPEC['tools']
             result['separate'] = dict(format='developed RGB16 TIFF', engineRequired=True,

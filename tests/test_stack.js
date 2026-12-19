@@ -52,7 +52,8 @@ function panel() {
       if(h.gate)await h.gate;
       if(h.failure)throw h.failure;
       if(request.op==='stackCrop')return {output:request.output,format:h.result.format,shape:[6,8,3]};
-      return {frames:3,seconds:1.2,encoding:{scale:1},calibration:{warnings:[]},...h.result,
+      return {frames:3,seconds:1.2,encoding:{scale:1},calibration:{warnings:[]},
+        ...(request.siril?{siril:{file:'result_Siril.fit',rowOrder:'BOTTOM-UP'}}:{}),...h.result,
         ...(request.referenceGround && !h.missingLayers?{layers:{depth:32,referenceResampled:false}}:{})};
     }
   });
@@ -103,6 +104,36 @@ for(const [button,format,index,extension] of [['stackRawGoal','dng',0,'dng'],['s
   await h.execute();assert.equal(h.calls.jobs.at(-1).format,format);assert.equal(h.calls.save.at(-1).name,'StarStudio_stack.'+extension);
   if(format==='fits32')assert.notEqual(h.calls.jobs.at(-1).photoshopOutput,h.saved.nativePath);
   if(format==='tiff32')assert.match(h.get('stackFormatHint').textContent,/尚未拉伸.*母版准备/);
+});
+
+test('optional Siril copy shares the DNG job and never opens the FITS in Photoshop',async()=>{
+  const h=panel();await h.select();
+  assert.equal(h.get('stackSiril').checked,false);
+  h.get('stackSiril').checked=true;
+  await h.execute();
+  assert.equal(h.calls.jobs.length,2);
+  assert.equal(h.calls.jobs[1].siril,true);
+  assert.equal(h.calls.jobs[1].format,'dng');
+  assert.equal(h.calls.open.length,1);
+  assert.equal(h.calls.open[0][0].null._path,'token:'+h.saved.nativePath);
+  assert.match(h.calls.status.at(-1).message,/result_Siril.fit/);
+  h.emit('stackAstroGoal');
+  assert.equal(h.get('stackSiril').checked,true);
+  h.emit('stackRawGoal');
+  assert.equal(h.get('stackSiril').checked,false);
+  h.get('stackSiril').checked=true;
+  h.get('stackTarget').selectedIndex=1;h.emit('stackTarget','change');
+  assert.equal(h.get('stackSirilOption').classList.contains('stackHidden'),true);
+  h.result={target:'ground'};
+  await h.execute();
+  assert.equal(h.calls.jobs.at(-1).siril,undefined);
+});
+
+test('missing Siril confirmation is reported before opening any result',async()=>{
+  const h=panel();await h.select();h.emit('stackAstroGoal');
+  h.result={siril:null};
+  await assert.rejects(h.execute(),/Siril 母版/);
+  assert.equal(h.calls.open.length,0);
 });
 
 test('all custom modes remain visible as advanced and closing their controls cannot reset the chosen operation',async()=>{

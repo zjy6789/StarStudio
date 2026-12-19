@@ -29,6 +29,8 @@
 | 32 位 FITS | 线性浮点 RGB，保留负值与高光；颜色与校准信息写入 STARMETA 扩展及同名 JSON。通过插件临时 32 位 TIFF 在 Photoshop 打开。 |
 | 16 位 FITS | 使用 BSCALE/BZERO 覆盖全部正负值范围，最终一次整数化并记录量化步长。Siril 1.4.2 读取此缩放会丢失浮点范围，Siril 工作流请选 32 位 FITS。Photoshop 临时 TIFF 来自量化前结果，后续编辑请另存。 |
 
+堆栈时可勾选「同时保存 Siril 母版」，从天空的同一份浮点结果另存 `_Siril.fit`。按 [Siril 的 FITS 行序约定](https://siril.readthedocs.io/en/stable/file-formats/FITS.html) 从底行开始写入。只选「Siril / FITS」时默认使用这一方向，取消「按 Siril 方向保存」可保留以往的自上而下顺序。仅对主文件另存裁剪副本时不会同步裁剪原来的附件。
+
 带 RGB 矩阵/色调曲线 ICC 的 TIFF 按配置在线性空间处理；无 ICC 的 TIFF **假定为线性 ProPhoto RGB**，请优先选择带 ICC 的素材。PNG/JPEG 无 ICC 时按 sRGB 解码；它们已有的压缩、8 位精度和显影处理无法恢复。当前不支持 LUT ICC、透明素材、不同尺寸或不同相机混合；单组素材应保持曝光、ISO、焦距与相机设置一致。不同 RAW 相机格式的兼容性取决于安装的 LibRaw。
 
 均值/最大值/最小值逐张解码与累积，内存不会随素材数量线性增长。中间值与 Sigma 模式将对齐帧缓存到项目磁盘，再分块统计，面板显示缓存估算；100 张 2400 万像素 RGB 浮点帧仅帧缓存约 26.8 GiB，还需结果与工作空间。可取消任务，临时缓存会清理。处理期间需要的磁盘与内存取决于分辨率、模式和 RAW 解码器；大批量通常均值最快。

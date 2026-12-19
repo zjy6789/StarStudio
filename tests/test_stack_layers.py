@@ -69,6 +69,26 @@ def test_all_master_formats_keep_full_float_sky_and_unwarped_reference(tmp_path,
     assert not list(folder.glob('.starstudio-layers-*'))
 
 
+@pytest.mark.parametrize('layered',[False,True])
+def test_siril_companion_conflict_never_replaces_files_or_publishes_partial_stack(tmp_path, sequence, monkeypatch, layered):
+    from backend import stack_layers
+    destination = tmp_path/'双输出'
+    destination.mkdir()
+    existing = destination/'master_Siril.fit'
+    write = stack_layers.write_result
+    def collide(path, *args, **kwargs):
+        if kwargs.get('siril'):
+            existing.write_bytes(b'new external file')
+        return write(path,*args,**kwargs)
+    monkeypatch.setattr(stack_layers, 'write_result', collide)
+    request = dict(sequence,output=str(destination/'master.dng'),siril=True,referenceGround=layered)
+    with pytest.raises(ValueError,match='输出文件已存在'):
+        stack(request,tmp_path,lambda _:None,lambda _:None)
+    assert list(destination.iterdir()) == [existing] and existing.read_bytes() == b'new external file'
+    with pytest.raises(ValueError,match='Siril 母版已存在'):
+        stack(request,tmp_path,lambda _:pytest.fail('should bail out before processing'),lambda _:None)
+
+
 def test_existing_reference_output_is_rejected_before_processing(tmp_path, sequence, monkeypatch):
     from backend import stacking
     output = tmp_path/'result.tif'

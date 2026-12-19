@@ -306,8 +306,10 @@ def preview_png(image, meta, max_size=1280):
     return 'data:image/png;base64,'+base64.b64encode(buf.getvalue()).decode()
 
 
-def write_result(path, image, meta, format, calibration=None):
+def write_result(path, image, meta, format, calibration=None, *, siril=False):
     path = Path(path)
+    if siril and format != 'fits32':
+        raise ValueError('Siril 母版需要 32 位浮点 FITS。')
     if format not in {'dng', 'tiff16', 'tiff32', 'fits16', 'fits32'}:
         raise ValueError('未知保存格式。')
     temporary = path.with_name(path.name+'.part')
@@ -329,6 +331,10 @@ def write_result(path, image, meta, format, calibration=None):
             return_info = {'scale':1, 'clipped':0}
         elif format in {'fits16','fits32'}:
             from astropy.io import fits
+            # Siril displays row 0 at the bottom even for ROWORDER=TOP-DOWN.
+            # Reverse a view, without interpolating or copying the full image.
+            if siril:
+                image = image[::-1]
             # FITS axis order is (channel, row, column). Keep camera RGB and
             # its metadata rather than forcing a color conversion or stretch.
             encoded = np.lib.format.open_memmap(path.with_name(path.name+'.encoded.npy'),mode='w+',
@@ -346,6 +352,7 @@ def write_result(path, image, meta, format, calibration=None):
                 encoded[:,y:y+128] = np.clip(np.rint((block-offset)/step),-32768,32767).astype(np.int16) if format == 'fits16' else block
             header = fits.Header()
             header['ORIGIN'] = 'Star Studio'
+            header['ROWORDER'] = 'BOTTOM-UP' if siril else 'TOP-DOWN'
             header['COLORSPC'] = 'CAMERA' if meta['space'] == 'camera' else 'LINEAR PROPHOTO RGB'
             header['CHANNELS'] = 'RGB'
             header['BUNIT'] = 'relative linear signal'

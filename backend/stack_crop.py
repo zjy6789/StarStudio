@@ -24,6 +24,8 @@ def _copy_image(source, target, format, shape, box, check):
             if header.get('ORIGIN') != 'Star Studio' or data.shape != (3, *shape[:2]) or data.dtype.kind != expected:
                 raise ValueError('FITS母版布局或来源不符。')
             scale = {key: header[key] for key in ('BSCALE', 'BZERO') if key in header}
+            if header.get('ROWORDER') == 'BOTTOM-UP':
+                top, bottom = shape[0]-bottom, shape[0]-top
             output = fits.PrimaryHDU(data[:, top:bottom, left:right], header=header)
             check()
             fits.HDUList([output, image['STARMETA'].copy()]).writeto(target)
@@ -114,7 +116,9 @@ def crop_stack(request, progress, canceled=lambda: False):
         progress(.7)
         if file_sha256(source,check) != signature or file_sha256(record,check) != request['recordSHA256']:
             raise ValueError('保存期间来源或记录发生变化，本次未提交。')
-        result = {key:value for key,value in info.items() if key not in ('output','shape','encoding','quality','alignment','layers','photoshopOutput','seconds')}
+        result = {key:value for key,value in info.items() if key not in ('output','shape','encoding','quality','alignment','layers','photoshopOutput','seconds','siril')}
+        if info.get('siril') and format == 'fits32':
+            result['siril'] = dict(info['siril'],file=output.name)
         shift = np.array([[1.,0.,-box['left']],[0.,1.,-box['top']],[0.,0.,1.]])
         result.update(output=str(output),shape=[box['bottom']-box['top'],box['right']-box['left'],c],
                       crop=dict(source=str(source),sourceShape=info['shape'],bounds=box,sourceSHA256=signature,

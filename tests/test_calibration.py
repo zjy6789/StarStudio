@@ -266,11 +266,16 @@ def test_fits_stack_opens_unquantized_float_tiff(tmp_path):
 
 
 @pytest.mark.skipif(not siril_path().is_file(),reason='Siril CLI not installed')
-def test_siril_float_fits_roundtrip_keeps_negative_highlights_and_rgb_axes(tmp_path):
+@pytest.mark.parametrize('siril',[False,True])
+def test_siril_float_fits_roundtrip_keeps_negative_highlights_and_rgb_axes(tmp_path,siril):
     image=np.linspace(-.02,1.7,32*33*3,dtype=np.float32).reshape(32,33,3)
-    write_result(tmp_path/'input.fit',image,{'space':'prophoto'},'fits32')
+    write_result(tmp_path/'input.fit',image,{'space':'prophoto'},'fits32',siril=siril)
     script=tmp_path/'roundtrip.ssf'
-    script.write_text('requires 1.4.0\nload input.fit\nsave roundtrip\nclose\n',encoding='utf-8')
-    result=subprocess.run([str(siril_path()),'-o','-d',str(tmp_path),'-s',str(script)],capture_output=True,timeout=30)
+    cfg=tmp_path/'private.ini'
+    cfg.touch()
+    script.write_text('requires 1.4.0\nset32bits\nload input.fit\nsave roundtrip\nsavetif32 exported\nclose\n',encoding='utf-8')
+    result=subprocess.run([str(siril_path()),'-o','-i',str(cfg),'-d',str(tmp_path),'-s',str(script)],capture_output=True,timeout=30)
     assert result.returncode==0,result.stdout.decode(errors='replace')
-    np.testing.assert_array_equal(np.moveaxis(fits.getdata(tmp_path/'roundtrip.fit'),0,-1),image)
+    np.testing.assert_array_equal(np.moveaxis(fits.getdata(tmp_path/'roundtrip.fit'),0,-1),image[::-1] if siril else image)
+    if siril:
+        np.testing.assert_array_equal(tifffile.imread(tmp_path/'exported.tif'),image)

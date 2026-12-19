@@ -41,7 +41,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     $('referenceGroundOptions').classList.toggle('stackHidden',both || terrain);
     if(selection)$('stackReference').src=(both && showGround() && groundSelection || selection).preview;
     if(adjusting() && showGround())showReference(true);
-    overlay();modeHint();
+    overlay();modeHint();formatHint();
   }
   $('stackTarget').addEventListener('change',()=>{groundView=adjusting();showTarget();});
   $('groundAlign').addEventListener('change',()=>{groundView=adjusting();showTarget();});
@@ -78,7 +78,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     $('stackReferenceChoice').disabled=busy || !selection;
     for(const id of ['stackTarget','groundFiles','groundFolder','groundAlign','groundMode','groundStart','groundView','groundReset'])
       $(id).disabled=busy || (!selection && (id==='groundFiles' || id==='groundFolder'));
-    for(const id of ['stackFiles','stackFolder','stackMode','stackAdvancedOptions','stackScene','stackFormat','stackLinearTiff','stackReferenceGround',...intents.map(x=>x[0]),...outputs.map(x=>x[0])]) $(id).disabled=busy;
+    for(const id of ['stackFiles','stackFolder','stackMode','stackAdvancedOptions','stackScene','stackFormat','stackSiril','stackLinearTiff','stackReferenceGround',...intents.map(x=>x[0]),...outputs.map(x=>x[0])]) $(id).disabled=busy;
     for(const kind of Object.keys(calibration)) {
       const prefix='stack'+kind[0].toUpperCase()+kind.slice(1);
       for(const action of ['Files','Folder','Clear']) $(prefix+action).disabled=busy || (action==='Clear' && !calibration[kind].length);
@@ -183,6 +183,10 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   }
   function formatHint() {
     const selected=$('stackFormat').selectedIndex;
+    const hidden=target()==='ground' || selected===3;
+    $('stackSirilOption').classList.toggle('stackHidden',hidden);
+    $('stackSirilLabel').textContent=selected===4?'按 Siril 方向保存（导出与 PS 同向）':'同时保存 Siril 母版（32 位 FITS）';
+    if(hidden)$('stackSiril').checked=false;
     for(const [id,index] of outputs){$(id).classList.toggle('selected',selected===index);$(id).setAttribute('aria-pressed',String(selected===index));}
     const hints=[
       '实际输出：32 位线性浮点 DNG（已去马赛克）。保留母版；Camera Raw 打开后的阶段和位深由显影设置决定。',
@@ -193,8 +197,12 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     ];
     $('stackFormatHint').textContent=hints[selected];
   }
-  $('stackFormat').addEventListener('change',formatHint);
-  for(const [id,index] of outputs)$(id).addEventListener('click',()=>{$('stackFormat').selectedIndex=index;formatHint();});
+  function chooseFormat() {
+    $('stackSiril').checked=$('stackFormat').selectedIndex===4;
+    formatHint();
+  }
+  $('stackFormat').addEventListener('change',chooseFormat);
+  for(const [id,index] of outputs)$(id).addEventListener('click',()=>{$('stackFormat').selectedIndex=index;chooseFormat();});
   $('stackAdvancedOptions').addEventListener('click',()=>{
     $('stackAdvancedSettings').classList.toggle('expanded');
     $('stackAdvancedOptions').textContent='高级模式与格式 '+($('stackAdvancedSettings').classList.contains('expanded')?'▴':'▾');
@@ -257,7 +265,6 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     const paths=entries.filter(e=>e.isFile && extensions.includes(e.name.split('.').pop().toLowerCase())).map(e=>e.nativePath);
     if(paths.length<2) throw new Error('请选择至少两张支持的照片；文件夹只读取当前层级。');
     await inspectSelection(paths,undefined,true);
-    formatHint();
     status('已读取中间基准帧。按堆栈目的和下一步选择后执行；已选模式与格式保留。');
   }
   $('stackReferenceChoice').addEventListener('change',()=>{
@@ -322,6 +329,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     const format=formats[$('stackFormat').selectedIndex],extension=format==='dng'?'dng':format.startsWith('fits')?'fit':'tif';
     const both=target()==='both',terrain=target()==='ground';
     const layered=both || (!terrain && $('stackReferenceGround').checked);
+    const siril=!terrain && format!=='fits16' && $('stackSiril').checked;
     const alignment=adjusting()?{alignGround:true,groundStart:Number($('groundStart').value)/100}:{};
     const fields=both?{target:'both',ground:{mode:modes[$('groundMode').selectedIndex],
       ...(groundSelection?{paths:groundSelection.paths}:{}),...alignment}}
@@ -347,6 +355,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
       clearFailure();
       result=await job({op:'stack',paths:selection.paths,reference:selection.paths[selection.reference],mode:modes[$('stackMode').selectedIndex],qualityReport:true,
         landscape:!terrain && $('stackScene').selectedIndex===1,mask:terrain?[]:strokes,format,output:file.nativePath,
+        ...(siril?{siril:true}:{}),
         calibration:{...calibration,linearTiff:$('stackLinearTiff').checked},
         photoshopOutput:opening.nativePath,...fields},id=>{activeJob=id;updateActions(true);});
     } catch(error) {
@@ -365,6 +374,8 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
       throw error;
     } finally {activeJob=null;updateActions(true);}
     showQuality(result);
+    if(siril && result.siril?.rowOrder!=='BOTTOM-UP')throw new Error('未能确认 Siril 母版，请检查保存目录和后台版本。');
+    const sirilNote=siril?'Siril 母版：'+result.siril.file+'（已匹配 PS 方向）。\n':'';
     if(terrain && result.target!=='ground')throw new Error('后台没有确认地景堆栈，请确认后台版本与面板一致。');
     if(layered && (!result.layers || result.layers.depth!==32 || (both?
       result.target!=='both' || result.layers.referenceFrames!==(groundSelection || selection).paths.length || result.ground?.frames!==result.layers.referenceFrames
@@ -381,16 +392,16 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
       const layers=both?'天空 '+result.frames+' 帧，隐藏的地景 '+result.ground.frames+' 帧。显示地景并添加蒙版融合。'
         :'PS已打开天空与隐藏的单帧参考地景。显示参考层并添加蒙版融合；参考层没有多帧降噪。';
       const warnings=[...new Set([...(result.calibration?.warnings || []),...(result.ground?.calibration?.warnings || [])])];
-      status('已保存 '+result.frames+' 帧堆栈与32位分层素材：'+folder.nativePath+'。\n'+layers+'请另存PSD以保留图层。'+(opened.cleanupWarning?'\n'+opened.cleanupWarning:'')+(warnings.length?'\n校准提示：'+warnings.join('\n'):''));
+      status(sirilNote+'已保存 '+result.frames+' 帧堆栈与32位分层素材：'+folder.nativePath+'。\n'+layers+'请另存PSD以保留图层。'+(opened.cleanupWarning?'\n'+opened.cleanupWarning:'')+(warnings.length?'\n校准提示：'+warnings.join('\n'):''));
       return;
     }
     await host.core.executeAsModal(async()=>{
       const response=await require('photoshop').action.batchPlay([{_obj:'open',null:{_path:fs.createSessionToken(opening),_kind:'local'},_options:{dialogOptions:'dontDisplay'}}],{});
       if(response[0]?._obj==='error') throw new Error('堆栈已保存，但 Photoshop 打开失败：'+response[0].message);
     },{commandName:'打开 Star Studio 堆栈结果'});
-    status('已保存并打开 '+result.frames+' 帧堆栈 · '+result.seconds+' 秒。'+(format.startsWith('fits')?'\nFITS 已保存；Photoshop 通过临时 32 位 TIFF 打开完整浮点结果，后续编辑请另存 PSD/TIFF。':'')+(result.encoding.scale!==1?'\n16 位输出缩放比例：'+result.encoding.scale.toFixed(5)+'；见同名 JSON 记录。':'')+(result.encoding.clipped?'\n16 位 TIFF 将 '+result.encoding.clipped+' 个负通道值截为 0；保留完整浮点数据请使用 DNG 或 32 位格式。':'')+(result.calibration?.warnings?.length?'\n校准提示：'+result.calibration.warnings.join('\n'):'')+(result.encoding.quantizationStep?'\n16 位 FITS 量化步长：'+result.encoding.quantizationStep.toExponential(4)+'。':''));
+    status(sirilNote+'已保存并打开 '+result.frames+' 帧堆栈 · '+result.seconds+' 秒。'+(format.startsWith('fits')?'\nFITS 已保存；Photoshop 通过临时 32 位 TIFF 打开完整浮点结果，后续编辑请另存 PSD/TIFF。':'')+(result.encoding.scale!==1?'\n16 位输出缩放比例：'+result.encoding.scale.toFixed(5)+'；见同名 JSON 记录。':'')+(result.encoding.clipped?'\n16 位 TIFF 将 '+result.encoding.clipped+' 个负通道值截为 0；保留完整浮点数据请使用 DNG 或 32 位格式。':'')+(result.calibration?.warnings?.length?'\n校准提示：'+result.calibration.warnings.join('\n'):'')+(result.encoding.quantizationStep?'\n16 位 FITS 量化步长：'+result.encoding.quantizationStep.toExponential(4)+'。':''));
   }));
-  calibrationHint();showTarget();formatHint();updateActions();
+  calibrationHint();showTarget();updateActions();
   return {updateActions};
 }
 module.exports={setup};

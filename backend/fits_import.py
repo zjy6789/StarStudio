@@ -62,7 +62,11 @@ def image_data(path, color):
         scale, zero = float(header.get('BSCALE', 1)), float(header.get('BZERO', 0))
         if not math.isfinite(scale) or not math.isfinite(zero) or scale == 0:
             raise ValueError('FITS缩放字段无效，不自动替换BSCALE/BZERO。')
+        siril = header.get('ORIGIN') == 'Star Studio' and header.get('ROWORDER') == 'BOTTOM-UP'
+        if siril:
+            raw = raw[..., ::-1, :]
         yield raw, dict(hdu=index, width=width, height=height, bitpix=header['BITPIX'],
+                        siril=siril,
                         color='mono' if raw.ndim == 2 else color, bscale=scale, bzero=zero,
                         blank=header.get('BLANK') if raw.dtype.kind in 'iu' else None,
                         headers=[h.header.tostring(sep='\n', endcard=True, padding=False) for h in hdus])
@@ -145,7 +149,8 @@ def import_fits(request, progress=lambda x: None, canceled=lambda: False):
                           input={key: info[key] for key in ('hdu', 'bitpix', 'color', 'bscale', 'bzero', 'headers')},
                           profile=PROFILE, width=info['width'], height=info['height'],
                           stats=info['stats'], rounding=info['rounding'],
-                          geometry='FITS array row order retained; no flip/crop/rotation', wcs='archive-only')
+                          geometry=('Star Studio Siril bottom-up rows restored to top-down' if info['siril']
+                                    else 'FITS array row order retained; no flip/crop/rotation'), wcs='archive-only')
             target = folder/'imported.tif'
             tifffile.imwrite(target, mapped, photometric='rgb', metadata=None, iccprofile=linear_profile(),
                              software='Star Studio', description=json.dumps(record, ensure_ascii=True),

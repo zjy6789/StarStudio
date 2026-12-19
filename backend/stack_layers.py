@@ -42,15 +42,30 @@ def _publish(staged, check):
         raise
 
 
-def save_single(output, photoshop_output, image, meta, format, summary, started, check):
+def _stage_master(staged, output, image, meta, format, summary, check, siril):
+    master = staged[output]
+    encoding = write_result(master, image, meta, format, calibration=summary['calibration'],
+                            siril=siril and format == 'fits32')
+    check()
+    if siril:
+        target = output
+        if format != 'fits32':
+            target = output.with_name(output.stem+'_Siril.fit')
+            staged[target] = master.parent/target.name
+            write_result(staged[target], image, meta, 'fits32', calibration=summary['calibration'], siril=True)
+            check()
+        summary['siril'] = dict(file=target.name, format='fits32', rowOrder='BOTTOM-UP', space=meta['space'])
+    return encoding
+
+
+def save_single(output, photoshop_output, image, meta, format, summary, started, check, *, siril=False):
     record = output.with_suffix(output.suffix+'.json')
     with ExitStack() as temporary:
         def workspace(parent):
             return Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix='.starstudio-stack-', dir=parent)))
         work = workspace(output.parent)
         staged = {output: work/output.name}
-        encoding = write_result(staged[output], image, meta, format, calibration=summary['calibration'])
-        check()
+        encoding = _stage_master(staged, output, image, meta, format, summary, check, siril)
         if photoshop_output != output:
             staged[photoshop_output] = workspace(photoshop_output.parent)/photoshop_output.name
             write_result(staged[photoshop_output], image, meta, 'tiff32')
@@ -62,13 +77,13 @@ def save_single(output, photoshop_output, image, meta, format, summary, started,
         _publish(staged, check)
 
 
-def save_layers(targets, image, reference, meta, format, summary, started, check, ground=None):
+def save_layers(targets, image, reference, meta, format, summary, started, check, ground=None, *, siril=False):
     output = targets['master']
     with tempfile.TemporaryDirectory(prefix='.starstudio-layers-', dir=output.parent) as directory:
         work = Path(directory)
         check()
-        encoding = write_result(work/output.name, image, meta, format, calibration=summary['calibration'])
-        check()
+        staged = {path: work/path.name for path in targets.values()}
+        encoding = _stage_master(staged, output, image, meta, format, summary, check, siril)
         if targets['sky'] != output:
             write_result(work/targets['sky'].name, image, meta, 'tiff32', calibration=summary['calibration'])
             check()
@@ -90,5 +105,5 @@ def save_layers(targets, image, reference, meta, format, summary, started, check
             summary['layers'].update(referenceSource=ground['reference'], referenceFrames=ground['frames'],
                                      referenceResampled=ground['resampledFrames'] > 0)
         (work/targets['record'].name).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
-        _publish({path: work/path.name for path in targets.values()}, check)
+        _publish(staged, check)
     return summary

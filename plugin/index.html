@@ -274,6 +274,7 @@
   </div>
   <label>堆栈后下一步</label><div class="row"><button id="stackRawGoal" class="purposeChoice">Camera Raw</button><button id="stackPluginGoal" class="purposeChoice">插件处理</button><button id="stackAstroGoal" class="purposeChoice">Siril / FITS</button></div>
   <div id="stackFormatHint" class="hint">DNG 保留 32 位浮点；Photoshop 打开位深由 Camera Raw 设置决定。</div>
+  <label id="stackSirilOption"><input id="stackSiril" type="checkbox"> <span id="stackSirilLabel">同时保存 Siril 母版（32 位 FITS）</span></label>
   <button id="stackAdvancedOptions" class="disclosure">高级模式与格式 ▾</button>
   <div id="stackAdvancedSettings" class="collapsed">
     <div class="row stackSettings"><div><label>堆栈模式</label><sp-picker id="stackMode"><sp-menu><sp-menu-item>均值</sp-menu-item><sp-menu-item>中位数</sp-menu-item><sp-menu-item>Sigma 裁剪均值</sp-menu-item><sp-menu-item>最大值</sp-menu-item><sp-menu-item>最小值</sp-menu-item></sp-menu></sp-picker></div><div><label>保存格式</label><sp-picker id="stackFormat"><sp-menu><sp-menu-item>DNG（32位线性浮点）</sp-menu-item><sp-menu-item>16位TIFF</sp-menu-item><sp-menu-item>32位浮点TIFF</sp-menu-item><sp-menu-item>16位FITS（缩放整数）</sp-menu-item><sp-menu-item>32位浮点FITS</sp-menu-item></sp-menu></sp-picker></div></div>

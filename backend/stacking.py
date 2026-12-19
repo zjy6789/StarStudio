@@ -158,6 +158,17 @@ def reduce_tile(data, mode):
 
 
 def stack(request, scratch, progress, message, cancelled=lambda:False, *, photoshop=True):
+    siril = request.get('siril', False)
+    if not isinstance(siril, bool):
+        raise ValueError('Siril 母版选项必须为开关值。')
+    if siril:
+        if request.get('target') == 'ground' or request.get('format') == 'fits16':
+            raise ValueError('Siril 母版适用于天空堆栈，请使用 DNG、TIFF 或 32 位 FITS。')
+        if request.get('format') != 'fits32':
+            output = Path(request['output'])
+            extra = output.with_name(output.stem+'_Siril.fit')
+            if extra.exists() or extra.is_symlink():
+                raise ValueError(f'Siril 母版已存在：{extra}。请换用新的结果名称。')
     if request.get('target') != 'both':
         return _stack_one(request,scratch,progress,message,cancelled,photoshop=photoshop)
     if request.get('referenceGround',False):
@@ -390,9 +401,11 @@ def _stack_one(request, scratch, progress, message, cancelled, *, photoshop=True
                 if layered:
                     if paired:
                         summary['target'] = 'both'
-                    summary = save_layers(layer_files,result,reference_map,meta,format,summary,started,check,paired)
+                    summary = save_layers(layer_files,result,reference_map,meta,format,summary,started,check,paired,
+                                          siril=request.get('siril',False))
                 else:
-                    save_single(output,photoshop_output,result,meta,format,summary,started,check)
+                    save_single(output,photoshop_output,result,meta,format,summary,started,check,
+                                siril=request.get('siril',False))
                 if quality:
                     summary['recordSHA256'] = file_sha256(output.with_suffix(output.suffix+'.json'))
                     summary['compositionPreview'] = composition

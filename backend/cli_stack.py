@@ -17,6 +17,7 @@ def arguments(p, cmd):
     p.add_argument('--align-ground', action='store_true', help='按地景特征校正三脚架轻微位移')
     p.add_argument('--ground-start', type=int, help='地景取样起点，自顶部量起 10 至 95，默认 70%%')
     if cmd == 'stack':
+        p.add_argument('--siril', action='store_true', help='同时保存同向 32 位 Siril FITS。主格式为 fits32 时只写一份')
         p.add_argument('--landscape', action='store_true', help='天空对齐时排除固定地景特征')
         p.add_argument('--ground', type=Path, nargs='*', help='同时输出地景，省略路径则共用天空素材')
         p.add_argument('--ground-mode', choices=MODES[:3], help='双层地景均值、中位数或异常值剔除，默认均值')
@@ -67,6 +68,8 @@ def run_stack(args, report, progress):
         raise InvalidInput('基准帧必须为所选照片之一。') from exc
     raw = Path(paths[0]).suffix.lower() in RAW_EXTENSIONS
     fmt = args.format or ('dng' if raw else 'tiff32')
+    if sky and args.siril and fmt == 'fits16':
+        raise UsageError('Siril 不能完整保留缩放的 16 位 FITS。请改用 fits32、DNG 或 TIFF。')
     suffix = 'dng' if fmt=='dng' else 'fit' if fmt.startswith('fits') else 'tif'
     main = ('sky.' if sky else 'ground.')+suffix
     names = [main, main+'.json', 'report.json']
@@ -74,6 +77,11 @@ def run_stack(args, report, progress):
     req = dict(paths=paths, mode=args.mode, format=fmt, reference=paths[reference],
                target='both' if paired else 'sky' if sky else 'ground', qualityReport=True,
                landscape=sky and args.landscape, calibration=dict(calibration,linearTiff=args.linear_tiff))
+    if sky and args.siril:
+        req['siril'] = True
+        if fmt != 'fits32':
+            names.append('sky_Siril.fit')
+        report['siril'] = dict(file=main if fmt == 'fits32' else 'sky_Siril.fit',format='fits32',rowOrder='BOTTOM-UP')
     terrain = []
     align = dict(alignGround=args.align_ground, groundStart=(args.ground_start or 70)/100)
     if paired:
@@ -119,6 +127,8 @@ def run_stack(args, report, progress):
             raise
         for key in ['output','photoshopOutput']:
             result[key] = str(args.output.resolve()/Path(result[key]).name)
+        if sky and args.siril:
+            report['siril'] = result['siril']
         if paired:
             for key in ('sky','reference'):
                 result['layers'][key] = str(args.output.resolve()/Path(result['layers'][key]).name)

@@ -61,7 +61,33 @@ def test_sky_and_pair_preserve_separate_formats_no_temporary_paths(tmp_path, seq
         assert not list(out.glob('*.tif'))
 
 
-@pytest.mark.parametrize('opts,code', [(['--align-ground'],2),(['--ground','--ground-start','65'],2),
+@pytest.mark.parametrize('fmt,paired', [('dng',False),('dng',True),('tiff32',True),('fits32',False)])
+def test_siril_uses_same_float_master_with_upright_export_and_no_extra_stack(tmp_path, sequence, capsys, fmt, paired):
+    from astropy.io import fits
+    out = tmp_path/'天空 双输出'
+    args = ['stack',*sequence['paths'],'--format',fmt,'--landscape','--siril','--output',out]
+    if paired:
+        args += ['--ground']
+    plan = cli(capsys,*args,'--dry-run')
+    assert not out.exists()
+    result = cli(capsys,*args)
+    assert result['outputs'] == plan['plannedOutputs']
+    assert set(result['outputs']) == {p.name for p in out.iterdir()}
+    assert len(list(out.glob('*.fit'))) == 1
+    filename = 'sky.fit' if fmt == 'fits32' else 'sky_Siril.fit'
+    assert result['siril']['file'] == filename
+    assert result['hashes'][filename] == file_sha256(out/filename)
+    master = {'dng':'sky.dng','tiff32':'sky.tif','fits32':'sky.fit'}[fmt]
+    record = json.loads((out/(master+'.json')).read_text('utf8'))
+    assert result['siril'] == record['siril']
+    with fits.open(out/filename) as data:
+        assert data[0].header['ROWORDER'] == 'BOTTOM-UP'
+        assert data[0].header['BITPIX'] == -32
+        if fmt != 'fits32':
+            np.testing.assert_array_equal(np.moveaxis(data[0].data,0,-1)[::-1],tifffile.imread(out/master))
+
+
+@pytest.mark.parametrize('opts,code', [(['--siril','--format','fits16'],2),(['--align-ground'],2),(['--ground','--ground-start','65'],2),
                                       (['--ground','--align-ground','--ground-start','4'],2),
                                       (['--darkflat','x'],2),(['--reference','no.tif'],3)])
 def test_rejects_bad_arguments_without_output(tmp_path, capsys, opts, code):

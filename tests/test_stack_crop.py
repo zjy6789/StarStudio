@@ -28,6 +28,23 @@ def payload(info, output):
                 sourceSHA256=info['quality']['sourceSHA256'], recordSHA256=info['recordSHA256'])
 
 
+@pytest.mark.parametrize('fmt,ext', [('fits32','fit'),('dng','dng')])
+def test_crop_uses_display_coordinates_and_does_not_inherit_uncropped_companion(tmp_path,sequence,fmt,ext):
+    from astropy.io import fits
+    source, output = [tmp_path/(stem+'.'+ext) for stem in ('master','crop')]
+    info = stack(dict(sequence,format=fmt,output=str(source),siril=True,qualityReport=True),
+                 tmp_path,lambda _:None,lambda _:None)
+    result = crop_stack(payload(info, output),lambda _:None)
+    if fmt == 'fits32':
+        box = info['quality']['crop']
+        upright = fits.getdata(source)[:,::-1]
+        np.testing.assert_array_equal(fits.getdata(output)[:,::-1],
+                                      upright[:,box['top']:box['bottom'],box['left']:box['right']])
+        assert result['siril']['file'] == output.name
+    else:
+        assert 'siril' not in result and not (tmp_path/'crop_Siril.fit').exists()
+
+
 def raw_image(path, format):
     if format.startswith('fits'):
         from astropy.io import fits

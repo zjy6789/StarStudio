@@ -22,6 +22,7 @@
 ## 天空与地景堆栈
 
 ```powershell
+.\starstudio.cmd stack ".\亮场" --landscape --siril --dark ".\暗场" --bias ".\偏置" --output ".\双母版" --json
 .\starstudio.cmd stack ".\亮场" --landscape --ground --dark ".\暗场" --bias ".\偏置" --output ".\天空与地景" --progress --json
 .\starstudio.cmd stack ".\天空组" --landscape --ground ".\地景组" --ground-mode median --format tiff32 --output ".\双层" --json
 .\starstudio.cmd ground ".\地景组" --mode sigma --align-ground --ground-start 70 --output ".\地景结果" --json
@@ -30,6 +31,7 @@
 - 传文件或目录（仅读取当前层的 RAW 和 TIFF）。每组至少两张，不要混合 RAW 和 TIFF。--reference 可指定组内基准路径，默认自然排序中间帧。--ground 不传路径时共用天空组，独立选择时按地景组中间帧。双层要求尺寸相同。
 - --mode 可选 mean、median、sigma、maximum、minimum。默认 mean。--ground-mode 只控制双层的地景，支持前三项。--align-ground 只适合三脚架轻微偏移，--ground-start 为从上到下的百分比（10 到 95，默认 70）。取样区必须有足够固定地景。
 - --format 可选 dng、tiff16、tiff32、fits16、fits32。RAW 默认 dng，TIFF 默认 tiff32。--dark、--flat、--bias、--darkflat 均接受文件或单层目录，平暗场需配平场。只有明确已线性显影且去除黑电平的 TIFF 才可用 --linear-tiff 声明并校准。
+- `stack --siril` 为 DNG 或 TIFF 添加同一次天空堆栈的 `sky_Siril.fit`。配合 `--format fits32` 时只保存一个 `sky.fit`。输出按 Siril 的 BOTTOM-UP 方向写入，直接从 Siril 导出 TIFF 与主图同向。使用数组读取时取 `data[:, ::-1, :]` 恢复从上到下的行序。未指定时保留原有 TOP-DOWN 顺序。RAW 输出为相机线性 RGB，矩阵、白平衡与校准信息在 STARMETA 中。
 - --dry-run 仅检查文件选择和参数。正式输出主文件 sky 或 ground、同名 .json 及 report.json。完整记录含本机路径，请勿原样分享。双层还保存 StarStudio_ground_PS.tif 和 32 位天空副本（主文件为 32 位 TIFF 时直接复用）。两层均为线性 ProPhoto RGB。只在几何上对齐各自的对象，需手动蒙版融合。failedIndex 和 referenceIndex 均从零计。
 
 ## 从已显影照片开始

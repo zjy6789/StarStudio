@@ -33,6 +33,17 @@ def inspected(path, tmp_path, color='unknown'):
                 confirmedLinear=True, acceptRounding=True), info
 
 
+@pytest.mark.parametrize('ours',[True, False])
+def test_only_our_siril_export_restores_the_original_tiff_orientation(tmp_path,ours):
+    image = np.arange(3*137*11,dtype='f4').reshape(3,137,11)
+    path = source(tmp_path,image,{'ORIGIN':'Star Studio' if ours else 'other','ROWORDER':'BOTTOM-UP'})
+    req, info = inspected(path,tmp_path,'prophoto')
+    result = import_fits(req)
+    expected = np.moveaxis(image,0,-1)
+    np.testing.assert_array_equal(tifffile.imread(result['path']),expected[::-1] if ours else expected)
+    assert info['siril'] is ours
+
+
 def test_float32_gray_bits_headers_original_hash_and_existing_prepare_chain(tmp_path):
     data = np.array([[-.125, -0., .5], [1., 2., np.nextafter(np.float32(0), np.float32(1))]], dtype='>f4')
     path = source(tmp_path, data, {'CTYPE1': 'RA---TAN', 'CRPIX1': 2, 'HISTORY': 'original processing'})
