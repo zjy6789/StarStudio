@@ -191,7 +191,7 @@ function changePhoto(doc) {
   if(docID!=null && host.app.documents.some(d=>d.id===docID)) {
     photoChoices.set(docID,{format:photoFormat,processSource:value('processSource'),processBackground:value('processBackground'),
       backgroundSource:value('backgroundSource'),relation:$('processRelation').selectedIndex,blend:value('processBlend'),
-      skyTrail,suggestedPair,stars:processUI?.photoSettings()});
+      skyTrail,suggestedPair,stars:processUI?.photoSettings(),detail:detailUI?.photoSettings()});
   }
   const saved=photoChoices.get(doc?.id);
   photoChoices.delete(doc?.id);
@@ -199,6 +199,7 @@ function changePhoto(doc) {
   skyTrail=choices?.skyTrail || [];
   suggestedPair=choices?.suggestedPair || null;
   if(docID!=null || saved) processUI?.changePhoto(choices?.stars);
+  detailUI?.changePhoto(doc?.id,choices?.detail);
   return choices;
 }
 function formatOf(doc) {return [doc.width,doc.height,doc.bitsPerChannel,doc.mode].join(':');}
@@ -457,7 +458,7 @@ async function showPage(page) {
     if(doc) {suggestPair(doc);refreshBlendModes(doc);}
     status(processUI?.previewDocumentID()?'调整参数会更新已有预览。':'确认星点与可选背景后，点击「开始预览」。');
   }
-  if(page==='background') status(detailUI.previewDocumentID()!=null?'调整云气强度，确认后应用。':'选择可见的无星底图，预览后再应用。');
+  if(page==='background') status(detailUI.previewDocumentID()!=null && detailUI.previewSourceID()===docID?'调整云气强度，确认后应用。':'选择可见的无星底图，预览后再应用。');
   processUI?.pageChanged();
   if(switchHint) status(switchHint,true);
 }

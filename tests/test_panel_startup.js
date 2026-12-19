@@ -78,6 +78,7 @@ function panel(options={}) {
       if(name==='./linear-preparation.js')return {setup:options=>{prepareSetups++;h.prepareOptions=options;return {updateActions(){},setLastMaster:(file,format)=>{h.lastMaster={file,format};}};}};
       if(name==='./background.js')return {setup:options=>{h.backgroundOptions=options;return {updateActions(){},sync(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.backgroundPreviewID};}};
       if(name==='./sky-detail.js')return {setup:options=>{h.detailOptions=options;return {
+        photoSettings:()=>h.detailSettings,changePhoto:(id,saved)=>{h.detailOwner=id;h.detailSettings=saved;},
         isDetachedPreview:id=>h.detachedCloud===id,
         ownsPreview:(tab,doc)=>tab?.id===h.detailPreviewID && doc.id===h.doc.id && !tab.changed,
         updateActions(){h.detailChecks=(h.detailChecks||0)+1;},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.detailPreviewID};}};
@@ -671,11 +672,14 @@ test('returning to an open project restores star, sky and blend by ID, not docum
   h.processOptions.refresh(h.doc,sky,copy);
   const first=inputs();
   h.starSettings={strength:.35,glow:false};
+  h.detailSettings={mode:1,amount:52};
   assert.deepEqual(first,[11,12,13,3,'linearLight']);
   const reads=h.calls.requests.length;
   h.host.app.activeDocument=second;await h.tick(800);
   assert.deepEqual(inputs(),[null,null,null,0,'screen']);
   assert.equal(h.starSettings,undefined);
+  assert.equal(h.detailOwner,second.id);
+  assert.equal(h.detailSettings,undefined);
   h.starSettings={strength:0,glow:true};
   h.get('processSource').selectedIndex=3;h.get('processBackground').selectedIndex=1;
   h.get('backgroundSource').selectedIndex=2;await h.emit('backgroundSource','change');
@@ -687,6 +691,8 @@ test('returning to an open project restores star, sky and blend by ID, not docum
   h.host.app.activeDocument=h.doc;await h.tick(800);
   assert.deepEqual(inputs(),first);
   assert.deepEqual(h.starSettings,{strength:.35,glow:false});
+  assert.equal(h.detailOwner,h.doc.id);
+  assert.deepEqual(h.detailSettings,{mode:1,amount:52});
   h.host.app.activeDocument=second;await h.tick(800);
   assert.deepEqual(inputs(),other);
   assert.deepEqual(h.starSettings,{strength:0,glow:true});

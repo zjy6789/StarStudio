@@ -10,7 +10,7 @@ function harness(external=true) {
   h.file={nativePath:'D:/例子/starless_result.tif',name:'starless_result.tif'};
   for(const tag of fs.readFileSync('plugin/index.html','utf8').matchAll(/<[^>]+id="(detail[^"]+|status)"[^>]*>/g)) {
     const events={},classes=new Set();
-    nodes.set(tag[1],{events,value:tag[0].match(/value="([^"]+)"/)?.[1]??'',checked:tag[0].includes(' checked'),
+    nodes.set(tag[1],{events,value:tag[0].match(/ value="([^"]+)"/)?.[1]??'',checked:tag[0].includes(' checked'),
       classList:{toggle:(k,v)=>v?classes.add(k):classes.delete(k),contains:k=>classes.has(k)},
       setAttribute(){},addEventListener:(name,action)=>{events[name]=action;}});
   }
@@ -97,6 +97,84 @@ test('a repeated cloud correction only labels the matching mode and layer, prese
   label.textContent='其他错误';h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
   assert.equal(label.textContent,'其他错误');
   assert.equal(h.requests.length,1);assert.equal(h.source.layers.length,3);
+});
+
+test('switching photos restores mode, strength, auto alignment and protection without opening a file',async()=>{
+  const h=harness();
+  h.get('detailAuto').checked=false;h.get('detailProtect').checked=true;
+  h.get('detailAmount').value='52';await h.send('detailAmount','change');
+  const first=h.ui.photoSettings();
+  h.ui.changePhoto(81);h.ui.updateActions();
+  assert.equal(h.get('detailMode').selectedIndex,1);
+  assert.equal(h.get('detailAuto').checked,true);
+  assert.equal(h.get('detailProtect').checked,false);
+  assert.equal(Number(h.get('detailAmount').value),35);
+  h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+  h.get('detailRange').value=0;await h.send('detailRange','input');
+  const second=h.ui.photoSettings();
+  h.ui.changePhoto(h.source.id,first);
+  assert.equal(h.get('detailMode').selectedIndex,0);
+  assert.equal(h.get('detailAuto').checked,false);
+  assert.equal(h.get('detailProtect').checked,true);
+  assert.equal(Number(h.get('detailRange').value),52);
+  assert.match(h.get('detailChoose').textContent,/TIFF/);
+  h.ui.changePhoto(81,second);
+  assert.equal(h.get('detailMode').selectedIndex,3);
+  assert.equal(Number(h.get('detailAmount').value),0);
+  assert.equal(h.requests.length,0);assert.ok(!h.opened);
+});
+
+test('an open cloud preview stays attached to its owner while another photo changes mode and strength',async()=>{
+  const h=harness(false);
+  h.ui.changePhoto(h.source.id);
+  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
+  await h.send('detailChoose');
+  const tab=h.app.activeDocument,summary=h.get('detailSummary').textContent;
+  h.get('detailWeights').checked=true;await h.send('detailWeights','change');
+  const saved=h.ui.photoSettings();
+  const other=h.document('Another');h.app.activeDocument=other;
+  h.ui.changePhoto(other.id);h.ui.updateActions();
+  assert.equal(h.ui.previewSourceID(),h.source.id);
+  assert.equal(h.get('detailApply').disabled,true);assert.equal(h.get('detailCancel').disabled,true);
+  assert.equal(h.get('detailMode').disabled,false);assert.equal(h.get('detailWeights').checked,false);
+  h.get('detailMode').selectedIndex=4;await h.send('detailMode','change');
+  h.get('detailAmount').value=76;await h.send('detailAmount','change');
+  assert.equal(tab.layers[1].opacity,35);assert.equal(tab.layers[0].opacity,100);
+  assert.equal(h.messages.at(-1).error,undefined);
+  h.app.activeDocument=tab;h.ui.changePhoto(h.source.id,saved);h.ui.updateActions();
+  assert.equal(h.get('detailMode').selectedIndex,2);
+  assert.equal(h.get('detailWeights').checked,true);
+  assert.equal(h.get('detailSummary').textContent,summary);
+  assert.equal(h.get('detailApply').disabled,true);
+  h.get('detailWeights').checked=false;await h.send('detailWeights','change');
+  await h.send('detailApply');
+  assert.equal(h.requests.length,1);assert.equal(h.source.layers[0].opacity,35);
+  assert.match(h.source.layers[0].name,/发射星云/);
+});
+
+for(const edit of ['none','saved','edited']) test('creating a preview for a second project leaves manual work alone: '+edit,async()=>{
+  const h=harness(false);
+  h.ui.changePhoto(h.source.id);await h.send('detailChoose');
+  const previous=h.app.activeDocument;
+  if(edit==='edited') previous.activeHistoryState.id++;
+  if(edit==='saved') previous.path='D:/QA';
+  const next=h.document('next'),sky=h.layer(next,'background');
+  next.mode='rgb';sky.visible=true;sky.opacity=sky.fillOpacity=100;
+  next.layers=[sky];h.source=next;h.select(sky);
+  h.app.activeDocument=next;h.ui.changePhoto(next.id);h.ui.updateActions();
+  h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+  h.get('detailRange').value=47;await h.send('detailRange','input');
+  await h.send('detailCancel');
+  assert.ok(h.app.documents.includes(previous));
+  await h.send('detailChoose');
+  assert.equal(h.app.documents.includes(previous),edit!=='none');
+  assert.equal(h.ui.isDetachedPreview(previous.id),edit!=='none');
+  assert.equal(h.ui.previewSourceID(),next.id);
+  assert.equal(h.app.activeDocument.layers[1].opacity,47);
+  assert.equal(h.requests[1].mode,'airglow-green');
+  await h.send('detailApply');
+  assert.equal(h.history[0].doc,next);
+  assert.match(next.layers[0].name,/绿色气辉/);
 });
 
 test('Siril preview changes only group opacity, then commits editable gray layers in one action',async()=>{

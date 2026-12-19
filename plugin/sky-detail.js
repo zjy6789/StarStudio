@@ -27,6 +27,32 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
       throw new Error('请输入 0 到 100 的增强强度。');
     return Number(value);
   }
+  function photoSettings() {
+    let strength;
+    try {strength=amount();} catch(_) {strength=Number($('detailRange').value);}
+    return {mode:$('detailMode').selectedIndex,amount:strength,
+      auto:$('detailAuto').checked,protect:$('detailProtect').checked};
+  }
+  const defaults=photoSettings();
+  let photoID;
+  const activePreview=()=>preview && (photoID===undefined || preview.input.docID===photoID)?preview:null;
+  function changePhoto(id,saved=defaults) {
+    // There is one preview tab. Its comparison state belongs to that tab
+    // alone, not the next photo or a later preview of the same photo.
+    const old=activePreview();
+    if(old) {
+      old.before=$('detailBefore').checked;old.scope=$('detailWeights').checked;
+      old.summary=$('detailSummary').textContent;
+    }
+    photoID=id ?? null;
+    const p=activePreview();
+    $('detailMode').selectedIndex=p?.mode ?? saved.mode;
+    $('detailAmount').value=saved.amount;$('detailRange').value=saved.amount;
+    $('detailAuto').checked=saved.auto;$('detailProtect').checked=saved.protect;
+    $('detailBefore').checked=!!p?.before;$('detailWeights').checked=!!p?.scope;
+    showMode();
+    if(p?.summary) $('detailSummary').textContent=p.summary;
+  }
   function source() {
     const {doc,layer}=selectedLayer('backgroundSource');
     if(doc.mode!==constants.DocumentMode.RGB || doc.bitsPerChannel!==constants.BitsPerChannelType.SIXTEEN)
@@ -92,12 +118,13 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   function updateActions(busy=isBusy()) {
     for(const id of detached) if(!contains(id)) detached.delete(id);
     if(preview && !contains(preview.tabID)) clearPreview();
+    const p=activePreview();
     let selected=false;
     try {selected=!!selectedLayer('backgroundSource').layer;} catch(_) {}
     $('detailChoose').disabled=busy || !selected;
-    $('detailMode').disabled=busy || !!preview;
+    $('detailMode').disabled=busy || !!p;
     const scope=$('detailWeights').checked;
-    let reason=!selected?'请先选择无星底图。':!preview?'请先生成增强预览。':scope?'关闭「查看作用范围」后可应用。':'';
+    let reason=!selected?'请先选择无星底图。':!p?'请先生成增强预览。':scope?'关闭「查看作用范围」后可应用。':'';
     if(!busy && !reason) {
       try {validate(preview);} catch(_) {reason='文档或预览已变化，请取消后回到源照片重新生成预览。';}
       if(!reason) try {checkedStrength(preview);} catch(e) {reason=e.message;}
@@ -113,11 +140,11 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
         catch(error) {if(error.message!==duplicateMessage)status(error.message,true);}
       }
     }
-    $('detailAuto').disabled=busy || !!preview;
-    $('detailProtect').disabled=busy || !!preview;
-    $('detailWeights').disabled=busy || !preview?.weights;
-    $('detailCancel').disabled=!task && (busy || !preview);
-    $('detailBefore').disabled=busy || !preview || $('detailWeights').checked;
+    $('detailAuto').disabled=busy || !!p;
+    $('detailProtect').disabled=busy || !!p;
+    $('detailWeights').disabled=busy || !p?.weights;
+    $('detailCancel').disabled=!task && (busy || !p);
+    $('detailBefore').disabled=busy || !p || $('detailWeights').checked;
   }
   async function discard() {
     await adjusting;
@@ -188,7 +215,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
         if(tab.layers.length!==(weights?3:2) || tab.layers[tab.layers.length-1].id!==base.id ||
            tab.layers[weights?1:0].id!==effect.id || effect.blendMode!==constants.BlendMode.PASSTHROUGH)
           throw Error('无法将增强组与底图分开，已停止预览。');
-        return {tab,tabID:tab.id,input,effect,weights,strength,visibility:host.visibilityOf(tab.layers),
+        return {tab,tabID:tab.id,input,effect,weights,strength,mode:$('detailMode').selectedIndex,visibility:host.visibilityOf(tab.layers),
           history:tab.activeHistoryState.id,anchor:tab.activeHistoryState};
       } catch(e) {
         await tab.closeWithoutSaving();
@@ -198,19 +225,20 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     },{commandName:'预览云气增强'});
   }
   async function choose() {
-    if(preview && contains(preview.tabID) && !owned(preview))
+    if(activePreview() && contains(preview.tabID) && !owned(preview))
       throw Error('云气预览已改动或另存。请先取消，保留修改后回到源照片。');
     const input=source();
     const startID=app.activeDocument?.id;
     const fromStars=()=>app.activeDocument?.id===startID && current(input) && isStarPreview?.(app.activeDocument,input.doc);
-    if(startID!==input.docID && startID!==preview?.tabID && !fromStars())
+    if(startID!==input.docID && startID!==activePreview()?.tabID && !fromStars())
       throw Error('请回到无星底图所在的原工程再生成预览。');
     amount();
     await host.checkCloudBase(input.doc,input.layer);
     const external=mode()==='siril';
     const file=external?await fs.getFileForOpening({types:['tif','tiff'],allowMultiple:false}):null;
     if(external && !file) return;
-    if(await discard()) throw Error('已保留改动的预览，请回到源照片重新生成。');
+    const samePhoto=preview?.input.docID===input.docID;
+    if(await discard() && samePhoto) throw Error('已保留改动的预览，请回到源照片重新生成。');
     await ensureService();
     // Come back only from the exact star preview that requested the new view.
     // Read pixels and the optional protection selection from the source.
@@ -256,9 +284,10 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   }
 
   function adjust() {
+    const p=activePreview();
+    if(!p || isBusy()) return;
     ++revision;
-    if(!preview || isBusy() || adjusting) return adjusting;
-    const p=preview;
+    if(adjusting) return adjusting;
     adjusting=(async()=>{
       let applied;
       do {
@@ -277,8 +306,11 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
         },{commandName:'调整云气强度'});
         if(p.adjustError && $('status').textContent===p.adjustError) status('云气预览已更新。');
         p.adjustError=null;
-      } while(applied!==revision && preview===p);
-    })().catch(e=>{p.adjustError=e.message || String(e);status(p.adjustError,true);}).finally(()=>{
+      } while(applied!==revision && activePreview()===p);
+    })().catch(e=>{
+      p.adjustError=e.message || String(e);
+      if(activePreview()===p) status(p.adjustError,true);
+    }).finally(()=>{
       adjusting=null;
       if(preview===p && (p.adjustError || $('detailApply').disabled)) updateActions();
     });
@@ -287,7 +319,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
 
   async function apply() {
     await adjusting;
-    if(!preview) throw new Error('请先生成增强预览。');
+    if(!activePreview()) throw new Error('请先生成增强预览。');
     if($('detailWeights').checked) throw new Error('请先关闭查看作用范围。');
     const p=preview;
     validate(p);
@@ -335,14 +367,14 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   $('detailChoose').addEventListener('click',()=>run(choose));
   function slide() {
     const value=$('detailRange').value;
-    if(!preview?.adjustError && String($('detailAmount').value).trim() && Number($('detailAmount').value)===Number(value))return;
+    if(!activePreview()?.adjustError && String($('detailAmount').value).trim() && Number($('detailAmount').value)===Number(value))return;
     $('detailAmount').value=value;return adjust();
   }
   $('detailRange').addEventListener('input',slide);
   $('detailRange').addEventListener('change',slide);
   $('detailAmount').addEventListener('change',()=>{
     try {$('detailRange').value=amount();return adjust();} catch(e) {
-      if(preview) preview.adjustError=e.message;
+      if(activePreview()) preview.adjustError=e.message;
       status(e.message,true);updateActions();
     }
   });
@@ -352,7 +384,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     if(task) {
       canceled=true;
       try {await api('/jobs/'+task,undefined,false,'DELETE');} catch(e) {status(e.message,true);}
-    } else if(!isBusy()) {
+    } else if(!isBusy() && activePreview()) {
       try {
         const kept=await discard();
         updateActions();
@@ -361,7 +393,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
       catch(e) {status(e.message,true);}
     }
   });
-  return {updateActions,isDetachedPreview:id=>detached.has(id),
+  return {updateActions,photoSettings,changePhoto,isDetachedPreview:id=>detached.has(id),
     ownsPreview:(tab,doc)=>!!tab && preview?.tabID===tab.id && preview.input.docID===doc.id &&
       !adjusting && owned(preview) && current(preview.input),
     previewDocumentID:()=>preview?.tabID ?? null,previewSourceID:()=>preview?.input.docID};
