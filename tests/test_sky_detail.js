@@ -198,6 +198,53 @@ test('Siril refuses incompatible inputs and releases bridge storage on processin
   assert.equal(h.source.layers.length,2);assert.equal(h.ui.previewDocumentID(),null);
 });
 
+async function nested(h) {
+  const group=await h.source.createLayerGroup({name:'天空与星点',fromLayers:[h.original],blendMode:'normal'});
+  h.original.parent=group;
+  const stars=h.layer(h.source,'processed');
+  group.layers.unshift(stars);stars.parent=group;
+  return group;
+}
+
+for(const external of [true,false]) test('cloud detail stays inside a visible source group, below the stars: '+external,async()=>{
+  const h=harness(external),group=await nested(h),stars=group.layers[0];
+  await h.send('detailChoose');
+  assert.equal(h.requests.length,1);
+  assert.deepEqual(group.layers,[stars,h.original]);
+  await h.send('detailApply');
+  assert.equal(h.source.layers.length,2);
+  assert.equal(h.source.layers[0],group);
+  assert.equal(group.layers[0],stars);
+  assert.equal(group.layers[2],h.original);
+  assert.equal(group.layers[1].opacity,35);
+  assert.ok(group.layers[1].isClippingMask);
+  assert.equal(h.history.length,1);
+  await assert.rejects(h.send('detailChoose'),/同类增强/);
+});
+
+test('a hidden ancestor or zero-opacity archive never accepts edits or opens a reference picker',async()=>{
+  for(const reason of ['opacity','visible']) {
+    const h=harness(),group=await nested(h);
+    const outer=await h.source.createLayerGroup({name:'保留原层',fromLayers:[group],blendMode:'normal'});
+    group.parent=outer;
+    outer[reason]=reason==='opacity'?0:false;
+    await assert.rejects(h.send('detailChoose'),/保留原层.*可见/);
+    assert.ok(!h.opened);assert.equal(h.requests.length,0);assert.equal(h.history.length,0);
+  }
+});
+
+test('reparenting or hiding an ancestor while the preview is open prevents any write',async()=>{
+  for(const change of ['parent','visible','opacity']) {
+    const h=harness(false),group=await nested(h);
+    await h.send('detailChoose');
+    if(change==='parent') h.original.parent={...group,id:700};
+    else group[change]=change==='visible'?false:0;
+    await assert.rejects(h.send('detailApply'),/已变化/);
+    assert.equal(h.history.length,0);
+    assert.equal(group.layers.length,2);
+  }
+});
+
 test('Siril leaves an unconfirmed stack of clipped adjustments in place',async()=>{
   const h=harness(),upper=h.layer(h.source,'局部曲线');
   upper.isClippingMask=true;h.source.layers.unshift(upper);

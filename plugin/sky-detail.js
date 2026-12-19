@@ -30,12 +30,18 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     if(!layer.visible || layer.opacity!==100 || layer.fillOpacity!==100 ||
        layer.blendMode!==constants.BlendMode.NORMAL || layer.isClippingMask)
       throw new Error('请选择可见、正常混合、100% 不透明且未剪贴的无星底图。');
-    const index=doc.layers.findIndex(l=>l.id===layer.id);
-    if(index<0) throw new Error('请选择位于文档顶层的无星底图。');
+    const parents=[];
+    for(let group=layer.parent;group;group=group.parent) {
+      if(!group.visible || group.opacity===0)
+        throw Error('「'+group.name+'」不参与合成。请选择可见组里的无星底图或「背景副本」，无需拆组。');
+      parents.push(group.id);
+    }
+    const siblings=layer.parent?.layers || doc.layers;
+    if(!siblings.some(l=>l.id===layer.id)) throw Error('无星底图已移动，请重新选择。');
     const stack=host.skyLayers(doc,layer);
     if(applied.has(doc.id+':'+layer.id))
       throw new Error('请选原无星底图，避免重复处理增强结果。');
-    if(doc.layers.some(l=>applied.get(doc.id+':'+l.id)?.base===layer.id && !stack.some(s=>s.id===l.id)))
+    if(siblings.some(l=>applied.get(doc.id+':'+l.id)?.base===layer.id && !stack.some(s=>s.id===l.id)))
       throw new Error('已有增强层未剪贴到此底图。请先在普通无星图层上处理，并保留剪贴关系。');
     for(const item of stack.slice(0,-1)) {
       const prior=applied.get(doc.id+':'+item.id);
@@ -43,13 +49,13 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
         throw new Error('底图上方存在其他剪贴调整。请先在无星副本上处理，保留原剪贴关系。');
       if(prior.mode===mode()) throw new Error(duplicateMessage);
     }
-    return {doc,docID:doc.id,layer,history:doc.activeHistoryState.id,top:stack[0],sky:host.skyVisibility(doc,layer)};
+    return {doc,docID:doc.id,layer,parents:parents.join('/'),history:doc.activeHistoryState.id,top:stack[0],sky:host.skyVisibility(doc,layer)};
   }
   function current(input) {
     if(!contains(input.docID) || input.doc.activeHistoryState.id!==input.history) return false;
     try {
       const now=source();
-      return now.doc.id===input.doc.id && now.layer.id===input.layer.id && now.sky===input.sky;
+      return now.doc.id===input.doc.id && now.layer.id===input.layer.id && now.parents===input.parents && now.sky===input.sky;
     } catch(_) {return false;}
   }
   function owned(p) {
@@ -235,8 +241,9 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
       output.blendMode=p.effect.blendMode;output.opacity=opacity;output.visible=true;
       output.move(top,constants.ElementPlacement.PLACEBEFORE);
       if(!layer.isBackgroundLayer && !output.isClippingMask) output.isClippingMask=true;
-      const index=doc.layers.findIndex(item=>item.id===output.id);
-      if(index<0 || doc.layers[index+1]?.id!==top.id || !layer.isBackgroundLayer &&
+      const siblings=layer.parent?.layers || doc.layers;
+      const index=siblings.findIndex(item=>item.id===output.id);
+      if(index<0 || siblings[index+1]?.id!==top.id || !layer.isBackgroundLayer &&
          (host.skyLayers(doc,layer)[0].id!==output.id || !output.isClippingMask))
         throw new Error('无法在无星底图上方保留原蒙版范围，已停止应用。');
       if(context.isCancelled) throw new Error('已取消云气增强。');
