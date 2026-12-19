@@ -46,7 +46,7 @@
 
 ## 不打开 Photoshop
 
-在解压目录打开 PowerShell。使用未压缩、无透明度的 16 位 RGB 星点 TIFF。只需星点层，不能直接输入含天空的照片。输出目录必须还不存在。
+在解压目录打开 PowerShell。下面的 `process` 使用已分离的星点层，要求未压缩、无透明度的 16 位 RGB TIFF。含天空的照片可先用 `separate` 分离。输出目录必须还不存在。
 
 ```powershell
 .\starstudio.cmd info --parameters --json

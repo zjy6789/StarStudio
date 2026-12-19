@@ -151,6 +151,61 @@ def test_bright_objects_on_tile_boundaries_have_one_complete_footprint():
             np.testing.assert_array_equal(a, b)
 
 
+def test_dense_catalog_is_independent_of_worker_count_and_scheduling():
+    import cv2
+    rng = np.random.default_rng(7)
+    # Blends around tile edges exercise SEP's randomized assignment of faint wings.
+    image = np.zeros((420, 570), 'f4')
+    image[rng.integers(420, size=1500),rng.integers(570, size=1500)] = rng.uniform(.35,1,1500)
+    image = cv2.GaussianBlur(image, (15,15), 1.8)
+    ref, labels = _extract(image,.003,lambda:None,192,workers=1)
+    objects, parallel = _extract(image,.003,lambda:None,192,workers=2)
+    assert len(ref)>100
+    np.testing.assert_array_equal(ref, objects)
+    np.testing.assert_array_equal(labels, parallel)
+
+
+def test_denied_worker_launch_falls_back_but_cancellation_does_not(monkeypatch):
+    from backend import star_catalog
+    calls = []
+    def unavailable(*args, **kwargs):
+        calls.append(1)
+        raise failure
+
+    pixels = field()
+    reference = detect(pixels, 3, lambda: None)
+    monkeypatch.setattr(star_catalog, '_worker_count', lambda *args: 4)
+    monkeypatch.setattr(star_catalog, 'ProcessPoolExecutor', unavailable)
+    for failure in (PermissionError(), star_catalog.BrokenProcessPool()):
+        result = detect(pixels, 3, lambda: None)
+        np.testing.assert_array_equal(result['colors'], reference['colors'])
+        np.testing.assert_array_equal(result['fraction'], reference['fraction'])
+    failure = InterruptedError()
+    with pytest.raises(InterruptedError):
+        detect(pixels, 3, lambda: None)
+    assert len(calls) == 3
+
+
+def test_importing_from_another_script_never_spawns_it_again(monkeypatch):
+    import sys
+    from backend import star_catalog
+    monkeypatch.setattr(sys.modules['__main__'], '__file__', __file__)
+    monkeypatch.setattr(star_catalog.os, 'cpu_count', lambda: 8)
+    assert star_catalog._worker_count(24_000_000, np.ones(500), .01) == 1
+
+
+def test_interrupted_detection_stops_before_requesting_the_whole_field():
+    ticks = 0
+    def stop():
+        nonlocal ticks
+        ticks += 1
+        if ticks == 4:
+            raise InterruptedError
+    with pytest.raises(InterruptedError):
+        _extract(np.ones((1024, 1000),'f4'),2.,stop,192,workers=2)
+    assert ticks == 4
+
+
 @pytest.mark.parametrize('channels', [1, 2, 3, 4])
 def test_empty_or_hidden_stars_do_not_light_the_frame(tmp_path, channels):
     pixels = np.zeros((128, 128, channels), np.float32)

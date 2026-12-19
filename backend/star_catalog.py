@@ -1,37 +1,85 @@
 """A reusable, pre-reduction SEP catalog for artistic bloom on separated stars."""
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+import multiprocessing
+import os
+from pathlib import Path
+import sys
 
 import numpy as np
 import sep
 
 
-def _extract(mono, threshold, check, size=512):
+def _worker_count(pixels, sample, threshold):
+    # Windows spawn imports the caller's main file. Never re-run an arbitrary
+    # script when Star Studio is used as a library.
+    if (sys.platform != 'win32' or pixels < 8_000_000 or (os.cpu_count() or 1) < 6
+            or multiprocessing.current_process().daemon or np.mean(sample > threshold) < .04):
+        return 1
+    if getattr(sys, 'frozen', False):
+        return 4 if Path(sys.executable).name.lower() == 'starstudiobridge.exe' else 1
+    entry = getattr(sys.modules['__main__'], '__file__', None)
+    root = Path(__file__).resolve().parents[1]
+    guarded = ('backend/cli.py', 'backend/server.py', 'tools/starstudio.py', 'tools/start_bridge.py', 'tools/p0_flow.py')
+    return 4 if entry and Path(entry).resolve() in (root/path for path in guarded) else 1
+
+
+def _tile(field, threshold):
+    # On Windows SEP 1.4.1 uses the thread-local CRT rand() to deblend
+    # overlapping stars. Each tile starts with the same fresh thread state.
+    with ThreadPoolExecutor(1) as thread:
+        return thread.submit(sep.extract, field, threshold, minarea=4, segmentation_map=True).result()
+
+
+def _tiles(mono, threshold, size, workers, check):
+    h, w = mono.shape
+    pool = None
+    pending = deque()
+    try:
+        if workers > 1:
+            pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn'))
+        for y in range(0, h, size):
+            for x in range(0, w, size):
+                check()
+                top, left = max(0, y-48), max(0, x-48)
+                field = np.ascontiguousarray(mono[top:y+size+48, left:x+size+48])
+                if field.max() <= threshold:
+                    continue
+                bounds = y, x, top, left
+                if pool is None:
+                    yield bounds, _tile(field, threshold)
+                    continue
+                pending.append((bounds, pool.submit(_tile, field, threshold)))
+                if len(pending) >= workers+1:
+                    area, future = pending.popleft()
+                    yield area, future.result()
+        for area, future in pending:
+            check()
+            yield area, future.result()
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _extract(mono, threshold, check, size=512, *, workers=1):
     """Label tile interiors only. Match deblended objects by their global peak."""
     h, w = mono.shape
     labels = np.zeros((h, w), 'i4')
     parts, keys = [], []
-    pad = 48
-    for y in range(0, h, size):
-        for x in range(0, w, size):
-            check()
-            top, left = max(0, y-pad), max(0, x-pad)
-            area = np.s_[top:y+size+pad, left:x+size+pad]
-            field = np.ascontiguousarray(mono[area])
-            if field.max() <= threshold:
-                continue
-            objects, local = sep.extract(field, threshold, minarea=4, segmentation_map=True)
-            if not len(objects):
-                continue
-            objects['xpeak'] += left
-            objects['ypeak'] += top
-            xx, yy = objects['xpeak'], objects['ypeak']
-            peaks = (yy*w+xx+1).astype('i4')
-            take = (xx >= x) & (xx < x+size) & (yy >= y) & (yy < y+size)
-            parts.append(objects[take])
-            keys.append(peaks[take])
-            # Never add the same pixel twice or drop it at a deblending seam.
-            interior = local[y-top:y-top+size, x-left:x-left+size]
-            labels[y:y+size, x:x+size] = np.r_[np.int32(0), peaks][interior]
+    for (y, x, top, left), (objects, local) in _tiles(mono, threshold, size, workers, check):
+        if not len(objects):
+            continue
+        objects['xpeak'] += left
+        objects['ypeak'] += top
+        xx, yy = objects['xpeak'], objects['ypeak']
+        peaks = (yy*w+xx+1).astype('i4')
+        take = (xx >= x) & (xx < x+size) & (yy >= y) & (yy < y+size)
+        parts.append(objects[take])
+        keys.append(peaks[take])
+        # Never add the same pixel twice or drop it at a deblending seam.
+        interior = local[y-top:y-top+size, x-left:x-left+size]
+        labels[y:y+size, x:x+size] = np.r_[np.int32(0), peaks][interior]
     if not parts:
         return [], labels
     ids = np.concatenate(keys)
@@ -70,10 +118,19 @@ def detect(image, channels, check):
     low, median = np.quantile(sample, [.16, .5])
     threshold = max(float(mono.max())*.012, 4*float(median-low), 1e-6)
     check()
-    # SEP 1.4.1 on MSVC uses the per-thread CRT rand() when deblending.
-    # A fresh worker gives both CLI and bridge the same initial sequence.
-    with ThreadPoolExecutor(1) as worker:
-        objects, labels = worker.submit(_extract, mono, threshold, check).result()
+    # SEP holds the GIL. Only start workers for large, populated fields.
+    workers = _worker_count(mono.size, sample, threshold)
+    if workers > 1:
+        try:
+            objects, labels = _extract(mono, threshold, check, workers=workers)
+        except InterruptedError:
+            raise
+        except (BrokenProcessPool, OSError):
+            # A restricted host can deny creation of child processes.
+            check()
+            workers = 1
+    if workers == 1:
+        objects, labels = _extract(mono, threshold, check)
     check()
     count = len(objects)
     if not count:
