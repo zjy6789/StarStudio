@@ -2,8 +2,9 @@ const host=require('./host.js');
 const fs=require('uxp').storage.localFileSystem;
 const $=id=>document.getElementById(id);
 
-function setup({run,api,job,status,report,selectedLayer,isBusy,refresh}) {
+function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureService}) {
   const {app,constants}=host;
+  const hint=$('detailSummary').textContent;
   let preview=null,task=null,canceled=false,adjusting=null,revision=0;
   const contains=id=>app.documents.some(d=>d.id===id);
   const remove=key=>key?api('/images/'+key,undefined,false,'DELETE').catch(()=>{}):Promise.resolve();
@@ -24,25 +25,30 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh}) {
     const index=doc.layers.findIndex(l=>l.id===layer.id);
     if(index<0 || (index>0 && doc.layers[index-1].isClippingMask))
       throw new Error('请选择位于文档顶层、上方没有剪贴调整的无星图层，以保护现有组和剪贴关系。');
-    return {doc,layer,history:doc.activeHistoryState.id};
+    return {doc,docID:doc.id,layer,history:doc.activeHistoryState.id};
   }
   function current(input) {
-    if(!contains(input.doc.id) || input.doc.activeHistoryState.id!==input.history) return false;
+    if(!contains(input.docID) || input.doc.activeHistoryState.id!==input.history) return false;
     try {
       const now=source();
       return now.doc.id===input.doc.id && now.layer.id===input.layer.id;
     } catch(_) {return false;}
   }
   function owned(p) {
-    return !!p && contains(p.tab.id) && !p.tab.path && p.tab.activeHistoryState.id===p.history &&
+    return !!p && contains(p.tabID) && !p.tab.path && p.tab.activeHistoryState.id===p.history &&
       p.tab.layers.length===2 && p.tab.layers[0].id===p.effect.id && p.effect.visible && p.tab.layers[1].visible;
   }
   function validate(p) {
-    if(!owned(p) || !current(p.input) || ![p.input.doc.id,p.tab.id].includes(app.activeDocument?.id))
+    if(!owned(p) || !current(p.input) || ![p.input.docID,p.tabID].includes(app.activeDocument?.id))
       throw new Error('底图、文档或预览已变化。请回到原工程重新选择无星 TIFF。');
   }
+  function clearPreview() {
+    preview=null;
+    $('detailBefore').checked=false;
+    $('detailSummary').textContent=hint;
+  }
   function updateActions(busy=isBusy()) {
-    if(preview && !contains(preview.tab.id)) preview=null;
+    if(preview && !contains(preview.tabID)) clearPreview();
     let selected=false;
     try {selected=!!selectedLayer('backgroundSource').layer;} catch(_) {}
     $('detailChoose').disabled=busy || !selected;
@@ -57,12 +63,13 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh}) {
     if(!p) return;
     if(owned(p)) await host.core.executeAsModal(async()=>{
       if(owned(p)) {
+        const active=app.activeDocument;
+        const restore=active?.id===p.tabID?p.input.docID:active?.id;
         await p.tab.closeWithoutSaving();
-        if(contains(p.input.doc.id)) app.activeDocument=p.input.doc;
+        if(contains(restore)) app.activeDocument=restore===p.input.docID?p.input.doc:active;
       }
     },{commandName:'关闭云气预览'});
-    preview=null;
-    $('detailBefore').checked=false;
+    clearPreview();
   }
 
   async function create(input,meta,result) {
@@ -87,7 +94,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh}) {
         effect.move(base,constants.ElementPlacement.PLACEBEFORE);
         effect.visible=true;effect.blendMode=constants.BlendMode.NORMAL;effect.opacity=amount();
         app.activeDocument=tab;
-        return {tab,input,effect,history:tab.activeHistoryState.id,anchor:tab.activeHistoryState};
+        return {tab,tabID:tab.id,input,effect,history:tab.activeHistoryState.id,anchor:tab.activeHistoryState};
       } catch(e) {
         await tab.closeWithoutSaving();
         if(contains(doc.id)) app.activeDocument=doc;
@@ -101,6 +108,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh}) {
     const file=await fs.getFileForOpening({types:['tif','tiff'],allowMultiple:false});
     if(!file) return;
     await discard();
+    await ensureService();
     if(!current(input) || app.activeDocument?.id!==input.doc.id)
       throw new Error('请回到无星底图所在的原工程再选择 TIFF。');
     let meta,result;
@@ -191,6 +199,6 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh}) {
       catch(e) {status(e.message,true);}
     }
   });
-  return {updateActions,previewDocumentID:()=>preview?.tab.id ?? null};
+  return {updateActions,previewDocumentID:()=>preview?.tabID ?? null};
 }
 module.exports={setup};

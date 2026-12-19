@@ -26,7 +26,7 @@ def test_prepare_is_side_by_side_and_does_not_emit_a_daily_config(tmp_path):
         assert "info.version!=='"+version+"'" in js
         assert config['url'] == URL and len(config['token']) == 64
         assert str(tmp_path) in config['launcher']
-        assert 'star-parameters.json' in z.namelist()
+        assert {'star-parameters.json', 'star-processing.js', 'sky-detail.js'} <= set(z.namelist())
     prepare(tmp_path)
     assert json.loads((directory/'bridge.json').read_text(encoding='utf8')) == config
 

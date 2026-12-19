@@ -36,6 +36,7 @@ function harness() {
         medianResidualPx:.13,sourceICC:null}};
     },
     report(){},status:(message,error)=>messages.push({message,error}),refresh(){},
+    ensureService:async()=>{h.rechecked=true;},
     isBusy:()=>busy,selectedLayer:()=>({doc:h.source,layer:selected})
   });
   Object.assign(h,{ui,get,requests,deleted,messages,send:(id,event='click')=>get(id).events[event]()});
@@ -66,6 +67,32 @@ test('Siril import uses an independent PS preview, changes only opacity, then co
   assert.equal(h.source.layers[0].opacity,46);assert.equal(h.source.layers[0].blendMode,'normal');
   assert.equal(h.history.filter(x=>x.doc===h.source).length,1);
   assert.equal(h.ui.previewDocumentID(),null);
+});
+
+test('closing the PS tab manually clears comparison controls before reopening a reference',async()=>{
+  const h=harness(),hint=h.get('detailSummary').textContent;
+  await h.send('detailChoose');
+  const tab=h.app.activeDocument;
+  h.get('detailBefore').checked=true;await h.send('detailBefore','change');
+  await tab.closeWithoutSaving();h.app.activeDocument=h.source;
+  Object.defineProperty(tab,'id',{get(){throw Error('Document no longer exists');}});
+  h.ui.updateActions();
+  assert.equal(h.ui.previewDocumentID(),null);
+  assert.equal(h.get('detailBefore').checked,false);
+  assert.equal(h.get('detailSummary').textContent,hint);
+  assert.equal(h.get('detailApply').disabled,true);
+  assert.equal(h.get('detailAuto').disabled,false);
+  await h.send('detailChoose');
+  assert.equal(h.app.activeDocument.layers[0].opacity,35);
+  assert.equal(h.rechecked,true);
+});
+
+test('canceling an inactive preview does not switch back to a different project',async()=>{
+  const h=harness();await h.send('detailChoose');
+  const current=h.document('another');h.app.activeDocument=current;
+  await h.send('detailCancel');
+  assert.equal(h.app.activeDocument,current);
+  assert.equal(h.app.documents.length,2);
 });
 
 test('Siril cannot overwrite a stale original, or discard a modified or saved preview',async()=>{

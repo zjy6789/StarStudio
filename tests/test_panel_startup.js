@@ -66,7 +66,8 @@ function panel(options={}) {
       if(name==='./stack.js')return {setup:options=>{stackSetups++;h.stackOptions=options;return {updateActions(){}};}};
       if(name==='./linear-preparation.js')return {setup:options=>{prepareSetups++;h.prepareOptions=options;return {updateActions(){},setLastMaster:(file,format)=>{h.lastMaster={file,format};}};}};
       if(name==='./background.js')return {setup:options=>{h.backgroundOptions=options;return {updateActions(){},sync(){},previewDocumentID:()=>h.backgroundPreviewID};}};
-      if(name==='./sky-detail.js')return {setup:options=>{h.detailOptions=options;return {updateActions(){},previewDocumentID:()=>h.detailPreviewID};}};
+      if(name==='./sky-detail.js')return {setup:options=>{h.detailOptions=options;return {
+        updateActions(){h.detailChecks=(h.detailChecks||0)+1;},previewDocumentID:()=>h.detailPreviewID};}};
       if(name==='./protected-stretch.js')return {setup:options=>{h.stretchOptions=options;return {updateActions(){},previewDocumentID:()=>h.stretchPreviewID,setLastPrepared:file=>{h.lastPrepared=file;}};}};
       if(name==='./star-processing.js')return {setup:options=>{processSetups++;h.processOptions=options;return processUI;}};
       if(name==='./protection-masks.js')return {setup:options=>{h.maskOptions=options;return {updateActions(){},sync(){}};}};
@@ -114,6 +115,17 @@ test('hiding the panel leaves processing and ignores document changes until show
   await h.command('uxpshowpanel');
   assert.equal(h.processOptions.currentPage(),'process');
   assert.equal(h.calls.sync.length,sync+1);
+});
+
+test('closing a detail tab refreshes its controls even when the original history is unchanged',async()=>{
+  const h=panel();await h.settle();await h.emit('backgroundTab');
+  assert.equal(typeof h.detailOptions.ensureService,'function');
+  h.detailPreviewID=77;h.host.app.documents.push({id:77});h.host.app.activeDocument=h.host.app.documents[1];
+  await h.tick(800);
+  const before=h.detailChecks;
+  h.host.app.documents.pop();h.host.app.activeDocument=h.doc;
+  await h.tick(800);
+  assert.equal(h.detailChecks,before+1);
 });
 
 test('the full panel starts on stack, restores model settings, and leaves star/background selection to the user',async()=>{
