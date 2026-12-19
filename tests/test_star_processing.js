@@ -788,6 +788,84 @@ test('non-affine radius and threshold changes can refine a previous exact frame 
   }
 });
 
+async function movePastPatch() {
+  const h=await regionHarness(h=>h.emit('process_glow_radius_range','input',13));
+  await h.tick(50);
+  assert.deepEqual(h.shown,[h.view]);
+  h.now=150;
+  h.emit('process_glow_radius_range','input',14);
+  await h.tick(12);
+  await h.tick(150);
+  return h;
+}
+
+test('a radius drag keeps the previous local frame until the next one is actually ready',async()=>{
+  const h=await movePastPatch();
+  assert.equal(h.jobs.get('job2').cancel,true);
+  assert.deepEqual(h.removed,[]);
+  assert.match(h.hint(),/上次局部/);
+  assert.equal(h.calls.api.filter(a=>a.path.endsWith('/region')).length,1);
+  const next=h.jobs.get('job3');
+  assert.equal(next.request.settings.glow.radius,14);
+  next.region=h.view;await h.tick(50);
+  assert.deepEqual(h.shown,[h.view,h.view]);assert.deepEqual(h.removed,[]);
+  assert.match(h.hint(),/原像素局部预览/);
+  await h.complete('job3');
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob3');
+  assert.match(h.hint(),/与当前参数一致/);
+});
+
+for(const change of ['pan','exact','other','error','pause']) test('a held radius frame is cleared on '+change,async()=>{
+  const h=await movePastPatch();
+  assert.deepEqual(h.removed,[]);
+  if(change==='pan') {h.view=[127,40,143,48];await h.tick(50);}
+  if(change==='exact') h.emit('process_glow_radius_range','input',12);
+  if(change==='other') h.drag(.5);
+  if(change==='error') {h.finish('job3','error');await h.tick(50);}
+  if(change==='pause') {const p=h.ui.pause();await h.tick(50);await p;}
+  await h.flush();
+  assert.deepEqual(h.removed,[90]);
+  assert.doesNotMatch(h.hint(),/上次局部/);
+  assert.equal(h.shown.length,1);
+});
+
+test('a new region arriving during a held view check is fetched exactly once',async()=>{
+  const h=await movePastPatch(),view=deferred();
+  h.host.starView=()=>view.promise;
+  await h.tick(50);
+  h.jobs.get('job3').region=h.view;
+  await h.tick(50);
+  assert.equal(h.shown.length,1);
+  view.resolve(h.view);await h.flush();await h.tick(150);
+  assert.equal(h.shown.length,2);
+  assert.equal(h.calls.api.filter(a=>a.path==='/jobs/job3/region').length,1);
+  assert.deepEqual(h.removed,[]);
+});
+
+test('a pan while the next patch downloads drops the previous patch as well',async()=>{
+  const h=await movePastPatch(),gate=h.regionGate=deferred();
+  h.jobs.get('job3').region=h.view;
+  await h.tick(50);
+  h.view=[127,40,143,48];gate.resolve();await h.flush();
+  assert.deepEqual(h.removed,[90]);
+  assert.equal(h.shown.length,1);
+  await h.complete('job3');
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob3');
+});
+
+test('switching views while a radius edit is pending starts a fresh local patch',async()=>{
+  const h=await regionHarness(h=>h.emit('process_glow_radius_range','input',13));
+  await h.tick(50);
+  h.now=150;
+  h.emit('process_glow_radius_range','input',14);
+  h.view=[127,40,143,48];await h.tick(12);await h.tick(150);
+  assert.deepEqual(h.removed,[90]);
+  const next=h.jobs.get('job3');
+  assert.deepEqual(next.request.previewRegion,h.view);
+  next.region=h.view;await h.tick(50);
+  assert.equal(h.shown.length,2);
+});
+
 test('a new visible area removes local refinement without canceling or restarting the full job',async()=>{
   const h=await regionHarness();
   await h.tick(50);await h.tick(150);

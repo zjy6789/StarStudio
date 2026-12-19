@@ -192,7 +192,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         const {target,key,version}=frame;
         const current=()=>version===compositionVersion && !paused && !isBusy() && !selectionError &&
           currentPage()==='process' && !$('processOriginal').checked && desired?.key===target.key &&
-          displayed?.region!==target.key &&
+          displayed?.region?.key!==target.key &&
           (last?.key!==target.key || (timer!==null && last.presented)) &&
           usableBasis(target,key) && target.doc.activeHistoryState.id===target.history;
         if(!current()) return;
@@ -246,7 +246,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if(!desired.enabled) message='未启用加工，当前显示'+originalName+'。';
     else if(displayed.key===desired.key) message='全分辨率预览已更新，与当前参数一致。'+(usableBasis(desired,basisKey(desired))?
         (previewState.basis.mode==='joint' && desired.options.glow.enabled?' 缩星与辉光':previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
-    else if(displayed.region===desired.key) message='原像素局部预览 · 正在精算全图';
+    else if(displayed.region?.key===desired.key) message='原像素局部预览 · 正在精算全图';
+    else if(displayed.region) message='显示上次局部预览 · 正在更新';
     else if(haloOutOfRange(desired,basisKey(desired)) && failedKey!==desired.key)
       message='辉光变化较大，暂时保留上次画面，停手后自动精算。';
     else if(displayed.quick===desired.key) message='快速预览'+(displayed.mode==='reduction' && desired.options.glow.enabled?' · 辉光待更新':'')+(failedKey===desired.key?' · 全图计算失败':' · 正在精算全图');
@@ -302,8 +303,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       } finally {if(version===compositionVersion) pendingResultKey=null;}
     });
   }
-  function cancel() {
-    clearRegion();
+  function cancel(hold=false) {
+    if(hold && displayed?.region) displayed.region.held=true;
+    else clearRegion();
     if(!jobID || jobID===canceling) return;
     const id=canceling=jobID;
     api('/jobs/'+id,undefined,false,'DELETE').catch(()=>{if(canceling===id) canceling=null;});
@@ -376,7 +378,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(next.options[name].enabled && next.options[name].strength!==desired.options[name].strength) strengthControl=name;
     const radius=dragging && next.options.glow.enabled && next.options.glow.radius!==desired.options.glow.radius;
     const previousRadius=radius?radiusDrag:undefined;
-    desired=next;failedKey=null;cancel();clearPending();
+    // Hold a completed patch across radius ticks, never an in-flight write.
+    const hold=previousRadius && Date.now()-previousRadius.time<=320 &&
+      last?.key!==next.key && displayed?.composition===compositionKey && !$('processOriginal').checked;
+    desired=next;failedKey=null;cancel(hold);clearPending();
     if(pendingResultKey && !last?.presented) {
       ++compositionVersion;compositionKey=displayed?.composition ?? null;
       pendingResultKey=null;
@@ -391,6 +396,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       return;
     }
     const quick=quickPreview(next);
+    if(quick) clearRegion();
     previewHint();
     timer=setTimeout(onSettled,180);
     if(!quick) checkEarlyView(next,previousRadius);
@@ -513,9 +519,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   }
   function clearRegion(frame=displayed,state=previewState) {
     if(!frame?.region || !state?.basis?.region) return;
-    frame.region=false;
+    const patch=state.basis.region;
+    frame.region=null;
     native(async()=>{
-      if(state===previewState && state.basis?.region) await host.hideStarRegion(state);
+      if(state===previewState && state.basis?.region===patch) await host.hideStarRegion(state);
       if(displayed===frame) previewHint();
     }).catch(()=>{});
   }
@@ -531,38 +538,46 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(paused || selectionError || currentPage()!=='process' || desired?.key!==key) return null;
       if(box && current()) request.previewRegion=box;
     }
-    request.waitForPreview=true;
-    const created=await api('/jobs',request);jobID=created.id;
-    if(!adoptingJob && (paused || selectionError || currentPage()!=='process' || desired?.key!==key)) cancel();
-    // Optional display only. Keep polling the full job even when a late
-    // region is still in transit or Photoshop is busy.
-    let attempted=false,checking=false,done=false,earlyPolls=0;
     const box=request.previewRegion;
     const same=other=>Array.isArray(other) && other.length===4 && box.every((v,i)=>v===other[i]);
+    if(frame?.region && current()) {
+      if(!box || !same(frame.region.box)) clearRegion(frame,preview);
+      else frame.region.held=false;
+    }
+    request.waitForPreview=true;
+    const created=await api('/jobs',request);jobID=created.id;
+    if(!adoptingJob && (paused || selectionError || currentPage()!=='process' || desired?.key!==key)) cancel(frame?.region?.held);
+    // Optional display only. Keep polling the full job even when a late
+    // region is still in transit or Photoshop is busy.
+    let ready=false,attempted=false,checking=false,done=false,earlyPolls=0;
     const canPublish=()=>jobID===created.id && canceling!==created.id && current();
+    async function sameView() {
+      if(!canPublish()) return false;
+      const view=await host.starView(preview);
+      if(!canPublish()) return false;
+      if(same(view)) return true;
+      clearRegion(frame,preview);attempted=true;return false;
+    }
     async function refine() {
-      if(!canPublish() || !same(await host.starView(preview))) {
-        clearRegion(frame,preview);attempted=true;return;
-      }
-      if(attempted || !canPublish()) return;
+      if(!await sameView() || !canPublish() || attempted || !ready) return;
       attempted=true;
       const bytes=await api('/jobs/'+created.id+'/region',undefined,true);
-      if(!canPublish() || !same(await host.starView(preview)) || !canPublish()) return;
+      if(!await sameView()) return;
       await native(async()=>{
         if(!canPublish()) return;
         if(await host.showStarRegion(preview,box,new Uint16Array(bytes),canPublish)) {
-          frame.region=key;
+          frame.region={key,box};
           if(canPublish()) {
             if(radiusDrag) radiusDrag.awaitingFrame=false;
             previewHint();
           }
           else clearRegion(frame,preview);
-        }
+        } else if(canPublish()) clearRegion(frame,preview);
       });
     }
     try {
       while(true) {
-        const wait=created.waitForPreview===true?(box && !checking && !attempted?'?wait=region':'?wait=done'):'';
+        const wait=created.waitForPreview===true?(box && !ready && !attempted?'?wait=region':'?wait=done'):'';
         const state=await api('/jobs/'+created.id+wait);
         if(state.state==='done') {done=true;return state.result;}
         if(state.state==='canceled') {
@@ -570,8 +585,12 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
           return null;
         }
         if(state.state==='error') throw new Error(state.error);
-        if(box && state.region && !same(state.region)) attempted=true;
-        if(box && !checking && (frame.region || (!attempted && same(state.region)))) {
+        // A view check on a held patch may overlap the next region notice.
+        if(box && state.region && !attempted) {
+          ready=same(state.region);
+          if(!ready) attempted=true;
+        }
+        if(box && !checking && (frame.region || (!attempted && ready))) {
           checking=true;
           refine().catch(()=>{attempted=true;}).finally(()=>{checking=false;});
         }
@@ -580,12 +599,12 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         // A negotiated wait already slept up to 150 ms in the bridge.
         // Older versions ignore the option and need client-side throttling.
         if(wait) continue;
-        const early=box && !attempted && !checking && !paused && canceling!==created.id && earlyPolls++<16;
+        const early=box && !attempted && !ready && !paused && canceling!==created.id && earlyPolls++<16;
         await new Promise(resolve=>setTimeout(resolve,early?50:150));
       }
     } finally {
       jobID=null;canceling=null;
-      if(box && (!done || !current())) clearRegion(frame,preview);
+      if(box && (!done || !current()) && !frame.region?.held) clearRegion(frame,preview);
     }
   }
   function startWorker() {
@@ -593,6 +612,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     settled=false;
     worker=render().catch(e=>{
       failedKey=runningKey;
+      if(desired?.key===runningKey) clearRegion();
       if(adoptingJob) throw e;
       if(!selectionError && currentPage()==='process' && desired?.key===runningKey) {status(e.message || String(e),true);previewHint();}
     }).finally(()=>{
