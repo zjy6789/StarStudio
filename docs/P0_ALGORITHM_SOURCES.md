@@ -181,3 +181,11 @@ Windows 只监控当前测试进程。通过 [PDH](https://learn.microsoft.com/e
 - 保留现有精度、条带上限和顺序。复用正式结果的双请求读法，一块传送时打包下一块。服务端让短读在同一把锁内依次打包，处理作业占用时立即放弃快速图层。客户端核对长度、按行归位，出错或过期时收齐已发出的请求后再释放。稀疏增量涉及原始缓存的复用和退回整图，保留串行。
 - basis-transfer19.json。真实后端、同一份预热结果、Node 24.14 各执行四次 366c0c6 与新读取函数，轮换先后次序，计到读入数组为止，计时后逐层核对 SHA-256。两层 1032→614 ms、单独辉光 477→283 ms，均取中位数。这里包含按块打包，不含 PS 操作。
 - overlap-joint-full19.json，与 stripe-joint-full19.json 比较，控制器到真实 HTTP、模拟 PS 写回且含校验。首次精算写完到双层就绪 1316→922 ms，随后辉光刷新 583→411 ms。末次改动至局部写入 254 ms、全图 3144 ms。与最初的 pair-joint-full19 相比，输入、参数、3 张快速层、末次精算和传输字节数全部相同。无面板、无画布，不能当作可见延迟。
+
+### 正式辉光的临时内存
+
+`945a195` 沿用 [SciPy 轴向相关的整行缓冲](https://github.com/scipy/scipy/blob/v1.18.1/scipy/ndimage/src/ni_filters.c#L76-L122)、[输出数组](https://docs.scipy.org/doc/scipy/reference/generated/scipy.ndimage.gaussian_filter1d.html)、[重叠相加](https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.oaconvolve.html) 和[独立数组的并行约束](https://docs.scipy.org/doc/scipy/tutorial/thread_safety.html)。小核每个工作线程读写一组完整且互不相交的行或列，大核先做有独立存储的对称扩边。末次扩散的输出可直接落在本次选择后生成的临时像素上。不能把相机原片、输入图层或可复用的稀疏颜色表交给覆盖路径。两轴之间仍有同步，结束或中止后再释放内存。外晕比例 100% 时直接计算外层，0% 时只保留内层。
+
+- sparse-glow22-fractions.json。在 6064×4040 RGB16 实拍星点上按默认值缩星 35%，用峰值大于 0.1 估算软阈值支撑。覆盖 0.84% 像素，却触及 6045 列、4037 行。按 σ=12 和 36 的矩形有限支撑向两轴扩张后，分别可影响 91.03% 和 99.99% 的位置。跳过整行或全空图块不太适合这个样本。此统计只看可能影响的范围，不估计人眼可见亮度。
+- glow22-trial-stock / revised。原图中央 4000×2010 RGB，先用默认筛选取得浮点光源，单独进程各三轮正式扩散。r=12、外晕 35%，旧 `3444c83` 和新进程的峰值工作集约 566 / 474 MiB，浮点 SHA-256 相同，耗时中位 528 / 539 ms。按数组尺寸每少一份 RGB float32 就省 92 MiB，24 MP 同样的数组约 280 MiB，后者是容量换算。默认参数不宣称提速。
+- glow22-trial-edge-only。相同预选光源，只看外晕 100%，新旧旧新、旧新新旧交替，中位 561→290 ms。glow22-trial-short 和 bothfft 另测半径 4 与 36，所有对照浮点摘要相同。耗时只包含扩散，不包括缩星、选择、颜色混合、HTTP 或画布。取消与重试由独立测试核对。
