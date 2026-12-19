@@ -928,9 +928,12 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     },
     cloudApplied(doc,layer) {
       // Carry the edited sky back only to the pair that created this copy.
-      if(confirmed?.docID===doc.id && applied.some(r=>r.docID===doc.id && r.copyID===layer.id &&
-         r.sourceID===confirmed.processSource && r.skyID===confirmed.processBackground))
-        confirmed.processBackground=layer.id;
+      if(confirmed && confirmed.docID!==doc.id) return false;
+      const stars=value('processSource'),sky=value('processBackground');
+      if(!applied.some(r=>r.docID===doc.id && r.copyID===layer.id && r.sourceID===stars && r.skyID===sky))
+        return false;
+      if(confirmed) confirmed.processBackground=layer.id;
+      return true;
     },
     previewSourceFor:id=>previewSources.get(id),
     serviceSession(id) {

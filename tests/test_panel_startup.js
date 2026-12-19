@@ -39,6 +39,7 @@ function panel(options={}) {
   const storage={getDataFolder:async()=>({getEntries:async()=>options.fresh?[]:[settings],createFile:async()=>settings}),
     getFileForOpening:async()=>{if(h.fileGate)await h.fileGate;return h.chosenFile;}};
   const processUI={updateActions(){},serviceSession:id=>{h.session=id;},pause:async()=>{calls.pause++;},resume:()=>{calls.resume++;},
+    cloudApplied:(doc,layer)=>doc.id===h.doc.id && layer.id===h.skyCopyID,
     confirmedInputs:id=>id===h.pair?.docID?h.pair:null,previewSourceFor:id=>h.previewSources?.get(id),
     isModalBusy:()=>h.modalBusy,previewDocumentID:()=>h.previewID,previewSourceID:()=>h.previewSource??h.doc.id,pageChanged:()=>{calls.pages++;},
     forgetClosedPreview(){h.previewChecks=(h.previewChecks||0)+1;},
@@ -477,6 +478,16 @@ test('the cloud picker follows a second star output only along the same sky line
   h.doc.layers.unshift(second);h.doc.activeHistoryState.id++;
   h.processOptions.refresh(h.doc,sky,second,[13]);
   assert.equal(h.processOptions.value('backgroundSource'),14);
+  assert.equal(h.calls.uploads,0);
+});
+
+test('an enhanced sky copy can prefill the closed star page without starting image work',async()=>{
+  const h=panel();await h.settle();
+  const sky={id:12,name:'无星'},copy={id:13,name:'背景副本'};
+  h.doc.layers.push(sky,copy);h.doc.activeHistoryState.id++;await h.tick(800);
+  h.get('processBackground').selectedIndex=2;h.skyCopyID=copy.id;
+  h.detailOptions.onApplied(h.doc,copy);h.detailOptions.refresh();
+  assert.equal(h.processOptions.value('processBackground'),copy.id);
   assert.equal(h.calls.uploads,0);
 });
 

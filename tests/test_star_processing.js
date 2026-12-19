@@ -1971,6 +1971,24 @@ test('a repeated application identifies previous copies only for the selected sk
   }
 });
 
+test('a cloud edit after closing the star preview offers a new sky without reopening or uploading',async()=>{
+  const h=processingHarness(),copy={id:52,name:'背景副本'};
+  const apply=h.host.applyStarResult;
+  h.host.applyStarResult=async args=>({...await apply(args),background:copy});
+  h.values.processBackground=12;h.start();await h.flush();
+  await h.emit('processExecute','click');await h.flush();
+  await h.host.app.documents.find(d=>d.id===90).closeWithoutSaving();
+  h.ui.forgetClosedPreview();
+  const count=h.calls.native.length;
+  assert.equal(h.ui.cloudApplied(h.doc,copy),true);
+  assert.equal(h.ui.confirmedInputs(7),null);
+  h.values.processBackground=13;
+  assert.equal(h.ui.cloudApplied(h.doc,copy),false);
+  await h.tick(180);
+  assert.equal(h.calls.native.length,count);
+  assert.equal(h.calls.uploads.length,0);
+});
+
 test('undoing a paired star output recovers its surviving sky without guessing from titles',async()=>{
   const h=processingHarness();
   const apply=h.host.applyStarResult;

@@ -613,7 +613,10 @@ stretchUI=require('./protected-stretch.js').setup({run,api,job,status,report,isB
 prepareUI=require('./linear-preparation.js').setup({run,api,job,status,isBusy:()=>busy,onPrepared:file=>stretchUI.setLastPrepared(file),onOpened:doc=>{photoStages.set(doc.id,'linear');refresh();}});
 backgroundUI=require('./background.js').setup({run,api,job,status,report,selectedLayer,useActive,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
 detailUI=require('./sky-detail.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,refresh,ensureService,
-  onApplied:(doc,layer)=>processUI.cloudApplied(doc,layer)});
+  onApplied:(doc,layer)=>{
+    if(doc.id===docID && processUI.cloudApplied(doc,layer))
+      choose('processBackground',pickerValues.processBackground,layer.id);
+  }});
 frameUI=require('./frame-panel.js').setup({run:action=>run(action,false,true),status,choose,value,workingDocument,isBusy:()=>busy,
   isPreview,refresh:()=>{documentSnapshot=null;syncLayers();},isVisible:()=>panelVisible && currentPage==='stack'});
 stackUI=require('./stack.js').setup({run,api,job,status,onSaved:(file,format)=>prepareUI.setLastMaster(file,format),onLayeredOpened:doc=>{photoStages.set(doc.id,'linear');refresh();documentSnapshot=snapshot();}});
