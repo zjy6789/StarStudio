@@ -457,7 +457,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       }
     }
     glowMode();
-    curvePlot([0,1]);$('processOriginal').checked=false;
+    curvePlot([0,1]);$('processOriginal').checked=false;$('processSplitGlow').checked=false;
   }
   function reset() {defaults();schedule();}
   function preset(name) {
@@ -507,6 +507,11 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       $(id).addEventListener('change',()=>{$(id+'_range').value=$(id).value;parameterChanged();});
       $(id+'_range').addEventListener('input',()=>{$(id).value=$(id+'_range').value;parameterChanged(true);});
       $(id+'_range').addEventListener('pointerup',released);
+    }
+    if(name==='glow') {
+      const split=document.createElement('div');
+      split.innerHTML='<label class="processCompare"><input id="processSplitGlow" type="checkbox">辉光单独成层</label><div class="muted">适用于不透明的 16 位 RGB 黑底滤色星点。</div>';
+      advanced.appendChild(split);
     }
     toggle.addEventListener('click',()=>{
       const opened=!advanced.classList.contains('expanded');
@@ -728,7 +733,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   $('processReset').addEventListener('click',reset);
   $('processNatural').addEventListener('click',()=>preset('reduction'));
   $('processSoft').addEventListener('click',()=>preset('glow'));
-  $('processExecute').addEventListener('click',()=>run(async({target,blend,initialBackground})=>{
+  $('processExecute').addEventListener('click',()=>run(async({target,blend,initialBackground,splitGlow})=>{
     function checkedBackground() {
       const backdrop=background();
       if(selection().key!==target.key || backdrop?.layer.id!==initialBackground?.layer.id || value('processBlend')!==blend)
@@ -736,6 +741,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       return backdrop;
     }
     checkedBackground();
+    if(splitGlow && (blend!=='screen' || target.info.size!==16 || target.info.components!==4 || target.info.starEncoding!=='black'))
+      throw new Error('独立辉光需要 16 位 RGB 黑底星点和滤色模式，请调整输入或取消「辉光单独成层」。');
     let output,result,temporary=false;
     try {
       if(target.enabled) {
@@ -744,8 +751,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
           meta=await native(()=>uploadSource(target,true));
           meta.sourceKey=target.info.sourceKey;
         }
-        result=last?.key===target.key?last.result:await job(starRequest(target));
+        result=splitGlow?await job({...starRequest(target),splitGlow:true}):
+          last?.key===target.key?last.result:await job(starRequest(target));
         temporary=result!==last?.result;
+        if(splitGlow && !result.glowImage) throw new Error('后台没有返回独立辉光，请使用配套版本。');
       }
       const backdrop=checkedBackground();
       const family=related(target.doc,target.layer);
@@ -757,10 +766,10 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       // Writing a separate output changes source history, but not input pixels.
       const revised=selection();
       if(meta) meta.sourceKey=revised.info.sourceKey;
-      if(temporary) {await remove(last?.result.image);last={key:revised.key,sourceKey:revised.info.sourceKey,encoding:target.info.starEncoding,result};temporary=false;}
-      else if(last && target.enabled) {last.key=revised.key;last.sourceKey=revised.info.sourceKey;}
+      if(temporary && !splitGlow) {await remove(last?.result.image);last={key:revised.key,sourceKey:revised.info.sourceKey,encoding:target.info.starEncoding,result};temporary=false;}
+      else if(last?.key===target.key) {last.key=revised.key;last.sourceKey=revised.info.sourceKey;}
       desired=revised;refresh();
-      status('已创建 '+output.name+(backdrop?' 的独立合成组':' 星点层')+'，混合模式与预览一致。已隐藏输入星点和关联的旧结果；其他图层保留原可见性。'+(result?.reconstructedStars?' 重建 '+result.reconstructedStars+' 个星点。':''));
+      status('已创建 '+output.name+(splitGlow?' 和独立辉光层':backdrop?' 的独立合成组':' 星点层')+'。输入图层已保留，可在原文档一次撤销。'+(result?.reconstructedStars?' 重建 '+result.reconstructedStars+' 个星点。':''));
     } finally {
       if(temporary) await remove(result?.image);
     }
@@ -800,6 +809,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     sync(next,old){if(next?.id!==old?.id || next?.history!==old?.history) schedule();},
     async pause(applyStars=false){
       const snapshot=applyStars?{target:selection(),blend:value('processBlend'),initialBackground:background()}:null;
+      if(snapshot) snapshot.splitGlow=snapshot.target.options.glow.enabled && $('processSplitGlow').checked;
       paused=true;clearPending();++compositionVersion;compositionKey=null;
       // The single preview worker may still be awaiting its job ID. Match
       // the exact request by revision and settings, uploads by source alone.

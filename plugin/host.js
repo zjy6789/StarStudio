@@ -918,8 +918,15 @@ async function applyStarResult({doc,source,background,blend,result,meta,preview,
     return layer && layer.id===preview.effect?.id && layer.kind===constants.LayerKind.NORMAL &&
       layer.blendMode===constants.BlendMode.SCREEN && layer.opacity===100 && layer.fillOpacity===100 ? layer : null;
   }
-  const reuse=!!exactLayer();
-  const bands=reuse?null:await readStarResult(result,meta,api,()=>history===undefined || doc.activeHistoryState.id===history);
+  const split=result?.glowImage;
+  if(split && (blend!=='screen' || meta.size!==16 || meta.components!==4 || meta.starEncoding!=='black' ||
+      !await documentBlending()))
+    throw new Error('独立辉光需要常规 RGB 滤色混合。请取消「辉光单独成层」后应用，保留现有色彩设置。');
+  const reuse=!split && !!exactLayer();
+  const current=()=>history===undefined || doc.activeHistoryState.id===history;
+  const bands=reuse?null:await readStarResult(result,meta,api,current);
+  const glowMeta=split?{...meta,components:3}:null;
+  const glowBands=split?await readStarResult({image:split,packed16:true},glowMeta,api,current):null;
   return transaction(doc,'星点加工与合成',async context=>{
     if(history!==undefined && (doc.activeHistoryState.id!==history || !findLayer(doc,source.id) ||
         (background && !findLayer(doc,background.id)))) throw new Error('来源图层已变化，请重新确认。');
@@ -929,13 +936,27 @@ async function applyStarResult({doc,source,background,blend,result,meta,preview,
       await write(doc,result.image,meta,source.name+'_processed',api,report,context,null,bands):await source.duplicate(doc);
     if(layer.allLocked) layer.allLocked=false;
     layer.name=source.name+'_processed';layer.visible=true;setStarBlendMode(layer,blend,doc);
-    let root=layer;
+    let root=layer,copy;
     if(background) {
-      const copy=await background.duplicate(doc);
+      copy=await background.duplicate(doc);
       if(copy.allLocked) copy.allLocked=false;
       copy.name='背景副本';copy.visible=true;copy.blendMode=constants.BlendMode.NORMAL;
       layer.move(copy,constants.ElementPlacement.PLACEBEFORE);
-      root=await doc.createLayerGroup({name:source.name+' · 星点加工合成',fromLayers:[layer,copy],blendMode:constants.BlendMode.NORMAL});
+    }
+    if(copy || split) {
+      const fromLayers=copy?[layer,copy]:[layer];
+      if(split) {
+        layer.opacity=100;
+        if(!copy) layer.blendMode=constants.BlendMode.NORMAL;
+        const light=await write(doc,split,glowMeta,source.name+'_glow',api,report,context,null,glowBands);
+        light.visible=true;light.opacity=100;light.blendMode=constants.BlendMode.SCREEN;
+        light.move(layer,constants.ElementPlacement.PLACEBEFORE);
+        fromLayers.unshift(light);
+      }
+      const blendMode=copy?constants.BlendMode.NORMAL:constants.BlendMode.SCREEN;
+      root=await doc.createLayerGroup({name:source.name+' · 星点加工合成',fromLayers,blendMode});
+      if(!root) throw new Error('无法创建星点加工组，已停止应用。');
+      if(split) root.blendMode=blendMode;
     }
     if(context.isCancelled) throw new Error('用户取消了操作。');
     await archiveLayer(doc,source);

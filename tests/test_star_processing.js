@@ -148,13 +148,28 @@ function processingHarness(setupOverrides={}) {
   };
   harness.finish=(id,state='done')=>{
     const entry=jobs.get(id);entry.state=state;
-    if(state==='done'){entry.result={image:'result'+id,curve:[0,.5,1],reconstructedStars:0};images.add(entry.result.image);}
+    if(state==='done'){entry.result={image:'result'+id,curve:[0,.5,1],reconstructedStars:0};images.add(entry.result.image);
+      if(entry.request.splitGlow)entry.result.glowImage='halo'+id;}
   };
   harness.enableGlow=async()=>{
     harness.emit('processSource','change',11);elements.get('glowEnabled').checked=true;harness.emit('glowEnabled','change');await harness.tick(180);
   };
   return harness;
 }
+
+test('split glow is apply-only and never replaces the combined cached preview',async()=>{
+  const h=processingHarness();
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  const combined=h.calls.jobs[0].result.image;
+  h.elements.get('processSplitGlow').checked=true;
+  assert.equal(h.calls.jobs.length,1);
+  await h.emit('processExecute','click');await h.flush();
+  assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.jobs[1].request.splitGlow,true);
+  assert.equal(h.calls.uploads.length,1);assert.equal(h.calls.applied.length,1);
+  assert.deepEqual(h.calls.deleted,['resultjob2']);assert.ok(h.images.has(combined));
+  assert.ok(h.calls.native.every(call=>!call.result?.glowImage));
+  h.emit('processReset','click');assert.equal(h.elements.get('processSplitGlow').checked,false);
+});
 
 test('reconnecting to another worker forgets old image handles before preview or direct Apply',async()=>{
   for(const apply of [true,false]) {

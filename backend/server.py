@@ -108,6 +108,8 @@ class Store:
             del self.images[key]
             if entry.get('resident'):
                 self.resident_bytes -= entry['data'].nbytes
+            if entry.get('glowImage') in self.images:
+                self.delete(entry['glowImage'])
         self.protection_masks.pop(key, None)
         self.color_models.pop(key, None)
         denoise = self.denoise_models.pop(key, None)
@@ -511,6 +513,13 @@ class Store:
                         mode = 'glow' if request.get("glowBasis") is True else 'reduction'
                         want_basis = request.get(mode+"Basis") is True and encoding == 'black' and scale == 1
                         box = request.get('previewRegion')
+                        split = request.get('splitGlow') is True
+                        if split:
+                            if (encoding != 'black' or scale != 1 or request.get('preview') or want_basis or
+                                    box is not None or pixels.shape[2] != 4 or
+                                    self.processing_cache.get('opaque16') is not pixels):
+                                raise ValueError('独立辉光需要完全不透明的 16 位 RGB 黑底星点。请取消单独输出后重试。')
+                            options['glow_output'] = np.empty((*pixels.shape[:2], 3), 'f4')
                         if want_basis and request.get('packed16') is True and box is not None:
                             try:
                                 patch = preview_region(pixels, box, request['settings'], self.path,
@@ -546,6 +555,13 @@ class Store:
                         curve = curve_values(np.linspace(0, 1, 256), request["settings"].get("curve", {})).tolist()
                         save = self.save_star_result if request.get("resident") is True else self.save
                         job["result"] = {"image": save(output), **details, "curve": curve}
+                        if split:
+                            light = save(options.pop('glow_output'))
+                            self.images[job['result']['image']]['glowImage'] = light
+                            self.images[light]['packed16'] = True
+                            job['result']['glowImage'] = light
+                            if job.get('cancel'):
+                                raise InterruptedError('星点加工已取消')
                         # Keep the canonical output float32. Only the final PS16
                         # transfer may use the same rounding as the UXP writer.
                         if request.get("packed16") is True and encoding in ("black", "gray") and scale == 1:

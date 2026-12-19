@@ -151,6 +151,52 @@ def test_star_u16_matches_full_range_uxp_without_changing_float_pixels(tmp_path,
             store.image_band(image, 'image', y, rows, fmt)
 
 
+@pytest.mark.parametrize('adaptive', [0, 1])
+def test_glow_output_recombines_to_preview_and_releases_both_images(tmp_path, adaptive):
+    store = Store(tmp_path)
+    h, w = 128, 240
+    key = store.create(w, h, 4)
+    store.images[key]['upload16'] = True
+    y, x = np.mgrid[:h, :w]
+    peak = np.exp(-((x-80)**2+(y-51)**2)/14.)
+    raw = np.full((h, w, 4), 65535, '<u2')
+    raw[..., :3] = peak[..., None]*[63500, 46500, 25390]
+    store.upload_band(key, 'image', dict(y=0, rows=h, format='u16'), raw.tobytes())
+    settings = dict(reduction=dict(enabled=True, dim=.6, bright=.75),
+                    glow=dict(enabled=True, adaptive=adaptive, strength=1.2, selection=0, radius=4))
+    req = dict(op='processStars', settings=settings, packed16=True, resident=True, image=key)
+    preview = wait_for_job(store, store.job(req))['result']
+    output = wait_for_job(store, store.job(dict(req, splitGlow=True)))['result']
+    dark, light = output['image'], output['glowImage']
+    assert output['rgb16'] and store.get(light).shape == (h, w, 3)
+    assert store.get(light).max() > 0
+    a = store.get(dark)[..., :3]
+    np.testing.assert_allclose(a+(1-a)*store.get(light), store.get(preview['image'])[..., :3], atol=1e-7)
+    assert len(store.image_band(light, 'image', 0, h, 'u16')) == w*h*6
+    store.delete(dark)
+    assert set(store.images) == {key, preview['image']}
+    store.delete(preview['image'])
+    assert store.resident_bytes == 0
+    np.testing.assert_array_equal(np.rint(store.get(key)*65535), raw)
+
+
+def test_glow_output_rejects_transparency_and_disabled_glow(tmp_path):
+    store = Store(tmp_path)
+    for alpha in [0, 65535]:
+        key = store.create(4, 3, 4)
+        store.images[key]['upload16'] = True
+        raw = np.zeros((3, 4, 4), '<u2')
+        raw[..., 3] = 65535
+        raw[0, 0, 3] = alpha
+        store.upload_band(key, 'image', dict(y=0, rows=3, format='u16'), raw.tobytes())
+        req = dict(op='processStars', image=key, splitGlow=True, packed16=True,
+                   settings=dict(glow=dict(enabled=not alpha)))
+        reply = wait_for_job(store, store.job(req))
+        assert reply['state'] == 'error' and '独立辉光' in reply['error']
+        assert set(store.images) == {key}
+        store.delete(key)
+
+
 def test_native_ps16_upload_roundtrips_every_code_and_rejects_malformed_stripes(tmp_path, monkeypatch):
     from backend import star_processing
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)

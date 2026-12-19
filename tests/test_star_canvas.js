@@ -2,6 +2,39 @@ const assert=require('node:assert/strict');
 const test=require('node:test');
 const setup=require('./star_canvas_host.js');
 
+test('editable glow and reduced stars form one undoable output with or without a background',async()=>{
+  for(const paired of [false,true]) {
+    const h=setup(),doc=h.source;
+    h.original.visible=true;h.backdrop.visible=true;
+    const result={...h.result,glowImage:'halo',packed16:true,rgb16:true};
+    const meta={...h.meta,starEncoding:'black'};
+    const api=async path=>{
+      assert.match(path,/^\/images\/(processed|halo)\?/);
+      assert.ok(path.endsWith(path.includes('/halo?')?'format=u16':'format=rgb16'));
+      return new Uint16Array(doc.width*doc.height*3).fill(path.includes('/halo?')?1000:4000).buffer;
+    };
+    const {layer,root}=await h.host.applyStarResult({doc,source:h.original,background:paired?h.backdrop:null,
+      result,meta,blend:'screen',history:1},api,()=>{});
+    assert.equal(root.layers.length,paired?3:2);assert.equal(root.layers[1],layer);
+    assert.equal(root.blendMode,paired?'normal':'screen');
+    assert.equal(root.layers[0].name,'stars_glow');assert.equal(root.layers[0].blendMode,'screen');
+    assert.equal(root.layers[0].opacity,100);assert.equal(layer.opacity,100);
+    assert.equal(h.writes[1].imageData.raw[0],1000);assert.equal(h.writes[0].imageData.raw[0],4000);
+    assert.equal(h.writes[1].imageData.options.components,3);
+    assert.equal(h.history.length,1);assert.equal(h.visible(h.original.id),false);
+    assert.equal(h.visible(h.backdrop.id),!paired);
+    assert.equal(h.operations.at(-1),'commit');
+  }
+});
+
+test('split output declines nonstandard gamma before modifying the project',async()=>{
+  const h=setup();
+  h.action.batchPlay=async()=>[{colorSettings:{RGBBlendGamma:true}}];
+  await assert.rejects(h.host.applyStarResult({doc:h.source,source:h.original,blend:'screen',
+    result:{...h.result,glowImage:'halo'},meta:{...h.meta,starEncoding:'black'}},h.api,()=>{}),/独立辉光/);
+  assert.equal(h.history.length,0);assert.equal(h.writes.length,0);
+});
+
 test('original preview opens at source resolution with native stars/background and embedded ICC',async()=>{
   const h=setup(32),sourceLayers=h.source.layers.slice();
   const state=await h.host.canvasStarPreview(null,null,h.meta,h.background,'linearDodge',h.api,()=>{});

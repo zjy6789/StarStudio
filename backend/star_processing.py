@@ -918,7 +918,7 @@ def preview_region(image, box, settings, workdir, cache, canceled):
 
 
 def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, cache=None, encoding="black",
-                  canceled=lambda: False, *, _display=False, _blend_box=None):
+                  canceled=lambda: False, *, _display=False, _blend_box=None, glow_output=None):
     check_cancel(canceled)
     settings = normalize_settings(settings)
     if encoding not in ('black', 'gray', 'signed'):
@@ -947,6 +947,8 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
     if not np.isfinite(scale) or not 0 < scale <= 1:
         raise ValueError('无效预览比例。')
     glow = settings.get('glow', {})
+    if glow_output is not None and not glow:
+        raise ValueError('请先启用亮星辉光，再输出独立辉光图层。')
     if glow.get('adaptive') and not _display:
         if cache is None:
             cache = {}
@@ -1050,7 +1052,14 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             details['detectedStars'] = (cache['catalog'] or {}).get('count', 0)
             if cache.get('glow_selection', {}).get('key') == key[0]:
                 details['selectedStars'] = cache['glow_selection']['count']
-        apply_glow(rgb, halo, strength, canceled)
+        if glow_output is None:
+            apply_glow(rgb, halo, strength, canceled)
+        else:
+            # Screening the same response over black produces an editable
+            # layer. Keep the unlit stars and the cached halo untouched.
+            glow_output.fill(0)
+            apply_glow(glow_output, halo, strength, canceled)
+            np.clip(glow_output, 0, 1, out=glow_output)
     progress(.95)
     check_cancel(canceled)
     np.clip(rgb, 0, 1, out=rgb)
