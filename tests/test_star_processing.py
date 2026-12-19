@@ -365,6 +365,26 @@ def test_invisible_rgb_does_not_generate_glow(tmp_path):
     np.testing.assert_array_equal(result, image)
 
 
+def test_curve_and_star_color_use_bounded_rows_with_the_same_float_pixels(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    image = np.random.default_rng(18).random((497, 719, 3), dtype=np.float32)
+    image[::37] = 0
+    image.setflags(write=False)
+    curve = dict(enabled=True, exposure=.32, shadows=.20, midtones=.52, highlights=.84)
+    color = dict(enabled=True, saturation=1.51, protect=.85)
+    lum = luminance(image)
+    gain = np.divide(curve_values(lum, curve), lum, out=np.ones_like(lum), where=lum > 1e-12)
+    expected = stars.adjust_color(stars.bounded_color(image*gain[..., None]), 1.51, .85)
+    np.clip(expected, 0, 1, out=expected)
+    for name in ('bounded_color', 'adjust_color'):
+        def limited(pixels, *args, apply=getattr(stars, name)):
+            assert pixels.shape[0]*pixels.shape[1] <= 131072
+            return apply(pixels, *args)
+        monkeypatch.setattr(stars, name, limited)
+    actual, _ = process_stars(image, {'curve': curve, 'color': color}, tmp_path)
+    np.testing.assert_array_equal(actual.view('u4'), expected.view('u4'))
+
+
 def test_saturation_luminance_and_gamut(tmp_path):
     image = np.array([[[.1, .3, .8, .42]]], dtype=np.float32)
     neutral, _ = process_stars(image, {'color': dict(enabled=True, saturation=0, protect=1)}, tmp_path)

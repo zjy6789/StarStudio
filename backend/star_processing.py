@@ -77,14 +77,17 @@ def adjust_color(rgb, saturation, protect):
     return lum+delta*np.minimum(1, np.min(allowance, axis=2, keepdims=True))
 
 
-def curve_values(values, curve):
-    if not curve.get('enabled'):
-        return values
+def _curve_transform(curve):
     from scipy.interpolate import PchipInterpolator
     curve = normalize_tool('curve', curve)
     anchors = [0, curve['shadows'], curve['midtones'], curve['highlights'], 1]
-    exposure = curve['exposure']
-    return PchipInterpolator([0, .25, .5, .75, 1], anchors)(np.clip(values*2**exposure, 0, 1)).astype(np.float32)
+    exposure = 2**curve['exposure']
+    mapping = PchipInterpolator([0, .25, .5, .75, 1], anchors)
+    return lambda values: mapping(np.clip(values*exposure, 0, 1)).astype(np.float32)
+
+
+def curve_values(values, curve):
+    return _curve_transform(curve)(values) if curve.get('enabled') else values
 
 
 def round_stars(rgb, options, workdir, scale, cache=None, canceled=lambda: False):
@@ -1060,14 +1063,19 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
     check_cancel(canceled)
     curve = settings.get('curve', {})
     if curve.get('enabled'):
-        lum = luminance(rgb)
-        target = curve_values(lum, curve)
-        rgb = bounded_color(rgb*np.divide(target, lum, out=np.ones_like(lum), where=lum > 1e-12)[..., None])
+        transform = _curve_transform(curve)
+        def apply_curve(area):
+            lum = luminance(rgb[area])
+            gain = np.divide(transform(lum), lum, out=np.ones_like(lum), where=lum > 1e-12)
+            rgb[area] = bounded_color(rgb[area]*gain[..., None])
+        _pixel_blocks(rgb.shape, 131072, apply_curve, canceled)
     progress(.55)
     check_cancel(canceled)
     color = settings.get('color', {})
     if color.get('enabled') and n == 3:
-        rgb = adjust_color(rgb, color['saturation'], color['protect'])
+        def apply_color(area):
+            rgb[area] = adjust_color(rgb[area], color['saturation'], color['protect'])
+        _pixel_blocks(rgb.shape, 131072, apply_color, canceled)
     progress(.7)
     check_cancel(canceled)
     if glow.get('enabled'):
