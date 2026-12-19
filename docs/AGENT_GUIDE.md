@@ -1,10 +1,10 @@
 # Star Studio 离线调用指南
 
-面向在 Windows 上运行项目源码的 Agent 和开发者。当前是 P0 开发接口，日用面板和安装包无需改动。可用能力以当前检出的 info 为准。只读检查、测时和缩星对照不需要打开 Photoshop、登录、令牌或启动后台。
+面向 Windows 项目源码和独立试用包。可用能力以当前版本的 info 为准。离线处理不需要打开 Photoshop、登录、令牌或启动后台。
 
 ## 首次使用
 
-在项目根目录，使用独立的 Python 3.12 x64 环境。已有 .venv 时先运行 doctor，缺少环境才按 [源码说明](../README.md) 创建。不要用公共环境给项目装依赖。
+独立试用包解压后即可在该目录运行下面的命令，免装 Python。使用项目源码时，在项目根目录使用独立的 Python 3.12 x64 环境。已有 .venv 时先运行 doctor，缺少环境才按源码根目录 README.md 创建。不要用公共环境给项目装依赖。
 
 ~~~powershell
 .\starstudio.cmd info --parameters --json
@@ -17,6 +17,15 @@
 - 查看 files[].starInputIssues、compatibilityIssues 和 captureRange。尺寸、方向、颜色配置、曝光、时段不同，先按拍摄意图分组。格式检查无法判断照片内容。RAW 只能检查，不能直接作为已分离星点层。
 
 ## 最小工作流
+
+已有 16 位分离图层时，先分别处理星点和无星背景。以下两条命令互不依赖。用新的输出目录，正式运行前可加 --dry-run。无 ICC 时仅在确认输入的情况下显式使用 --allow-untagged。
+
+~~~powershell
+.\starstudio.cmd process ".\星点.tif" --encoding black --strength .35 --glow 1 --glow-radius 12 --selection .78 --glow-color 1.2 --output ".\星点结果" --json
+.\starstudio.cmd enhance ".\无星底图.tif" --source ".\starless_result.tif" --strength .35 --output ".\云气结果" --json
+~~~
+
+灰底线性光星点要用 --encoding gray。--split-glow 会将辉光单独输出。按报告 glowBlend 在星点上方合成，再按编码把整组叠回无星底图。增强报告中的 alignment 记录可靠区域数和像素残差，不能只看进程是否成功。请核对原像素局部，遇到不确定的配准不要继续混合。
 
 以下示例假设已取得一张真正的黑底星点 RGB16 TIFF，完整嵌入 RGB 配置文件，无透明或压缩。星点应由上游正常的分离流程产生。不要把无星底图、灰底差值、负星点、含星原图或尚未显影的素材声明成 black。禁止为了命令成功擅自裁切高光、去除透明或猜测色彩空间。
 
@@ -46,4 +55,4 @@ version-comparison.tif 上排是基准、下排是新结果，每列同一强度
 - stdout 只解析 --json 的单个对象。进度在 stderr。PowerShell 的 $LASTEXITCODE 非零或 ok 为 false 时停止下游操作。详见 [命令、参数与错误](CLI_REFERENCE.md)。
 - Agent 调用优先直接向项目 .venv\Scripts\python.exe 传递参数数组，入口为 tools\starstudio.py。不要把用户文件名拼入可执行的命令文本。中文路径与空格可原样作为单独参数。
 - 不请求外部服务，不覆盖输入，不开启 Photoshop，不发送按键。执行中可用 Ctrl+C。中断、参数错误或空间不足后先检查报告和输出目录，再决定是否重试。强行结束进程后可能残留临时目录，先确认来源和没有运行中的任务。
-- 当前没有 run、stack、separate、ps 等 CLI 指令，也没有工程写回、常驻任务、远程取消或断点续跑。尚不接收工作流 JSON。不可从其他版本的路线图推测支持能力。需要 Photoshop 验证的画布性能、混合与撤销独立记录在 [原生实验](P0_NATIVE_PREVIEW.md)。
+- 当前没有 run、stack、separate、ps 等 CLI 指令，也没有工程写回、常驻任务、远程取消或断点续跑。尚不接收工作流 JSON。不可从其他版本的路线图推测支持能力。需要 Photoshop 验证的画布性能、混合与撤销独立记录在源码的 docs/P0_NATIVE_PREVIEW.md。

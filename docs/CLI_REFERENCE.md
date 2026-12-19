@@ -6,6 +6,8 @@
 | --- | --- |
 | info | --parameters 列出面板和后台共用的星点参数定义，含默认值、最小最大值、建议步长和单位 |
 | doctor | 报告 Python、虚拟环境、数值与读取库版本、可选引擎的发现状态。不会执行引擎或启动后台 |
+| process TIFF --encoding black 或 gray --output NEW_DIR | RGB16 星点加工，--strength 0..1 默认 0.35，--split-glow 可拆分辉光 |
+| enhance TIFF --source TIFF --output NEW_DIR | RGB16 无星底图 + 外部无星参考图。--strength 0..1 默认 0.35，--aligned-only 只检查原位置 |
 | inspect PATH | 单个 RAW、TIFF 或一层目录，自然排序。返回文件名、几何、位深、曝光、拍摄时间、ICC 信息和不兼容项。缺失元数据为 null。目录只列支持的扩展名 |
 | benchmark TIFF --encoding black | 默认中央原像素裁切。--crop X Y W H 和 --full 二选一。--second TIFF 可指定不同内容、相同几何及 ICC 的第二图 |
 | compare TIFF --encoding black --output NEW_DIR | 全图依次计算 1–12 档，--strengths 数值列表默认为 0.15 0.35 0.55。--crop 只选对照区域。可加 --baseline OLD_DIR 做全图版本回归 |
@@ -13,6 +15,10 @@
 参数可放在对应子命令后。单独调用 --help 或命令 --help 发现实际支持项。每个输入和路径独立传参。入口脚本不切换工作目录。
 
 ## 输入和参数
+
+process 和 enhance 使用单页未压缩、无透明度的 RGB16 TIFF。默认要求底图嵌入 RGB ICC，缺失时须显式传 --allow-untagged，无效 ICC 仍拒绝。enhance 只取参考图相对明暗，可接受参考图无 ICC。配准不可靠时返回 INPUT。dry-run 不验证像素配准。输出 enhanced.tif 沿用底图配置。
+
+process 使用面板初值。--dim 默认 0.6，--bright 默认 0.75，控制暗星保留和亮星保护，均为 0..1。提供 --glow 后使用自适应筛选，--selection 0..1 默认 0.78，越大选中越少。--glow-color 0..2 默认 1，分别对应白光、原星色和增强星色。--split-glow 需要 --glow，输出 stars.tif 与 glow.tif，报告给出组内辉光混合模式 glowBlend。只做辉光用 --strength 0。compare 和 benchmark 保留旧版对照默认值，如需同样参数应显式传入上述选项并启用 --full 或使用 compare。
 
 benchmark 和 compare 只处理单页、已显影、方向为 1、无额外通道、无透明、可直接映射的连续无压缩、像素交错 RGB16 星点 TIFF。要求有效的嵌入 RGB ICC、不含 Photoshop 图层数据或子图，最大边长 65536，总像素不超过 2.5 亿。必须主动声明黑底编码。程序不会据亮度替你判断文件语义。RAW、原始含星图、无星图、浮点与灰底修正层不走此输入。
 
@@ -29,7 +35,7 @@ benchmark 和 compare 只处理单页、已显影、方向为 1、无额外通�
 
 ## 输出和复核
 
-所有正常返回包含 schemaVersion、cliVersion、coreVersion、starCoreSha256、parameterVersion、requestId、ok、outputs、warnings、timings、cache、error 和 nextActions。coreVersion 沿用源码面板清单。starCoreSha256 对当前星点算法文件、参数校验和参数定义按顺序计算，不能代替完整 Git 提交号与环境记录。--progress 每行包含 requestId、unit、done、total，单位为处理行数。
+所有正常返回包含 schemaVersion、cliVersion、coreVersion、starCoreSha256、parameterVersion、requestId、ok、outputs、warnings、timings、cache、error 和 nextActions。coreVersion 沿用源码面板清单。starCoreSha256 只标识星点算法及参数文件，完整版本以 Git 提交号或包内 BUILD.txt 为准。--progress 每行包含 requestId、unit、done、total，云气增强单位为百分比，星点加工单位为处理行数。
 
 - benchmark 的 cold、repeat、strength、radius、newSource 分别为首次计算、相同参数、改强度至 0.7、再换半径、再换输入。未指定 --second 时换用同文件的独立来源键。hits 是实际复用中间数组的分带数。每带开始时重新建立缓存。benchmark 不写照片。
 - compare 输出目录必须全新。先在同级临时目录生成，完成并核对输入未变后发布。outputs 中的名称相对 --output。v01.tif 等为独立全图，v01-crop.tif 等为等比例原像素裁切。original-crop.tif 是原星点局部，comparison.tif 从左到右排列原图和候选。

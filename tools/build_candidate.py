@@ -88,6 +88,8 @@ def main():
         compile_cs('BridgeLauncher.cs', stage/'tools/StarStudioLauncher.exe')
         licenses(stage, args.sources)
         shutil.copy2(ROOT/'docs/CANDIDATE.md', stage/'使用说明.md')
+        for guide in ('AGENT_GUIDE.md', 'CLI_REFERENCE.md'):
+            shutil.copy2(ROOT/'docs'/guide, stage/guide)
         cli = '@echo off\nchcp 65001 >nul\n"%~dp0runtime\\StarStudioBridge.exe" '
         (stage/'starstudio.cmd').write_text(
             '@echo off\nchcp 65001 >nul\nif "%~1"=="" (\n"%~dp0runtime\\StarStudioBridge.exe" --help\n) else (\n'
