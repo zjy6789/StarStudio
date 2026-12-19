@@ -801,12 +801,12 @@ def _adaptive_selection(image, glow, key, cache, canceled, cataloging=None):
         check_cancel(canceled)
     if 'catalog' not in cache:
         if cataloging:
-            cataloging(True)
+            cataloging(0)
         try:
-            cache['catalog'] = detect(image, color_count(image), check)
+            cache['catalog'] = detect(image, color_count(image), check, progress=cataloging)
         finally:
             if cataloging:
-                cataloging(False)
+                cataloging()
     catalog = cache['catalog']
     if catalog is None:
         step = max(1, 262144//image.shape[1])

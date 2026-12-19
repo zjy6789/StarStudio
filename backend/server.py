@@ -611,14 +611,18 @@ class Store:
                         processing_source(self.processing_cache, request["image"], scale, encoding)
                         options = {"encoding": encoding} if encoding != "black" else {}
                         options["canceled"] = lambda: job.get("cancel", False)
-                        if request.get("waitForPreview") is True:
-                            def cataloging(active):
-                                if active:
-                                    job.update(cataloging=True, message='正在识别星点，可继续调节…')
-                                else:
-                                    job.pop('cataloging', None)
-                                    job['message'] = '正在加工星点…'
-                            options["cataloging"] = cataloging
+                        def cataloging(done=None, total=0, crowded=False):
+                            if done is None:
+                                job.pop('cataloging', None)
+                                job['message'] = '正在加工星点…'
+                                return
+                            title = '正在识别密集星点' if crowded else '正在识别星点'
+                            if total:
+                                title += f' · {done}/{total} 块'
+                                # The remaining catalog work and full render follow.
+                                progress(max(job['progress'], .2*done/total))
+                            job.update(cataloging=True, message=title)
+                        options["cataloging"] = cataloging
                         purpose = "star-source" if encoding == "signed" and self.images[request["image"]]["purpose"] == "star-source" else "image"
                         pixels = self.get(request["image"], purpose)
                         if encoding in ('black', 'gray') and self.images[request["image"]].get('opaque16'):

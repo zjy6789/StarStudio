@@ -215,8 +215,10 @@ def test_preview_reports_only_reusable_star_catalog_work(tmp_path, monkeypatch, 
     starts = []
     scanning, scanned, resume, finish = (threading.Event() for _ in range(4))
 
-    def scan(image, channels, check):
+    def scan(image, channels, check, progress=None):
         starts.append(1)
+        if progress:
+            progress(5, 21, True)
         scanning.set()
         assert resume.wait(5)
         check()
@@ -234,10 +236,13 @@ def test_preview_reports_only_reusable_star_catalog_work(tmp_path, monkeypatch, 
     try:
         assert scanning.wait(5)
         assert store.status(first, None).get('cataloging')
+        assert '5/21' in store.status(first, None)['message']
+        assert '密集' in store.status(first, None)['message']
         if stop == 'after':
             resume.set()
             assert scanned.wait(5)
             assert not store.status(first, None).get('cataloging')
+            assert '5/21' not in store.status(first, None)['message']
         store.signal_job(first, cancel=True)
     finally:
         resume.set()
@@ -1473,7 +1478,7 @@ def test_canceled_running_processing_discards_result(tmp_path, monkeypatch):
     store = Store(tmp_path)
     key = store.save(np.full((8, 12, 3), .2, dtype=np.float32))
     started, finish = threading.Event(), threading.Event()
-    def process(image, settings, workdir, scale, progress, cache, canceled):
+    def process(image, settings, workdir, scale, progress, cache, canceled, **kwargs):
         started.set()
         assert finish.wait(3)
         return image.copy(), {"reconstructedStars": 0}
@@ -1577,7 +1582,7 @@ def test_processing_cache_tracks_one_source_and_releases_deleted_input(tmp_path,
     store = Store(tmp_path)
     inputs = [store.save(np.full((8, 12, 3), value, dtype=np.float32)) for value in (.2, .4)]
     prior = []
-    def process(image, settings, workdir, scale, progress, cache, canceled):
+    def process(image, settings, workdir, scale, progress, cache, canceled, **kwargs):
         prior.append(cache.get("glow"))
         cache["glow"] = {"halo": image.copy()}
         return image.copy(), {"reconstructedStars": 0}

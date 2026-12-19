@@ -233,6 +233,18 @@ def test_crowded_glow_recovers_across_the_boundary_and_keeps_an_isolated_faint_s
     np.testing.assert_array_equal(light, before)
 
 
+@pytest.mark.parametrize('workers', [1, 2])
+def test_catalog_progress_counts_finished_and_empty_tiles_including_parallel_tail(workers):
+    light = np.zeros((80, 400), 'f4')
+    light[20:26, 22:28] = .6
+    light[26:32, 234:240] = .7
+    events = []
+    objects, _ = _extract(light, .012, lambda: None, size=100, workers=workers,
+                          progress=lambda *args: events.append(args))
+    assert len(objects) == 2
+    assert events == [(n, 4, False) for n in range(5)]
+
+
 def test_catalog_checks_the_densest_tile_first_and_does_not_retry_unrelated_errors(monkeypatch):
     import sep
     light = np.zeros((96, 288), 'f4')

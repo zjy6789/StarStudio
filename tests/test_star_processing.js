@@ -125,7 +125,8 @@ function processingHarness(setupOverrides={}) {
       const entry=jobs.get(path.slice(6).split('?')[0]);assert.ok(entry,path);
       if(method==='DELETE'){entry.cancel=true;if(!harness.cancelDelayed && !['done','error'].includes(entry.state))entry.state='canceled';return entry;}
       const gate=harness.pollGate;harness.pollGate=null;if(gate)await gate.promise;
-      return {state:entry.state,progress:entry.progress,result:entry.result,error:entry.error,region:entry.region,cataloging:entry.cataloging};
+      return {state:entry.state,progress:entry.progress,result:entry.result,error:entry.error,region:entry.region,
+        cataloging:entry.cataloging,message:entry.message};
     }
     if((path.startsWith('/images/') || path.startsWith('/star-sources/')) && method==='DELETE') {
       const key=path.split('/')[2];
@@ -428,6 +429,24 @@ test('a first star catalog survives same-source edits, then only the latest sett
   h.finish('job2');await h.tick(150);
   assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
   assert.equal(h.calls.native.some(call=>call.result?.image==='resultjob1'),false);
+});
+
+test('detected tile counts keep advancing through slider edits and Apply, and clear on the final frame',async()=>{
+  const h=processingHarness();await h.enableGlow();
+  const first=h.jobs.get('job1');first.cataloging=true;first.message='正在识别星点 · 3/21 块';
+  const hint=()=>h.elements.get('processPreviewHint').textContent;
+  await h.tick(150);assert.match(hint(),/3\/21/);
+  h.emit('process_glow_strength_range','input',1.75);
+  first.message='正在识别星点 · 5/21 块';await h.tick(150);
+  assert.match(hint(),/5\/21/);assert.match(h.calls.status.at(-1).message,/5\/21/);
+  const applying=h.emit('processExecute','click');await h.flush();
+  first.message='正在识别星点 · 8/21 块';await h.tick(150);
+  assert.match(h.calls.status.at(-1).message,/8\/21/);
+  first.cataloging=false;await h.tick(150);
+  assert.doesNotMatch(h.calls.status.at(-1).message,/\/21/);
+  await h.tick(150);await applying;
+  assert.doesNotMatch(hint(),/识别星点|\/21/);
+  assert.equal(h.calls.outputs.length,1);
 });
 
 test('Apply after a slider edit keeps the first catalog but never writes its outdated render',async()=>{

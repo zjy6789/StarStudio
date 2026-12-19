@@ -68,6 +68,7 @@ def _tiles(mono, threshold, size, workers, check, crowded):
             y, x, top, left = bounds
             field = np.ascontiguousarray(mono[top:y+size+48, left:x+size+48])
             if field.max() <= threshold:
+                yield bounds, ((), None)
                 continue
             if pool is None:
                 yield bounds, _tile(field, threshold, crowded)
@@ -84,9 +85,9 @@ def _tiles(mono, threshold, size, workers, check, crowded):
             pool.shutdown(wait=True, cancel_futures=True)
 
 
-def _extract(mono, threshold, check, size=512, *, workers=1):
+def _extract(mono, threshold, check, size=512, *, workers=1, progress=None):
     try:
-        return _catalog_tiles(mono, threshold, check, size, workers, crowded=False)
+        return _catalog_tiles(mono, threshold, check, size, workers, crowded=False, progress=progress)
     except Exception as error:
         # SEP 1.4.1 exposes both limits as plain Exception. Retry the whole
         # field once so neighbouring tiles use the same detection rule, with
@@ -94,15 +95,21 @@ def _extract(mono, threshold, check, size=512, *, workers=1):
         if not str(error).startswith(('object deblending overflow:', 'internal pixel buffer full:')):
             raise
     check()
-    return _catalog_tiles(mono, threshold, check, size, workers, crowded=True)
+    return _catalog_tiles(mono, threshold, check, size, workers, crowded=True, progress=progress)
 
 
-def _catalog_tiles(mono, threshold, check, size, workers, crowded):
+def _catalog_tiles(mono, threshold, check, size, workers, crowded, progress):
     """Label tile interiors only. Match deblended objects by their global peak."""
     h, w = mono.shape
     labels = np.zeros((h, w), 'i4')
     parts, keys = [], []
-    for (y, x, top, left), (objects, local) in _tiles(mono, threshold, size, workers, check, crowded):
+    tiles = _tiles(mono, threshold, size, workers, check, crowded)
+    total = len(range(0, h, size))*len(range(0, w, size))
+    if progress:
+        progress(0, total, crowded)
+    for done, ((y, x, top, left), (objects, local)) in enumerate(tiles, 1):
+        if progress:
+            progress(done, total, crowded)
         if not len(objects):
             continue
         objects['xpeak'] += left
@@ -130,7 +137,7 @@ def _catalog_tiles(mono, threshold, check, size, workers, crowded):
     return np.concatenate(parts)[order], labels
 
 
-def detect(image, channels, check):
+def detect(image, channels, check, progress=None):
     # Work on visible, positive signal. Never subtract the sky from the photo.
     h, w = image.shape[:2]
     mono = np.empty((h, w), 'f4')
@@ -157,7 +164,7 @@ def detect(image, channels, check):
     workers = _worker_count(mono.size, sample, threshold)
     if workers > 1:
         try:
-            objects, labels = _extract(mono, threshold, check, workers=workers)
+            objects, labels = _extract(mono, threshold, check, workers=workers, progress=progress)
         except InterruptedError:
             raise
         except (BrokenProcessPool, OSError):
@@ -165,7 +172,7 @@ def detect(image, channels, check):
             check()
             workers = 1
     if workers == 1:
-        objects, labels = _extract(mono, threshold, check)
+        objects, labels = _extract(mono, threshold, check, progress=progress)
     check()
     count = len(objects)
     if not count:

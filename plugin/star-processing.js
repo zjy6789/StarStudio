@@ -293,7 +293,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if(displayed.composition!==compositionKey) message='正在更新背景与混合；当前仍为上次完成画面。';
     else if($('processOriginal').checked) message='正在查看'+originalName+'：仅绕过星点加工，背景、混合与预览文档保持不变。此勾选只比较，不改变执行参数。';
     else if(!desired.enabled) message='未启用加工，当前显示'+originalName+'。';
-    else if(needsCatalog(desired)) message='正在识别星点，完成后使用最新参数。';
+    else if(needsCatalog(desired)) message=catalogSource.message+'，完成后使用最新参数。';
     else if(desired.selectionOnly) message=displayed.key===desired.key?'仅显示将产生辉光的星点。取消勾选可返回合成预览。':'正在更新筛选结果…';
     else if(displayed.key===desired.key) message='全分辨率预览已更新，与当前参数一致。'+(usableBasis(desired,basisKey(desired))?
         (previewState.basis.mode==='joint' && desired.options.glow.enabled?' 缩星与辉光':previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
@@ -778,11 +778,14 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         if(state.state==='error') throw new Error(state.error);
         // Detection depends on the uploaded layer, not the sliders. As soon as
         // that cache is complete, stop the obsolete render and run the latest.
-        if(!canceling && !!catalogSource!==!!state.cataloging) {
-          catalogSource=state.cataloging?target.info:null;
+        const scan=state.cataloging?(state.message || '正在识别星点'):null;
+        if(!canceling && (catalogSource?.message || null)!==scan) {
+          catalogSource=scan?{...target.info,message:scan}:null;
           const next=paused?applyTarget:desired;
           if(!adoptingJob && next?.key!==key) cancel(false,next);
-          if(!paused) previewHint();
+          if(needsCatalog(next)) {report(state.progress);status(scan);}
+          else if(next && (paused || next.key!==key)) status('正在按最新参数加工星点…');
+          if(!paused || applyTarget) previewHint();
         }
         // A view check on a held patch may overlap the next region notice.
         if(box && state.region && !attempted) {
@@ -793,8 +796,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
           checking=true;
           refine().catch(()=>{attempted=true;}).finally(()=>{checking=false;});
         }
-        if(adoptingJob) report(state.progress);
-        else if(!paused && !selectionError && currentPage()==='process' && desired?.key===key) {report(state.progress);status(state.message || '正在更新全分辨率预览…');}
+        if(!scan && adoptingJob) report(state.progress);
+        else if(!scan && !paused && !selectionError && currentPage()==='process' && desired?.key===key) {report(state.progress);status(state.message || '正在更新全分辨率预览…');}
         // A negotiated wait already slept up to 150 ms in the bridge.
         // Older versions ignore the option and need client-side throttling.
         if(wait) continue;
