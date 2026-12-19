@@ -385,6 +385,19 @@ test('Siril accepts a protection selection, but refuses to spill through a maske
   assert.ok(h.deleted.includes('/images/protection'));
 });
 
+test('only a current intact cloud preview can switch with its source star preview',async()=>{
+  const h=harness(false);await h.send('detailChoose');
+  const tab=h.app.activeDocument,other=h.document('Other');
+  assert.equal(h.ui.ownsPreview(tab,h.source),true);
+  assert.equal(h.ui.ownsPreview(other,h.source),false);
+  assert.equal(h.ui.ownsPreview(tab,other),false);
+  h.source.activeHistoryState.id++;
+  assert.equal(h.ui.ownsPreview(tab,h.source),false);
+  h.source.activeHistoryState.id--;
+  tab.layers[1].layers[0].visible=false;
+  assert.equal(h.ui.ownsPreview(tab,h.source),false);
+});
+
 test('an eye toggle inside a detail group without history protects the modified preview',async()=>{
   const h=harness();await h.send('detailChoose');
   const tab=h.app.activeDocument;

@@ -362,6 +362,8 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     }
   });
   return {updateActions,isDetachedPreview:id=>detached.has(id),
+    ownsPreview:(tab,doc)=>!!tab && preview?.tabID===tab.id && preview.input.docID===doc.id &&
+      !adjusting && owned(preview) && current(preview.input),
     previewDocumentID:()=>preview?.tabID ?? null,previewSourceID:()=>preview?.input.docID};
 }
 module.exports={setup};

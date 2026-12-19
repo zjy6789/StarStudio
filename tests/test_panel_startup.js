@@ -39,6 +39,7 @@ function panel(options={}) {
   const storage={getDataFolder:async()=>({getEntries:async()=>options.fresh?[]:[settings],createFile:async()=>settings}),
     getFileForOpening:async()=>{if(h.fileGate)await h.fileGate;return h.chosenFile;}};
   const processUI={updateActions(){},serviceSession:id=>{h.session=id;},pause:async()=>{calls.pause++;},resume:()=>{calls.resume++;},
+    ownsPreview:(tab,doc)=>tab?.id===h.previewID && doc.id===(h.previewSource??h.doc.id) && !tab.changed,
     cloudApplied:(doc,layer)=>doc.id===h.doc.id && layer.id===h.skyCopyID,
     confirmedInputs:id=>id===h.pair?.docID?h.pair:null,previewSourceFor:id=>h.previewSources?.get(id),
     isModalBusy:()=>h.modalBusy,previewDocumentID:()=>h.previewID,previewSourceID:()=>h.previewSource??h.doc.id,pageChanged:()=>{calls.pages++;},
@@ -77,6 +78,7 @@ function panel(options={}) {
       if(name==='./background.js')return {setup:options=>{h.backgroundOptions=options;return {updateActions(){},sync(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.backgroundPreviewID};}};
       if(name==='./sky-detail.js')return {setup:options=>{h.detailOptions=options;return {
         isDetachedPreview:id=>h.detachedCloud===id,
+        ownsPreview:(tab,doc)=>tab?.id===h.detailPreviewID && doc.id===h.doc.id && !tab.changed,
         updateActions(){h.detailChecks=(h.detailChecks||0)+1;},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.detailPreviewID};}};
       if(name==='./protected-stretch.js')return {setup:options=>{h.stretchOptions=options;return {updateActions(){},previewSourceID:()=>h.doc.id,previewDocumentID:()=>h.stretchPreviewID,setLastPrepared:file=>{h.lastPrepared=file;}};}};
       if(name==='./star-processing.js')return {setup:options=>{processSetups++;h.processOptions=options;return processUI;}};
@@ -131,12 +133,66 @@ test('ongoing stack cancellation remains visible while a running read finishes',
   await pending;
 });
 
+test('explicit star and cloud tab clicks show the existing matching canvas without taking focus from the source',async()=>{
+  const h=panel();await h.settle();
+  const stars={id:h.previewID=90,zoom:200},cloud={id:h.detailPreviewID=91,zoom:50};
+  h.host.app.documents.push(stars,cloud);
+  h.host.app.activeDocument=cloud;
+  for(const page of ['processTab','backgroundTab','processTab']) {
+    await h.emit(page);
+    assert.equal(h.host.app.activeDocument,page==='processTab'?stars:cloud);
+  }
+  h.host.app.activeDocument=h.doc;await h.tick(800);await h.emit('backgroundTab');
+  assert.equal(h.host.app.activeDocument,h.doc);
+  assert.equal(stars.zoom,200);assert.equal(cloud.zoom,50);
+  assert.equal(h.calls.uploads,0);assert.equal(h.host.app.documents.length,3);
+});
+
+test('a preview switch cannot cross projects, edited or closed tabs, or a newer Photoshop selection',async()=>{
+  for(const change of ['other','edited','saved','source','closed','switched','canceled','hidden','rejected']) {
+    const h=panel();await h.settle();
+    const stars={id:h.previewID=90},cloud={id:h.detailPreviewID=91},other={...h.doc,id:9};
+    h.host.app.documents.push(stars,cloud,other);h.host.app.activeDocument=cloud;
+    if(change==='other') h.previewSource=other.id;
+    if(change==='edited') cloud.changed=true;
+    if(change==='saved') stars.changed=true;
+    if(change==='source') h.host.app.documents.shift();
+    h.host.core.executeAsModal=async action=>{
+      if(change==='rejected') throw Error('Photoshop 正忙');
+      if(change==='closed') h.host.app.documents.splice(1,1);
+      if(change==='switched') h.host.app.activeDocument=other;
+      if(change==='hidden') await h.command('uxphidepanel');
+      return action({isCancelled:change==='canceled'});
+    };
+    await h.emit('processTab');
+    assert.equal(h.host.app.activeDocument,change==='switched'?other:cloud,change);
+    if(change==='rejected') assert.match(h.get('status').textContent,/手动切到.*正忙/);
+    if(change==='edited') assert.match(h.get('status').textContent,/未切换/);
+    assert.equal(h.calls.uploads,0);
+  }
+});
+
 test('the existing document timer notices a closed star preview from the cloud page too',async()=>{
   const h=panel();await h.settle();await h.emit('backgroundTab');
   h.previewID=90;
   const checks=h.previewChecks || 0;
   await h.tick(800);
   assert.equal(h.previewChecks,checks+1);
+});
+
+test('manual focus between the star and cloud previews refreshes cloud apply state, without switching back',async()=>{
+  const h=panel();await h.settle();
+  const stars={id:h.previewID=90},cloud={id:h.detailPreviewID=91};
+  h.host.app.documents.push(stars,cloud);h.host.app.activeDocument=cloud;
+  await h.emit('backgroundTab');
+  let expected=h.detailChecks;
+  for(const front of [stars,cloud]) {
+    h.host.app.activeDocument=front;await h.tick(800);
+    assert.equal(h.detailChecks,++expected);
+    assert.equal(h.host.app.activeDocument,front);
+    await h.tick(800);assert.equal(h.detailChecks,expected);
+  }
+  assert.equal(h.calls.uploads,0);
 });
 
 test('hiding the panel leaves processing and ignores document changes until shown again',async()=>{

@@ -260,7 +260,8 @@ function snapshot() {
   const doc=host.documentInfo(source);
   const items=host.layers(doc),id=currentPage==='process' && docID===doc.id?value('processBackground'):null;
   const sky=id==null?null:items.find(x=>x.id===id)?.layer;
-  return {id:doc.id, title:doc.title, front:currentPage==='process'?host.app.activeDocument?.id:null, history:doc.activeHistoryState.id,
+  const trackFront=currentPage==='process' || (currentPage==='background' && detailUI?.previewDocumentID()!=null);
+  return {id:doc.id, title:doc.title, front:trackFront?host.app.activeDocument?.id:null, history:doc.activeHistoryState.id,
     layers:JSON.stringify(items.map(x=>[x.id,x.name])),sky:sky?host.skyVisibility(doc,sky):null,
     active:doc.activeLayers.map(x=>x.id).join(','), width:doc.width, height:doc.height};
 }
@@ -292,9 +293,11 @@ function syncLayers() {
     if(frameUI?.checkPreview())documentSnapshot=null;
     if(currentPage==='process' || processUI?.previewDocumentID()!=null) processUI?.forgetClosedPreview();
     const detailTab=detailUI?.previewDocumentID();
-    if(detailTab!=null && !host.app.documents.some(d=>d.id===detailTab)) detailUI.updateActions();
     const next=snapshot(), old=documentSnapshot;
-    if (JSON.stringify(next)===JSON.stringify(old)) {inputState();return;}
+    if (JSON.stringify(next)===JSON.stringify(old)) {
+      if(detailTab!=null && !host.app.documents.some(d=>d.id===detailTab)) detailUI.updateActions();
+      inputState();return;
+    }
     documentSnapshot=next;
     if (!next) {
       docID=null; layerList=[];
@@ -365,7 +368,8 @@ async function ensureService() {
     await new Promise(resolve=>setTimeout(resolve,500));
   }
 }
-function showPage(page) {
+async function showPage(page) {
+  let switchHint;
   currentPage=page;
   $('panelLayout').classList.toggle('withProcessBar',page==='process');
   const linear=page==='prepare' || page==='stretch';
@@ -379,6 +383,26 @@ function showPage(page) {
   $('photoStageRow').classList.toggle('expanded',page==='separate' || page==='background');
   document.body?.scrollTo?.(0,0);
   $('panelScroll').scrollTo?.(0,0);
+  // Only an explicit page click may switch between two intact previews.
+  // Keep the source, unrelated work and modified tabs in front.
+  if(page==='process' || page==='background') {
+    const from=page==='process'?detailUI:processUI,to=page==='process'?processUI:detailUI;
+    const front=from.previewDocumentID(),target=to.previewDocumentID(),source=docID;
+    if(front!=null && target!=null && front===host.app.activeDocument?.id && !busy && !processUI.isModalBusy()) {
+      try {
+        await host.core.executeAsModal(async context=>{
+          if(context.isCancelled || busy || !panelVisible || currentPage!==page || source!==docID ||
+             host.app.activeDocument?.id!==front) return;
+          const doc=host.app.documents.find(d=>d.id===source),tab=host.app.documents.find(d=>d.id===target);
+          if(doc && tab && from.ownsPreview(host.app.activeDocument,doc) && to.ownsPreview(tab,doc))
+            host.app.activeDocument=tab;
+        },{commandName:'切换已打开的预览'});
+      } catch(e) {switchHint='请手动切到对应的预览标签。'+e.message;}
+      if(!panelVisible || currentPage!==page) return;
+      if(!switchHint && host.app.activeDocument?.id===front)
+        switchHint='预览未切换。请核对原工程和预览标签是否已改动。';
+    }
+  }
   syncLayers();
   if(page==='stack') status('选择一批照片或文件夹；无需在 Photoshop 中打开素材。');
   if(page==='prepare') status('选择未拉伸的 Star Studio 32位线性TIFF母版，先检查范围，再创建独立副本。');
@@ -389,8 +413,9 @@ function showPage(page) {
     if(doc) {suggestPair(doc);refreshBlendModes(doc);}
     status(processUI?.previewDocumentID()?'调整参数会更新已有预览。':'确认星点与可选背景后，点击「开始预览」。');
   }
-  if(page==='background') status('选择可见的无星底图，预览后再应用。');
+  if(page==='background') status(detailUI.previewDocumentID()!=null?'调整云气强度，确认后应用。':'选择可见的无星底图，预览后再应用。');
   processUI?.pageChanged();
+  if(switchHint) status(switchHint,true);
 }
 async function restoreModelSettings() {
   let userPath=false;
