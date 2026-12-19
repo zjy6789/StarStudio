@@ -46,6 +46,33 @@ def compare(source, path):
     return 'compare', source, '--encoding', 'black', '--output', path
 
 
+def test_process_stars_uses_the_panel_defaults_one_tiff_and_no_overwrite(tmp_path, capsys):
+    source = tmp_path/'实拍 星点.tif'
+    out = tmp_path/'加工 结果'
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    pixels = np.zeros((242, 181, 3), 'u2')
+    pixels[30:41, 30:41] = [65535, 56000, 48800]
+    pixels[111:115, 120:124] = [8300, 9800, 10500]
+    tifffile.imwrite(source, pixels, photometric='rgb', metadata=None, iccprofile=icc)
+    args = ['process', source, '--encoding', 'black', '--output', out, '--glow', .8,
+            '--glow-radius', 8, '--selection', .8, '--glow-color', 1.5]
+    dry = cli(capsys, *args, '--dry-run')
+    assert dry['plannedOutputs'] == ['stars.tif', 'report.json'] and not out.exists()
+    r = cli(capsys, *args)
+    assert set(r['outputs']) == {p.name for p in out.iterdir()} == {'stars.tif', 'report.json'}
+    row = r['runs'][0]
+    settings = row['settings']
+    assert settings['reduction']['dim'] == .6 and settings['reduction']['bright'] == .75
+    assert settings['glow']['adaptive'] == 1 and settings['glow']['color'] == 1.5
+    assert row['selectedStars'] == 1
+    expected = process_stars(pixels.astype('f4')/65535, settings, tmp_path)[0]
+    with star_input(out/'stars.tif') as (target, actual, _):
+        assert icc == actual
+        np.testing.assert_array_equal(target, np.floor(expected.astype('f8')*65535+.5).astype('u2'))
+    cli(capsys, *args, code=5)
+    np.testing.assert_array_equal(tifffile.imread(source), pixels)
+
+
 def test_cli_offline_discovery_is_independent_of_workdir_and_does_not_start_a_service(tmp_path):
     root = Path(__file__).resolve().parents[1]
     for op in ('info', 'doctor'):

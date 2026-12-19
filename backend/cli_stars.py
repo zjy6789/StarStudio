@@ -12,7 +12,7 @@ import tifffile
 from .cli_files import check_destination, InvalidInput, staging, star_input, UsageError
 from .linear_preparation import fingerprint
 from .stack_quality import file_sha256
-from .star_parameters import normalize_settings
+from .star_parameters import SPEC, normalize_settings
 from .star_processing import encode16, process_stars, processing_source, region_bounds
 
 
@@ -29,17 +29,27 @@ def center_box(shape, crop):
 
 
 def scan_settings(args):
-    reduction = dict(enabled=True)
-    for key in ('radius', 'threshold', 'protect'):
+    def initial(tool):
+        params = SPEC['tools'][tool]['parameters']
+        return {k: v['initial'] for k, v in params.items() if 'initial' in v and args.command == 'process'}
+    reduction = dict(enabled=True, **initial('reduction'))
+    for key in ('radius', 'threshold', 'protect', 'dim', 'bright'):
         if getattr(args, key) is not None:
             reduction[key] = getattr(args, key)
     effects = dict(reduction=reduction)
     if args.glow is not None:
-        effects['glow'] = dict(enabled=True, strength=args.glow)
+        effects['glow'] = dict(enabled=True, strength=args.glow, **initial('glow'))
         if args.glow_radius is not None:
             effects['glow']['radius'] = args.glow_radius
-    elif args.glow_radius is not None:
-        raise ValueError('--glow-radius 需要同时启用 --glow。')
+        for name, value in [('selection', args.selection), ('color', args.glow_color)]:
+            if value is not None:
+                effects['glow'].update(adaptive=1, **{name: value})
+    elif any(v is not None for v in (args.glow_radius, args.selection, args.glow_color)):
+        raise ValueError('辉光参数需要同时启用 --glow。')
+    if args.command == 'process':
+        if args.strength is not None:
+            reduction['strength'] = args.strength
+        return [('stars', normalize_settings(effects), 0)]
     if args.command == 'compare':
         if not 1 <= len(args.strengths) <= 12:
             raise ValueError('每次对照可生成 1–12 个候选。')
@@ -154,7 +164,9 @@ def _render(images, runs, rows, box, scope, folder, icc, progress):
                 stages = {'reduction': 'eroded', 'glow': 'halo'}
                 old = {k: ref(cache[k][v]) for k, v in stages.items() if k in cache}
                 start = perf_counter()
-                result, _ = process_stars(pixels, settings, folder, cache=cache)
+                result, info = process_stars(pixels, settings, folder, cache=cache)
+                if 'selectedStars' in info:
+                    row.update(selectedStars=info['selectedStars'], detectedStars=info['detectedStars'])
                 row['computeMs'] += (perf_counter()-start)*1000
                 row['bands'] += 1
                 for key in old:
@@ -172,7 +184,9 @@ def _render(images, runs, rows, box, scope, folder, icc, progress):
                     progress((i+1)*h, len(runs)*h)
             if scope != 'offline-frame':
                 progress(last-y0, y1-y0)
-        if folder:
+        if folder and rows[0]['id'] == 'stars':
+            targets[0].flush()
+        elif folder:
             crop = np.s_[top:bottom, left:right]
             views = [images[0][crop]]
             tifffile.imwrite(folder/'original-crop.tif', views[0], photometric='rgb', iccprofile=icc, metadata=None)
@@ -194,13 +208,14 @@ def run_scan(args, report, progress):
     except ValueError as e:
         raise UsageError(str(e)) from e
     compare = args.command == 'compare'
-    if not compare and args.full and args.crop:
+    writing = args.command in ('process', 'compare')
+    if not writing and args.full and args.crop:
         raise UsageError('请只选择 --full 或 --crop。')
-    full = compare or args.full
-    paths = [args.input] + ([] if compare else [args.second or args.input])
+    full = writing or args.full
+    paths = [args.input] + ([] if writing else [args.second or args.input])
     if any(path.suffix.lower() not in ('.tif', '.tiff') or not path.is_file() for path in paths):
         raise InvalidInput('需要已显影的黑底星点 TIFF 文件。')
-    if compare:
+    if writing:
         check_destination(args.output)
     rows = [dict(id=name, settings=params, input=index, bands=0, computeMs=0., decodeMs=0.,
                  outputMs=0., hits={'reduction': 0, 'glow': 0}, channelSum=0.) for name, params, index in runs]
@@ -223,7 +238,11 @@ def run_scan(args, report, progress):
         if crop_pixels*(len(runs)+1 if compare else 1) > 16_000_000:
             raise UsageError('请缩小裁切范围或减少对照数量。')
         scope = 'offline-banded' if full else 'offline-region'
-        if args.glow is not None and rows[0]['settings']['glow']['radius']*3 >= 32:
+        if rows[0]['settings'].get('glow', {}).get('adaptive'):
+            if not full:
+                raise UsageError('自适应辉光需分析完整星场，请加 --full。')
+            scope = 'offline-frame'
+        elif args.glow is not None and rows[0]['settings']['glow']['radius']*3 >= 32:
             # Different FFT lengths can straddle a 16-bit rounding boundary.
             # Use the bridge's complete axes within the P0 memory budget.
             if full and pixels.shape[0]*pixels.shape[1] <= 25_000_000:
@@ -232,9 +251,10 @@ def run_scan(args, report, progress):
                 report['warnings'].append('大半径辉光采用分块 FFT，舍入到 RGB16 时可能与整图相差末位。')
         report.update(input=meta, encoding='black', box=list(box) if compare or not full else None,
                       runs=rows, scope='full' if full else 'crop', timingScope=scope)
-        if compare:
-            report.update(plannedOutputs=_outputs(rows), pixelBytes=6*(len(rows)*pixels.shape[0]*pixels.shape[1]
-                                                                      +2*(len(rows)+1)*crop_pixels))
+        if writing:
+            planned = _outputs(rows) if compare else ['stars.tif', 'report.json']
+            extra = 2*(len(rows)+1)*crop_pixels if compare else 0
+            report.update(plannedOutputs=planned, pixelBytes=6*(len(rows)*pixels.shape[0]*pixels.shape[1]+extra))
             if args.baseline:
                 files = _baseline(args.baseline, report, args.input)
                 report['pixelBytes'] += 12*len(rows)*crop_pixels
@@ -248,7 +268,7 @@ def run_scan(args, report, progress):
         if 'inputHashes' not in report:
             hashes = {p: file_sha256(p) for p in dict.fromkeys(paths)}
             report['inputHashes'] = [hashes[p] for p in paths]
-        folder = stack.enter_context(staging(args.output)) if compare else None
+        folder = stack.enter_context(staging(args.output)) if writing else None
         start = perf_counter()
         _render(images, runs, rows, box, scope, folder, icc, progress)
         report['timings']['scanMs'] = round((perf_counter()-start)*1000, 3)
@@ -261,12 +281,12 @@ def run_scan(args, report, progress):
         for row in rows:
             for name in ('decodeMs', 'computeMs', 'outputMs'):
                 row[name] = round(row[name], 3)
-            if compare:
+            if writing:
                 row.pop('channelSum')
         report['cache'] = {r['id']: r['hits'] for r in rows}
         if folder:
             report['hashes'] = {name: file_sha256(folder/name) for name in report['plannedOutputs'] if name != 'report.json'}
             record = dict(report, ok=True, outputs=report['plannedOutputs'])
             (folder/'report.json').write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf8')
-    if compare:
+    if writing:
         report['outputs'] = report['plannedOutputs']
