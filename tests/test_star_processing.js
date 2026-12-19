@@ -74,7 +74,7 @@ function processingHarness(setupOverrides={}) {
   }
   const layers=new Map([11,12,13].map(id=>[id,{id,name:'Layer '+id,duplicate:async()=>outputLayer()}]));
   const host={constants:{BitsPerChannelType:{EIGHT:'eight',SIXTEEN:'sixteen'},DocumentMode:{RGB:'rgb'},ElementPlacement:{PLACEBEFORE:'before'}},
-    ownsStarPreview:(state,preview)=>state.docID===preview.id && !preview.edited,
+    skyVisibility:()=>'',ownsStarPreview:(state,preview)=>state.docID===preview.id && !preview.edited,
     app:{documents:[doc]},core:{executeAsModal:async action=>action({})},
     upload:async(source,layer)=>{
       const meta={id:'input'+(++imageID),width:source.width,height:source.height,components:4,size:16,colorSpace:'RGB',profile:'Display P3',docID:source.id,layerID:layer.id,name:layer.name};
@@ -1557,6 +1557,27 @@ test('invisible controls of a disabled effect do not schedule another image job'
   h.elements.get('reductionEnabled').checked=true;h.emit('reductionEnabled','change');await h.tick(180);
   assert.equal(h.calls.jobs.length,2);
   assert.equal(h.calls.jobs[1].request.settings.reduction.strength,.8);
+});
+
+test('a toggle in the clipped sky refreshes composition only, and invalidates an in-flight apply',async()=>{
+  let visible=true;
+  const h=processingHarness({job:async()=>{
+    visible=false;
+    h.images.add('obsolete');return {image:'obsolete',curve:[0,1]};
+  }});
+  h.host.skyVisibility=()=>String(visible);
+  h.values.processBackground=12;
+  await h.enableGlow();h.finish('job1');await h.tick(150);
+  const prior=h.calls.native.length;
+  visible=false;
+  h.ui.sync({id:7,history:1,sky:'false'},{id:7,history:1,sky:'true'});
+  await h.flush();
+  assert.equal(h.calls.native.length,prior+1);assert.equal(h.calls.jobs.length,1);
+  visible=true;
+  h.emit('process_glow_strength_range','input',.23);
+  await assert.rejects(h.emit('processExecute','click'),/已变化/);
+  assert.equal(h.calls.outputs.length,0);
+  assert.equal(h.images.has('obsolete'),false);
 });
 
 test('an edit between the parameter event and apply prevents writing to stale layers',async()=>{

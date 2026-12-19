@@ -178,8 +178,10 @@ function refreshBlendModes(doc,restore=false) {
 function snapshot() {
   if (!host.app.documents.some(d=>!isPreview(d.id))) return null;
   const doc=workingDocument();
+  const items=host.layers(doc),id=currentPage==='process' && docID===doc.id?value('processBackground'):null;
+  const sky=id==null?null:items.find(x=>x.id===id)?.layer;
   return {id:doc.id, history:doc.activeHistoryState.id,
-    layers:JSON.stringify(host.layers(doc).map(x=>[x.id,x.name])),
+    layers:JSON.stringify(items.map(x=>[x.id,x.name])),sky:sky?host.skyVisibility(doc,sky):null,
     active:doc.activeLayers.map(x=>x.id).join(','), width:doc.width, height:doc.height};
 }
 function updateActions() {

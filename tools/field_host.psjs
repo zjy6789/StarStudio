@@ -253,8 +253,76 @@ async function main(){
   report.detailDelta=diff(await capture(doc),after);
   check(!app.documents.some(d=>d.id===detailID) && report.detailDelta===0,'sky apply matches');
   check(doc.historyStates.length-doc.historyStates.findIndex(x=>x.id===initial.id)===2,'sky single history entry');
+  const cloudState=doc.activeHistoryState;
   doc.activeHistoryState=initial;
   check(!diff(await capture(doc),original),'sky undo');
+  await step('sky with stars');
+  doc.activeHistoryState=cloudState;
+  const detailLayer=doc.layers.find(item=>item.isClippingMask);
+  check(!!detailLayer && !diff(await capture(doc),after),'sky redo');
+  const chosen=await host.transaction(doc,'Stars over enhanced sky',async context=>{
+    const layer=await host.write(doc,'input',meta,'stars2',api,noop,context,null,[new Uint16Array(disk.input)]);
+    host.setStarBlendMode(layer,'screen',doc);
+    layer.move(detailLayer,constants.ElementPlacement.PLACEBEFORE);
+    return layer;
+  });
+  const anchor=doc.activeHistoryState,starSky=await capture(doc);
+  const skyMeta={...meta,layerID:chosen.id,sourceKey:'star-sky'};
+  const enhancedSky={doc,layer:background,key:anchor.id};
+  let paired=await host.canvasStarPreview(null,null,skyMeta,enhancedSky,'screen',api,noop);
+  owned.add(paired.docID);
+  const combined=app.documents.find(d=>d.id===paired.docID);
+  report.skyWithStarsDelta=diff(starSky,await capture(combined));
+  check(report.skyWithStarsDelta===0,'enhanced sky with original stars');
+  paired=await host.canvasStarPreview(paired,null,skyMeta,{doc,layer:sky,key:anchor.id},'screen',api,noop);
+  check(combined.layers.length===2 && diff(await capture(combined),starSky)>1,'switching sky clears old adjustments');
+  paired=await host.canvasStarPreview(paired,null,skyMeta,enhancedSky,'screen',api,noop);
+  check(!diff(await capture(combined),starSky),'switching back restores sky corrections');
+  paired=await host.canvasStarPreview(paired,result,skyMeta,enhancedSky,'screen',api,noop);
+  const updated=await capture(combined);
+  check(diff(updated,starSky)>1,'enhanced sky with processed stars');
+  app.activeDocument=doc;
+  const out=await host.applyStarResult({doc,source:chosen,background,blend:'screen',history:anchor.id,
+    result,meta:skyMeta,preview:paired},api,noop);
+  report.appliedSkyWithStarsDelta=diff(updated,await capture(doc));
+  check(report.appliedSkyWithStarsDelta===0 && detailLayer.isClippingMask,'star apply keeps cloud layer and preview');
+  const cloudCopy=out.root.layers[1];
+  check(cloudCopy.layers.length===2 && cloudCopy.layers[0].isClippingMask &&
+    cloudCopy.layers[0].opacity===detailLayer.opacity && cloudCopy.layers[1].id!==background.id,'cloud remains editable');
+  const prev=doc.activeHistoryState;
+  await step('reapply stars');
+  const backAgain={doc,layer:background,key:prev.id};
+  paired=await host.canvasStarPreview(paired,result,skyMeta,backAgain,'screen',api,noop);
+  check(!diff(await capture(combined),updated),'preview from archived sky');
+  app.activeDocument=doc;
+  const again=await host.applyStarResult({doc,source:chosen,background,blend:'screen',history:prev.id,
+    result,meta:skyMeta,preview:paired,previous:[out.root.id]},api,noop);
+  check(!diff(await capture(doc),updated) && again.root.id!==out.root.id,'reapplied stars keep sky once');
+  doc.activeHistoryState=prev;
+  check(!diff(await capture(doc),updated),'undo second apply');
+  doc.activeHistoryState=anchor;
+  check(!diff(starSky,await capture(doc)) && detailLayer.isClippingMask,'star undo keeps cloud');
+  await combined.closeWithoutSaving();owned.delete(paired.docID);
+  await step('glow over enhanced sky');
+  for(const gray of [false,true]) {
+    const blend=gray?'linearLight':'screen',src=gray?signed:chosen,info=gray?grayMeta:skyMeta;
+    const full=gray?grayResult:result;
+    const preview=await host.canvasStarPreview(null,full,info,enhancedSky,blend,api,noop);
+    owned.add(preview.docID);
+    const tab=app.documents.find(d=>d.id===preview.docID);
+    const expected=await capture(tab);
+    check(tab.layers[0].id===preview.effectID && tab.layers[1].layers.length===2,'stars outside cloud group');
+    app.activeDocument=doc;
+    const split={...full,image:gray?'grayStars':'separate',glowImage:gray?'grayHalo':'halo'};
+    const edit=await host.applyStarResult({doc,source:src,background,blend,history:anchor.id,
+      result:split,meta:info,preview},api,noop);
+    const output=edit.root.layers;
+    check(output.length===(gray?2:3) && output[output.length-1].layers[0].isClippingMask,'glow above cloud group');
+    check(diff(expected,await capture(doc))<=12,(gray?'gray':'screen')+' glow over enhanced sky');
+    doc.activeHistoryState=anchor;
+    check(!diff(starSky,await capture(doc)),'undo glow over enhanced sky');
+    await tab.closeWithoutSaving();owned.delete(preview.docID);
+  }
 }
 try {await main();report.ok=true;}
 catch(e){report.error=String(e);report.stack=e.stack;}

@@ -241,7 +241,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(value('processBackground')==null) return null;
     const selected=selectedLayer('processBackground');
     if(selected.layer.id===value('processSource')) throw new Error('背景与星点请选择不同图层。');
-    return {...selected,key:selected.doc.activeHistoryState.id};
+    const skyState=host.skyVisibility(selected.doc,selected.layer);
+    if(skyState==='clipped') throw Error('请选择剪贴组底部的无星底图，插件会带上它的剪贴调整。');
+    return {...selected,skyState,key:selected.doc.activeHistoryState.id+':'+skyState};
   }
   function previewHint() {
     const originalName=value('processBackground')==null?'原星点':'原合成';
@@ -758,7 +760,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(target.selectionOnly) throw new Error('请先退出「查看筛选结果」，再应用星点加工。');
     function checkedBackground() {
       const backdrop=background();
-      if(selection().key!==target.key || backdrop?.layer.id!==initialBackground?.layer.id || value('processBlend')!==blend)
+      if(selection().key!==target.key || backdrop?.layer.id!==initialBackground?.layer.id ||
+         backdrop?.key!==initialBackground?.key || value('processBlend')!==blend)
         throw new Error('来源图层或参数已变化，请确认后重新应用。');
       return backdrop;
     }
@@ -780,7 +783,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       }
       const backdrop=checkedBackground();
       const family=related(target.doc,target.layer);
-      const composition=await native(()=>host.applyStarResult({doc:target.doc,source:target.layer,background:backdrop?.layer,
+      const composition=await native(()=>host.applyStarResult({doc:target.doc,source:target.layer,background:backdrop?.layer,skyState:backdrop?.skyState,
         history:target.history,blend,result,meta,preview:previewState,previous:family.records.map(record=>record.rootID)},api,report));
       output=composition.layer;
       applied.push({docID:target.doc.id,originID:family.origin,layerID:output.id,rootID:composition.root.id,
@@ -817,10 +820,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     async viewBackground(doc,backdrop,stars) {
       const family=related(doc,stars);
       const root=await native(()=>host.transaction(doc,'查看无星背景',async()=>{
-        const copy=await backdrop.duplicate(doc);
-        if(copy.allLocked) copy.allLocked=false;
-        copy.name='无星背景 · 查看副本';copy.visible=true;copy.blendMode=host.constants.BlendMode.NORMAL;
-        await host.archiveLayer(doc,stars);await host.archiveLayer(doc,backdrop);
+        const copy=await host.copySky(doc,backdrop,doc,'无星背景 · 查看副本');
+        await host.archiveLayer(doc,stars);await host.archiveLayer(doc,backdrop,host.skyLayers(doc,backdrop));
         for(const record of family.records) {const old=host.findLayer(doc,record.rootID);if(old) await host.archiveLayer(doc,old);}
         if(copy.id!==doc.layers[0].id) copy.move(doc.layers[0],host.constants.ElementPlacement.PLACEBEFORE);
         host.app.activeDocument=doc;return copy;
@@ -828,7 +829,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       applied.push({docID:doc.id,originID:family.origin,rootID:root.id});
     },
     pageChanged(){if(currentPage()!=='process'){clearPending();++compositionVersion;compositionKey=null;cancel();}else schedule();},
-    sync(next,old){if(next?.id!==old?.id || next?.history!==old?.history) schedule();},
+    sync(next,old){if(next?.id!==old?.id || next?.history!==old?.history || next?.sky!==old?.sky) schedule();},
     async pause(applyStars=false){
       const snapshot=applyStars?{target:selection(),blend:value('processBlend'),initialBackground:background()}:null;
       if(snapshot) snapshot.splitGlow=snapshot.target.options.glow.enabled && $('processSplitGlow').checked;

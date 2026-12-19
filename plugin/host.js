@@ -300,6 +300,7 @@ function ownsStarPreview(state,doc) {
   // Visibility can change without an undo step. Check only our own layers.
   const quick=!!basis?.visible;
   if(backdrop && !backdrop.visible) return false;
+  if(state.skyVisibility && visibilityOf(backdrop.layers)!==state.skyVisibility) return false;
   if(original && original.visible!==!state.image) return false;
   if(effect && effect.visible!==(!!state.image && !quick)) return false;
   if(basis?.group && basis.group.visible!==quick) return false;
@@ -308,10 +309,13 @@ function ownsStarPreview(state,doc) {
   return !basis?.region || basis.region.visible;
 }
 
-async function removeStarBasis(group) {
-  // Photoshop's DOM can ungroup rather than discard the children. These
-  // are our flat, visible endpoints inside a disposable preview group.
-  for(const layer of Array.from(group.layers)) await layer.delete();
+async function removePreviewGroup(group) {
+  // Photoshop's DOM can ungroup rather than discard children. Only used
+  // on temporary groups in an owned preview document.
+  for(const layer of Array.from(group.layers)) {
+    if(layer.layers) await removePreviewGroup(layer);
+    else await layer.delete();
+  }
   await group.delete();
 }
 
@@ -378,7 +382,7 @@ async function installStarBasis(state,key,bands,meta,isCurrent,mode='reduction',
     low.visible=true;high.visible=true;group.visible=false;
     group.move(effect,constants.ElementPlacement.PLACEBEFORE);
     const old=doc.layers.find(l=>l.id===state.basis?.groupID);
-    if(old) await removeStarBasis(old);
+    if(old) await removePreviewGroup(old);
     check();
     // With no backdrop PS can restore the original's previous visibility
     // when it inserts a hidden layer. Preserve the exact frame we verified
@@ -547,6 +551,53 @@ function setStarBlendMode(layer, mode, doc) {
   layer.blendMode=constants.BlendMode[names[mode]];
 }
 
+function skyLayers(doc,base) {
+  if(base.isClippingMask) throw Error('请选择剪贴组底部的无星底图，插件会带上它的剪贴调整。');
+  const siblings=base.parent?.layers || doc.layers;
+  const layers=[base];
+  for(let i=siblings.findIndex(l=>l.id===base.id)-1;i>=0 && siblings[i].isClippingMask;i--)
+    layers.unshift(siblings[i]);
+  return layers;
+}
+
+function visibilityOf(layers) {
+  return Array.from(layers,l=>l.id+':'+Number(l.visible)).join(',');
+}
+
+function skyVisibility(doc,base) {
+  if(base.isClippingMask) return 'clipped';
+  const layers=skyLayers(doc,base);
+  return layers.length>1?visibilityOf(layers.slice(0,-1)):'';
+}
+
+async function copySky(doc,base,target,name) {
+  const layers=skyLayers(doc,base);
+  let copy;
+  if(layers.length===1) copy=await base.duplicate(target);
+  else {
+    // Cross-document duplicateLayers can return the original document's
+    // selection. Read the actual copies from the destination, in stack order.
+    const parent=doc.id===target.id && base.parent || target;
+    const before=new Set(Array.from(parent.layers,l=>l.id));
+    await doc.duplicateLayers(layers,target);
+    app.activeDocument=target;
+    const added=Array.from(parent.layers).filter(l=>!before.has(l.id));
+    if(added.length!==layers.length || added.some((l,i)=>l.isClippingMask!==layers[i].isClippingMask))
+      throw Error('无法保留无星底图的剪贴调整，已停止合成。');
+    const bottom=added[added.length-1];
+    if(bottom.allLocked) bottom.allLocked=false;
+    bottom.visible=true;bottom.blendMode=constants.BlendMode.NORMAL;
+    copy=await target.createLayerGroup({name,fromLayers:added,blendMode:constants.BlendMode.NORMAL});
+    if(!copy || copy.layers.length!==added.length || copy.layers.some((l,i)=>l.id!==added[i].id ||
+        l.isClippingMask!==layers[i].isClippingMask || i<added.length-1 && l.visible!==layers[i].visible))
+      throw Error('无法保留无星底图的剪贴组，已停止合成。');
+    if(copy.parent) copy.move(target.layers[0],constants.ElementPlacement.PLACEBEFORE);
+  }
+  if(copy.allLocked) copy.allLocked=false;
+  copy.name=name;copy.visible=true;copy.blendMode=constants.BlendMode.NORMAL;
+  return copy;
+}
+
 async function canvasStarPreview(state, result, meta, background, blendMode, api, report, isCurrent=()=>true, onBands) {
   // Treat user edits in a preview as a new, independent document. Never
   // replace, rewind or close it, even if the selected source also changes.
@@ -604,7 +655,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
         if(!group) next.basis=null;
         else if(next.originalKey!==originalKey || next.blend!==blendMode || !['screen','linearLight'].includes(blendMode)) {
           if(next.basis.region && !next.basis.visible) await next.basis.region.delete();
-          await removeStarBasis(group);next.basis=null;
+          await removePreviewGroup(group);next.basis=null;
         } else {
           if(group.visible) group.visible=false;
           if(next.basis.region) await next.basis.region.delete();
@@ -624,7 +675,7 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       if(!result && !original) {
         const input=layers(source).find(l=>l.id===meta.layerID)?.layer;
         if(!input) throw new Error('星点来源图层已删除。');
-        if(next.basis && effect) {app.activeDocument=doc;doc.activeLayers=[effect];}
+        if((next.basis || next.backdrop?.layers) && effect) {app.activeDocument=doc;doc.activeLayers=[effect];}
         original=await input.duplicate(doc);check();
         if(original.allLocked) original.allLocked=false;
         original.name='原星点预览';next.originalID=original.id;
@@ -633,7 +684,10 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
         await effect.delete();effect=null;next.effectID=null;
       }
       if(result && (!effect || next.effectImage!==result.image)) {
-        if(!effect) effect=await doc.createLayer({name:'星点预览'});
+        if(!effect) {
+          if(original && next.backdrop?.layers) {app.activeDocument=doc;doc.activeLayers=[original];}
+          effect=await doc.createLayer({name:'星点预览'});
+        }
         await write(doc,result.image,{...meta,...result},'星点预览',api,report,
           {get isCancelled(){return context.isCancelled || !isCurrent();}},effect,bands);
         check();next.effectID=effect.id;next.effectImage=result.image;
@@ -643,29 +697,31 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       next.starLayerID=stars.id;next.image=result?.image ?? null;
       let backdrop=doc.layers.find(l=>l.id===next.backgroundLayerID);
       if(backgroundKey!==next.backgroundKey || (background && !backdrop)) {
-        if(backdrop) await backdrop.delete();
+        if(backdrop?.layers) await removePreviewGroup(backdrop);
+        else if(backdrop) await backdrop.delete();
         // A recent halo refresh can leave a child of the hidden group
         // selected. Photoshop duplicates into the active layer's parent.
         if(background && next.basis) {app.activeDocument=doc;doc.activeLayers=[stars];}
-        backdrop=background?await background.layer.duplicate(doc):null;check();
-        if(backdrop) {
-          if(!doc.layers.some(l=>l.id===backdrop.id)) throw Error('无法将背景放在预览组外。');
-          if(backdrop.allLocked) backdrop.allLocked=false;
-          backdrop.name='背景预览';backdrop.visible=true;
-          backdrop.blendMode=constants.BlendMode.NORMAL;
-        }
+        backdrop=background?await copySky(background.doc,background.layer,doc,'背景预览'):null;check();
+        if(backdrop && !doc.layers.some(l=>l.id===backdrop.id)) throw Error('无法将背景放在预览组外。');
         next.backgroundLayerID=backdrop?.id;next.backgroundKey=backgroundKey;
+        next.skyVisibility=backdrop?.layers?visibilityOf(backdrop.layers):null;
       }
       if(hidden?.visible) hidden.visible=false;
       if(!stars.visible) stars.visible=true;
       for(const item of [original,effect]) if(item) {
         const added=item.id!==state.originalID && item.id!==state.effectID;
         if(added || next.blend!==blendMode) setStarBlendMode(item,blendMode,doc);
-        if(backdrop && (next.backgroundLayerID!==state.backgroundLayerID || added))
+        if(backdrop && !backdrop.layers && (next.backgroundLayerID!==state.backgroundLayerID || added))
           item.move(backdrop,constants.ElementPlacement.PLACEBEFORE);
       }
-      if(next.basis && backdrop && next.backgroundLayerID!==state.backgroundLayerID)
+      if(backdrop?.layers && next.backgroundLayerID!==state.backgroundLayerID) {
+        backdrop.sendToBack();
+        doc.activeLayers=[stars];
+      } else if(next.basis && backdrop && next.backgroundLayerID!==state.backgroundLayerID)
         next.basis.group.move(backdrop,constants.ElementPlacement.PLACEBEFORE);
+      if(backdrop?.layers && (stars.parent || doc.layers[doc.layers.length-1].id!==backdrop.id))
+        throw Error('无法在云气组上方独立预览星点，已停止更新。');
       Object.assign(next,{original,effect,backdrop,blend:blendMode});
       check();
       await context.hostControl.resumeHistory(history);
@@ -891,7 +947,7 @@ function findLayer(doc, id) {
   return walk(doc.layers);
 }
 
-async function archiveLayer(doc,layer) {
+async function archiveLayer(doc,layer,fromLayers=[layer]) {
   function visible(items,shown=true) {
     for(const item of items) {
       const active=shown && item.visible && item.opacity!==0;
@@ -902,13 +958,13 @@ async function archiveLayer(doc,layer) {
   if(!visible(doc.layers)) return;
   // Photoshop may omit visibility toggles from history. A newly created
   // zero-opacity wrapper is structural and restores correctly with one undo.
-  const archive=await doc.createLayerGroup({name:layer.name+' · 保留原层（不参与合成）',fromLayers:[layer],
+  const archive=await doc.createLayerGroup({name:layer.name+' · 保留原层（不参与合成）',fromLayers,
     blendMode:constants.BlendMode.NORMAL});
   if(!archive) throw new Error('无法保留原图层，请检查图层是否锁定。');
   archive.opacity=0;
 }
 
-async function applyStarResult({doc,source,background,blend,result,meta,preview,previous=[],history},api,report) {
+async function applyStarResult({doc,source,background,skyState,blend,result,meta,preview,previous=[],history},api,report) {
   // Only duplicate the full, unmodified PS16 effect written by this job.
   // Neither an interpolated composite nor a local patch is an output layer.
   function exactLayer() {
@@ -940,6 +996,8 @@ async function applyStarResult({doc,source,background,blend,result,meta,preview,
   return transaction(doc,'星点加工与合成',async context=>{
     if(history!==undefined && (doc.activeHistoryState.id!==history || !findLayer(doc,source.id) ||
         (background && !findLayer(doc,background.id)))) throw new Error('来源图层已变化，请重新确认。');
+    if(background && skyState!==undefined && skyVisibility(doc,background)!==skyState)
+      throw new Error('无星背景的剪贴层已变化，请确认后重新应用。');
     if(source.isBackgroundLayer) throw new Error('请先把作为星点的锁定背景转换为普通图层，以便应用后保留原层并避免重复叠星。');
     const exact=reuse && exactLayer();
     const layer=exact?await exact.duplicate(doc):result?
@@ -948,10 +1006,11 @@ async function applyStarResult({doc,source,background,blend,result,meta,preview,
     layer.name=source.name+'_processed';layer.visible=true;setStarBlendMode(layer,blend,doc);
     let root=layer,copy;
     if(background) {
-      copy=await background.duplicate(doc);
-      if(copy.allLocked) copy.allLocked=false;
-      copy.name='背景副本';copy.visible=true;copy.blendMode=constants.BlendMode.NORMAL;
-      layer.move(copy,constants.ElementPlacement.PLACEBEFORE);
+      copy=await copySky(doc,background,doc,'背景副本');
+      if(copy.layers) {
+        copy.move(layer,constants.ElementPlacement.PLACEAFTER);
+        doc.activeLayers=[layer];
+      } else layer.move(copy,constants.ElementPlacement.PLACEBEFORE);
     }
     if(copy || split) {
       const fromLayers=copy && !gray?[layer,copy]:[layer];
@@ -971,17 +1030,19 @@ async function applyStarResult({doc,source,background,blend,result,meta,preview,
       if(gray && copy) {
         // Add light to the encoded correction before applying Linear Light,
         // keeping the negative difference intact even over a dark sky.
-        root.move(copy,constants.ElementPlacement.PLACEBEFORE);
+        if(!copy.layers) root.move(copy,constants.ElementPlacement.PLACEBEFORE);
         root=await doc.createLayerGroup({name:source.name+' · 天空与星点',fromLayers:[root,copy],
           blendMode:constants.BlendMode.NORMAL});
         if(!root) throw new Error('无法创建天空与星点组，已停止应用。');
       }
     }
+    if(copy?.layers && (root.layers.length<2 || root.layers[root.layers.length-1].id!==copy.id))
+      throw Error('无法将星点与云气组分开，已停止应用。');
     if(context.isCancelled) throw new Error('用户取消了操作。');
     await archiveLayer(doc,source);
     // A true Background is pinned and opaque. Its full-size Normal copy
     // covers it. Grouping can return null and hiding it survives undo.
-    if(background && !background.isBackgroundLayer) await archiveLayer(doc,background);
+    if(background && !background.isBackgroundLayer) await archiveLayer(doc,background,skyLayers(doc,background));
     for(const id of previous) {const old=findLayer(doc,id);if(old && old.id!==root.id) await archiveLayer(doc,old);}
     // Place before the first input or archive. Placing *after* its upper
     // neighbour can insert the result inside an invisible archive in PS.
@@ -1000,3 +1061,6 @@ async function applyStarResult({doc,source,background,blend,result,meta,preview,
 module.exports = {app, core, imaging, constants, layers, findLayer, archiveLayer, documentInfo, upload, write, starBlendModes, starEncoding, setStarBlendMode, canvasStarPreview, ownsStarPreview, readStarBasis, installStarBasis, showStarBasis, starView, showStarRegion, hideStarRegion, transaction, applyStarResult, uploadSelection, applySelection, uploadBackground, canvasBackgroundPreview, applyBackgroundResult, canvasFloatPreview:canvasBackgroundPreview, applyFloatResult:applyBackgroundResult, openStackLayers};
 module.exports.copyOpaquePixels=copyStarPixels;
 module.exports.readPackedResult=readStarResult;
+module.exports.copySky=copySky;
+module.exports.skyLayers=skyLayers;
+module.exports.skyVisibility=skyVisibility;

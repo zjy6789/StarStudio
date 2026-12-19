@@ -25,7 +25,7 @@ function panel(options={}) {
     candidate:options.candidate||{executable:null}};
   const host={app:{documents:options.noDocument?[]:[doc],activeDocument:options.noDocument?null:doc},constants:{BitsPerChannelType:{EIGHT:8,SIXTEEN:16,THIRTYTWO:32},BlendMode:{LINEARDODGE:'linearDodge',LINEARLIGHT:'linearLight'}},
     documentInfo:doc=>doc,layers:doc=>doc.layers.map(layer=>({id:layer.id,name:layer.name,layer})),
-    starEncoding:(doc,layer)=>doc.bitsPerChannel===32?'signed':layer?.blendMode==='linearLight'?'gray':'black',
+    skyVisibility:()=>'',starEncoding:(doc,layer)=>doc.bitsPerChannel===32?'signed':layer?.blendMode==='linearLight'?'gray':'black',
     starBlendModes:doc=>doc.bitsPerChannel===32?['normal','lighten','linearDodge']:['normal','lighten','screen','linearDodge','linearLight'],
     core:{executeAsModal:async action=>action({})},transaction:async(doc,name,action)=>action({}),
     upload:async(doc,layer)=>{calls.uploads++;return {id:'input',width:doc.width,height:doc.height,size:doc.bitsPerChannel,components:4,name:layer.name,docID:doc.id,layerID:layer.id};},

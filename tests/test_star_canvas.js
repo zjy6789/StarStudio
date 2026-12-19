@@ -240,6 +240,58 @@ test('background and blend switches reuse processed pixels and keep the active s
   assert.equal(doc.layers.length,1);assert.equal(h.reads(),1);
 });
 
+function skyWithAdjustments() {
+  const h=setup(),doc=h.source;
+  h.backdrop.visible=true;
+  for(const visible of [false,true]){
+    const item=h.layer(doc,'sky detail');
+    item.isClippingMask=true;item.visible=visible;item.opacity=visible?37:56;
+    doc.layers.splice(1,0,item);
+  }
+  return h;
+}
+
+test('a clipped sky stays editable and separate from stars, even when changing preview background',async()=>{
+  const h=skyWithAdjustments(),doc=h.source;
+  const preview=await h.host.canvasStarPreview(null,h.result,h.meta,h.background,'screen',h.api,()=>{});
+  const tab=h.app.activeDocument;
+  const check=group=>{
+    assert.deepEqual(group.layers.map(l=>[l.opacity,l.visible,!!l.isClippingMask]),[[37,true,true],[56,false,true],[75,true,false]]);
+  };
+  check(tab.layers[1]);
+  assert.equal(tab.layers[0].id,preview.effectID);
+  await h.host.canvasStarPreview(preview,h.result,h.meta,null,'screen',h.api,()=>{});
+  assert.equal(tab.layers.length,1);
+  const output=await h.host.applyStarResult({doc,source:h.original,background:h.backdrop,blend:'screen',
+    result:h.result,meta:h.meta},h.api,()=>{});
+  check(output.root.layers[1]);
+  const retained=doc.layers.find(g=>g.layers?.includes(h.backdrop));
+  assert.equal(retained.opacity,0);check(retained);
+  assert.equal(output.root.layers[0],output.layer);
+});
+
+test('a changed visibility inside a sky preview protects the edited document',async()=>{
+  const h=skyWithAdjustments();
+  const preview=await h.host.canvasStarPreview(null,h.result,h.meta,h.background,'screen',h.api,()=>{});
+  const tab=h.app.activeDocument;
+  assert.ok(h.host.ownsStarPreview(preview,tab));
+  preview.backdrop.layers[0].visible=false;
+  assert.ok(!h.host.ownsStarPreview(preview,tab));
+});
+
+test('missing sky adjustments or selecting the clipped effect instead of its base fails before publication',async()=>{
+  const h=skyWithAdjustments(),doc=h.source;
+  const first=doc.layers.slice();
+  const apply=background=>h.host.applyStarResult({doc,source:h.original,background,blend:'screen',
+    result:h.result,meta:h.meta},h.api,()=>{});
+  await assert.rejects(apply(doc.layers[1]),/底图/);
+  const duplicate=doc.duplicateLayers;
+  doc.duplicateLayers=(items,target)=>duplicate(items.slice(1),target);
+  await assert.rejects(apply(h.backdrop),/剪贴/);
+  assert.equal(h.operations.at(-1),'rollback');
+  assert.deepEqual(doc.layers,first);
+});
+
 test('switching to original or another star layer uses native duplication without backend reads',async()=>{
   const h=setup();
   let state=await h.host.canvasStarPreview(null,h.result,h.meta,null,'screen',h.api,()=>{});

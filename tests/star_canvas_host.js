@@ -8,7 +8,7 @@ function setup(size=16) {
   const constants={BitsPerChannelType:{EIGHT:8,SIXTEEN:16,THIRTYTWO:32},
     LayerKind:{NORMAL:'pixel',SMARTOBJECT:'smartObject'},
     BlendMode:{NORMAL:'normal',LIGHTEN:'lighten',SCREEN:'screen',COLORDODGE:'colorDodge',LINEARDODGE:'linearDodge',LIGHTERCOLOR:'lighterColor',LINEARLIGHT:'linearLight'},
-    ElementPlacement:{PLACEBEFORE:'placeBefore'}};
+    ElementPlacement:{PLACEBEFORE:'placeBefore',PLACEAFTER:'placeAfter'}};
   const app={documents:[],activeDocument:null},action={batchPlay:async()=>[{colorSettings:{RGBBlendGamma:false}}]};
   function layer(doc,name,kind='pixel') {
     const item={id:nextID++,name,kind,visible:false,opacity:75,blendMode:'normal',
@@ -23,10 +23,11 @@ function setup(size=16) {
         const copy=layer(target,item.name,item.kind);copy.opacity=item.opacity;
         target.layers.unshift(copy);app.activeDocument=target;return copy;
       },
+      sendToBack:()=>{doc.layers.splice(doc.layers.indexOf(item),1);doc.layers.push(item);},
       move:(relative,where)=>{
-        operations.push('move');assert.equal(where,'placeBefore');doc.layers.splice(doc.layers.indexOf(item),1);
+        operations.push('move');assert.ok(['placeBefore','placeAfter'].includes(where));doc.layers.splice(doc.layers.indexOf(item),1);
         const layers=doc.layers.find(group=>group.layers?.includes(relative))?.layers || doc.layers;
-        layers.splice(layers.indexOf(relative),0,item);
+        layers.splice(layers.indexOf(relative)+(where==='placeAfter'?1:0),0,item);
       }};
     return item;
   }
@@ -38,6 +39,11 @@ function setup(size=16) {
         const where=Math.min(...group.layers.map(item=>doc.layers.indexOf(item)));
         for(const item of group.layers)doc.layers.splice(doc.layers.indexOf(item),1);
         group.blendMode=options.blendMode;group.visible=true;group.opacity=options.opacity??100;doc.layers.splice(where,0,group);return group;
+      },
+      duplicateLayers:async(items,target)=>{
+        const copies=items.map(l=>Object.assign(layer(target,l.name,l.kind),{visible:l.visible,opacity:l.opacity,isClippingMask:l.isClippingMask}));
+        target.layers.unshift(...copies);
+        return [original]; // Photoshop can return the source selection instead of the copies.
       },
       duplicate:async(name,merged)=>{
         operations.push('copyDocument');assert.equal(merged,true);
