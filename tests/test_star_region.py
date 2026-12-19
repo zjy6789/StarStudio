@@ -235,11 +235,11 @@ def test_large_display_glow_reflects_the_finite_kernel_even_on_short_axes(radius
     expected = stars.gaussian_halo(source, radius)*(1-spread)
     if spread:
         expected += stars.gaussian_halo(source, 3*radius)*spread
-    actual = stars._display_glow(source, radius, spread, lambda: False)
+    actual = stars._cosine_glow(source, radius, spread, lambda: False)
     np.testing.assert_array_equal(source, original)
     np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-6)
     scratch = source.copy()
-    reused = stars._display_glow(scratch, radius, spread, lambda: False, overwrite=True)
+    reused = stars._cosine_glow(scratch, radius, spread, lambda: False, overwrite=True)
     assert reused is scratch
     np.testing.assert_array_equal(actual, reused)
 
@@ -276,7 +276,7 @@ def test_large_display_glow_cache_is_private_and_cancel_does_not_publish(tmp_pat
     patch = preview_region(image, box, settings, tmp_path, cache, lambda: False)
     np.testing.assert_allclose(patch[32:, 32:], expected[32:, 32:], rtol=0, atol=1)
     assert 'glow' in cache['region'] and 'glow' not in cache
-    monkeypatch.setattr(stars, '_display_glow', lambda *args: pytest.fail('unexpected display pass'))
+    monkeypatch.setattr(stars, '_cosine_glow', lambda *args: pytest.fail('unexpected display pass'))
     np.testing.assert_array_equal(preview_region(image, box, settings, tmp_path, cache, lambda: False), patch)
     np.testing.assert_array_equal(process_region(image, box, settings, tmp_path, cache=cache), exact_tile)
     np.testing.assert_array_equal(encode16(process_stars(image, settings, tmp_path, cache=cache)[0][666:, 876:]),
@@ -602,7 +602,7 @@ def test_only_cached_sparse_light_gets_a_wider_transform_and_keeps_just_the_view
         assert overwrite and np.count_nonzero(src) == 3
         sizes.append(src.shape)
         return src
-    monkeypatch.setattr(stars, '_display_glow', record)
+    monkeypatch.setattr(stars, '_cosine_glow', record)
     opts['glow']['radius'] = 24
     assert preview_region(image, box, opts, tmp_path, cache, lambda: False) is not None
     assert sizes == [(fft.next_fast_len(1935, real=True), fft.next_fast_len(2695, real=True), 3)]

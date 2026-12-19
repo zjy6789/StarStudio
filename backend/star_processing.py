@@ -1,7 +1,7 @@
 """Star-layer edits using Siril synthesis, SciPy curves and OpenCV morphology.
 
 Bloom's quadratic soft knee is adapted from Keijiro Takahashi's MIT KinoBloom;
-see vendor/KINOBLOOM-LICENSE.txt. Pixels remain float32 throughout.
+see vendor/KINOBLOOM-LICENSE.txt. Images and cached stages use float32.
 """
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -611,8 +611,8 @@ def _display_bounds(shape, bounds, limit=4_500_000):
     return x, y, x+width, y+height
 
 
-def _display_glow(source, radius, spread, canceled, *, overwrite=False):
-    """Apply both finite kernels in one reflected cosine transform of an RGB16 preview tile."""
+def _cosine_glow(source, radius, spread, canceled, *, overwrite=False):
+    """Both finite reflected kernels in one transform, at the input precision."""
     check_cancel(canceled)
     from scipy import fft
 
@@ -625,7 +625,7 @@ def _display_glow(source, radius, spread, canceled, *, overwrite=False):
         t = np.arange(-half, half+1)
         weights = np.exp(-.5*t*t/(sigma*sigma))
         folded = np.bincount(t % (2*n), weights/weights.sum(), minlength=2*n)
-        return fft.rfft(folded).real[:n].astype(np.float32)
+        return fft.rfft(folded).real[:n].astype(source.dtype)
 
     inner = response(height, radius)[:, None]*(1-spread), response(width, radius)
     if spread:
@@ -662,7 +662,7 @@ def _display_glow(source, radius, spread, canceled, *, overwrite=False):
 def _diffuse(source, radius, spread, canceled, display):
     # Only called with private scratch. Reuse it on the last required pass.
     if display and _use_cosine(source.shape, radius, spread):
-        return _display_glow(source, radius, spread, canceled, overwrite=True)
+        return _cosine_glow(source, radius, spread, canceled, overwrite=True)
 
     def blur(sigma, *, last):
         if display:
@@ -792,11 +792,26 @@ def _adaptive_halo(image, glow, key, cache, canceled):
     h, w = image.shape[:2]
     channels = color_count(image)
     _, radius, spread = key
-    # Include the entire finite Gaussian support. Strips keep both working
-    # buffers out of the 24 MP edit, including during the outer pass.
+    halo = np.empty((h, w, channels), 'f4')
+    # The full image has no seam or repeated kernel margins. Only one
+    # float64 plane (<=256 MiB) is live, even for the widest halo.
+    if radius >= 4 and h*w*8 <= 256*1024**2 and max(h,w) <= 16384:
+        plane = np.empty((h, w, 1), 'f8')
+        for channel in range(channels):
+            check_cancel(canceled)
+            plane.fill(0)
+            for y, (indices, values) in selection['blocks'].items():
+                plane[y:].reshape(-1)[indices] = values[:,channel]
+            if np.any(plane):
+                _cosine_glow(plane, radius, spread, canceled, overwrite=True)
+            # Floating point roundoff must not subtract light from the sky.
+            np.maximum(plane[..., 0], 0, out=halo[..., channel])
+        check_cancel(canceled)
+        cache['glow'] = dict(key=key, halo=halo)
+        return
+    # Small kernels and very large images use bounded strips with full support.
     margin = int(4*(3*radius if spread else radius)+.5)
     step = max(1, 2_000_000//w)
-    halo = np.empty((h, w, channels), 'f4')
     for start in range(0, h, step):
         stop = min(h, start+step)
         top, bottom = max(0, start-margin), min(h, stop+margin)

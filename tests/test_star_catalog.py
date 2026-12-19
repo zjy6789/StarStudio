@@ -130,6 +130,44 @@ def test_adaptive_stripe_boundaries_match_full_gaussian_support(tmp_path):
     np.testing.assert_array_equal(cache['glow']['halo'], expected)
 
 
+@pytest.mark.parametrize('radius,spread',[(4,0),(12,.35),(48,1),(120,.8)])
+def test_full_adaptive_glow_preserves_reflected_edges_and_matches_double_precision(radius, spread):
+    from scipy.ndimage import gaussian_filter
+    from backend.star_processing import _adaptive_halo
+    # Uneven dimensions, independent colors, and a star touching each boundary.
+    pixels = np.zeros((67,103,3),'f4')
+    pixels[0:3, -5:] = [1.2, .63, .02]
+    pixels[-2:, :7] = [.04, .72, 1.2]
+    pixels[30:33, 70:74] = [.92, .9, 1.]
+    blocks = {}
+    for y in range(0,len(pixels),23):
+        part = pixels[y:y+23].reshape(-1,3)
+        ids = np.flatnonzero(part.max(1))
+        blocks[y] = (ids,part[ids])
+    cache = dict(glow_selection=dict(key='test',blocks=blocks))
+    _adaptive_halo(pixels,None,('test',radius,spread),cache,lambda:False)
+    halo = cache['glow']['halo']
+    def blur(r):
+        return gaussian_filter(pixels.astype('f8'), (r,r,0),mode='reflect',truncate=4)
+    reference = (1-spread)*blur(radius)+spread*blur(3*radius)
+    assert halo.dtype == np.float32 and halo.min() >= 0
+    np.testing.assert_allclose(halo,reference,rtol=1e-7,atol=1e-12)
+    np.testing.assert_array_equal(encode16(halo),encode16(reference.astype('f4')))
+
+
+def test_interrupted_full_glow_keeps_selection_but_not_a_partial_result(tmp_path,monkeypatch):
+    from backend import star_processing
+    cache = processing_source({}, 'stars')
+    stop = False
+    def first_channel(*args,**kwargs):
+        nonlocal stop
+        stop = True
+    monkeypatch.setattr(star_processing, '_cosine_glow', first_channel)
+    with pytest.raises(InterruptedError):
+        process_stars(field(),effects(),tmp_path,cache=cache,canceled=lambda:stop)
+    assert 'glow_selection' in cache and 'glow' not in cache
+
+
 def test_bright_objects_on_tile_boundaries_have_one_complete_footprint():
     import sep
     y, x = np.indices((650, 1080))
