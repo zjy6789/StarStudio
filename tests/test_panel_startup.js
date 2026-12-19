@@ -8,15 +8,20 @@ const plain=value=>JSON.parse(JSON.stringify(value));
 function panel(options={}) {
   const elements=new Map(),events=new Map(),intervals=new Map(),timeouts=new Map();
   const calls={requests:[],launch:[],external:[],writes:[],errors:[],uploads:0,pause:0,resume:0,pages:0,sync:[]};
-  for(const match of fs.readFileSync('plugin/index.html','utf8').matchAll(/<[^>]+id="([^"]+)"[^>]*>/g)) {
-    const classes=new Set((match[0].match(/class="([^"]*)"/)?.[1]||'').split(' '));
+  function element(tag='') {
+    const classes=new Set((tag.match(/class="([^"]*)"/)?.[1]||'').split(' '));
     const listeners=new Map(),attributes=new Map(),menu={children:[],appendChild(child){this.children.push(child);},set innerHTML(value){this.children=[];}};
-    elements.set(match[1],{value:'',checked:false,selectedIndex:0,disabled:false,tag:match[0].match(/^<([^\s>]+)/)[1],
+    return {value:tag.match(/ value="([^"]+)"/)?.[1]??'',checked:tag.includes(' checked'),selectedIndex:0,disabled:false,tag:tag.match(/^<([^\s>]+)/)?.[1],
+      set id(id){elements.set(id,this);},appendChild(){},set innerHTML(source){parse(source);},
       classList:{add:name=>classes.add(name),remove:name=>classes.delete(name),contains:name=>classes.has(name),
         toggle(name,on){if(on===undefined)on=!classes.has(name);on?classes.add(name):classes.delete(name);}},
       parentElement:{style:{}},setAttribute:(name,value)=>attributes.set(name,value),attributes,menu,
-      querySelector:()=>menu,addEventListener(name,action){if(!listeners.has(name))listeners.set(name,[]);listeners.get(name).push(action);},listeners});
+      querySelector:()=>menu,addEventListener(name,action){if(!listeners.has(name))listeners.set(name,[]);listeners.get(name).push(action);},listeners};
   }
+  function parse(source) {
+    for(const match of source.matchAll(/<[^>]+id="([^"]+)"[^>]*>/g)) elements.set(match[1],element(match[0]));
+  }
+  parse(fs.readFileSync('plugin/index.html','utf8'));
   const get=id=>{assert.ok(elements.has(id),'HTML element '+id);return elements.get(id);};
   const layer={id:11,name:'Original',blendMode:'normal'};
   const doc={id:7,width:6000,height:4000,bitsPerChannel:16,title:'Test',layers:[layer],activeLayers:[layer],activeHistoryState:{id:1}};
@@ -47,13 +52,14 @@ function panel(options={}) {
     forgetClosedPreview(){h.previewChecks=(h.previewChecks||0)+1;},
     sync:(next,old)=>calls.sync.push({next:plain(next),old:plain(old)})};
   let stackSetups=0,processSetups=0,prepareSetups=0;
-  const context={module:{exports:{}},ArrayBuffer,
+  const context={module:{exports:{}},ArrayBuffer,btoa,
     console:{log(){},error:(...args)=>calls.errors.push(args)},
-    document:{getElementById:get,createElement:()=>({}),
+    document:{getElementById:get,createElement:()=>element(),
       querySelectorAll:()=>[...elements.values()].filter(e=>['button','input','sp-picker'].includes(e.tag)),
       addEventListener:(name,action)=>events.set(name,action)},
     setInterval:(action,delay)=>{intervals.set(delay,action);return delay;},
     setTimeout:(action,delay)=>{timeouts.set(delay,action);return delay;},
+    clearTimeout:delay=>timeouts.delete(delay),
     fetch:async(url,requestOptions)=>{
       const route=new URL(url).pathname;
       calls.requests.push({route,options:plain(requestOptions)});
@@ -66,6 +72,15 @@ function panel(options={}) {
       return {ok:true,json:async()=>route==='/jobs'?{id:'extract-job'}:route==='/jobs/extract-job'?(h.jobState || {state:'done',progress:1,result:{background:'bg',stars:'stars',provider:'test',starEncoding:h.jobRequest.preserveModelBackground?h.jobRequest.starEncoding:'black'}}):data};
     },
     require:name=>{
+      if(options.livePages && ['./star-processing.js','./sky-detail.js'].includes(name)) {
+        const page={...context,module:{exports:{}}};
+        vm.runInNewContext(fs.readFileSync('plugin/'+name,'utf8'),page);
+        return {setup:args=>{
+          if(name==='./star-processing.js')h.processOptions=args;
+          return page.module.exports.setup(args);
+        }};
+      }
+      if(name==='./star-parameters.json')return require('../plugin/star-parameters.json');
       if(name==='./host.js')return host;
       if(name==='./manifest.json')return manifest;
       if(name==='./bridge.json')return {url:'http://127.0.0.1:8765',token:'test-token',launcher:'D:\\StarStudio\\Start.exe',starnet:'D:\\engine\\starnet2.exe'};
@@ -697,6 +712,51 @@ test('returning to an open project restores star, sky and blend by ID, not docum
   assert.deepEqual(inputs(),other);
   assert.deepEqual(h.starSettings,{strength:0,glow:true});
   assert.equal(h.calls.requests.length,reads);assert.equal(h.calls.uploads,0);
+});
+
+test('live star and sky pages recall different processing choices without a preview or a file request',async()=>{
+  const h=panel({livePages:true});await h.settle();
+  h.host.constants.DocumentMode={RGB:'rgb'};h.doc.mode='rgb';
+  h.doc.layers.push({id:12,name:'星点_processed'},{id:13,name:'背景副本',visible:true},{id:14,name:'背景副本',visible:true});
+  h.doc.activeHistoryState.id++;await h.tick(800);
+  const b={...h.doc,id:8,layers:h.doc.layers.map(l=>({...l}))};
+  h.host.app.documents.push(b);
+  const count=h.calls.requests.length;
+  const pick=async(id,i)=>{h.get(id).selectedIndex=i;await h.emit(id,'change');};
+  const amount=async(id,v)=>{h.get(id).value=v;await h.emit(id,'change');};
+  const check=async(id,yes)=>{h.get(id).checked=yes;await h.emit(id,'change');};
+  for(const second of [false,true]){
+    if(second){h.host.app.activeDocument=b;await h.tick(800);}
+    await h.emit('processTab');
+    await pick('processSource',second?1:2);await pick('processBackground',second?4:3);
+    await pick('processRelation',second?2:3);
+    await check('reductionEnabled',true);
+    await amount('process_reduction_strength',second?'0':'0.3275');
+    await check('glowEnabled',second);await check('processSplitGlow',second);
+    await h.emit('backgroundTab');await pick('backgroundSource',second?3:4);
+    await pick('detailMode',second?0:2);await amount('detailAmount',second?'35':'52');
+    await check('detailProtect',!second);
+  }
+  for(const second of [false,true,false]){
+    h.host.app.activeDocument=second?b:h.doc;await h.tick(800);
+    const value=h.processOptions.value;
+    assert.equal(value('backgroundSource'),second?13:14);
+    assert.equal(Number(h.get('detailRange').value),second?35:52);
+    assert.equal(h.get('detailMode').selectedIndex,second?0:2);
+    assert.equal(h.get('detailProtect').checked,!second);
+    await h.emit('processTab');
+    assert.equal(value('processSource'),second?11:12);
+    assert.equal(value('processBackground'),second?14:13);
+    assert.equal(value('processBlend'),second?'linearDodge':'linearLight');
+    assert.equal(h.get('process_reduction_strength').value,second?'0':'0.3275');
+    assert.equal(h.get('glowEnabled').checked,second);
+    assert.equal(h.get('processSplitGlow').checked,second);
+    assert.equal(h.get('processExecute').disabled,true);
+    assert.equal(h.get('processStart').disabled,false,h.get('processPreviewHint').textContent);
+    await h.emit('backgroundTab');
+  }
+  assert.deepEqual(h.calls.errors,[]);assert.equal(h.calls.requests.length,count);
+  assert.equal(h.calls.uploads,0);
 });
 
 test('a stale panel click cannot use matching IDs from another photo before the layer tick',async()=>{
