@@ -25,12 +25,12 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   const committed={},sliderTick={};
   function setNumber(id,value,fromSlider=false) {
     committed[id]=Number(value);
-    $(id).value=value;
+    $(id).value=String(value);
     if(!fromSlider) $(id+'_range').value=sliderTick[id](value);
   }
   function readNumber(id,min,max) {
-    const raw=$(id).value,n=Number(raw);
-    return raw!=null && String(raw).trim()!=='' && n>=min && n<=max?n:null;
+    const raw=String($(id).value).trim(),n=Number(raw);
+    return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw) && n>=min && n<=max?n:null;
   }
   function settings() {
     const result={};
@@ -562,19 +562,22 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         $(id).addEventListener('change',()=>{glowMode();schedule();});
         continue;
       }
-      // Use integer steps in Spectrum. The number field stays in actual units, including off-step edits.
+      // UXP rounds number inputs to their step on blur. Keep typed precision independent of the thumb.
       const tick=sliderTick[id]=value=>Math.round((value-min)/step);
-      el.innerHTML='<div class="row"><label>'+label+'</label><input id="'+id+'" type="number" class="numeric" min="'+min+'" max="'+max+'" step="'+step+'" value="'+defaultValue+'"></div><sp-slider id="'+id+'_range" variant="filled" fill-offset="left" show-value="false" aria-label="'+label+'" min="0" max="'+tick(max)+'" step="1" value="'+tick(defaultValue)+'"></sp-slider>';
+      el.innerHTML='<div class="row"><label>'+label+'</label><input id="'+id+'" type="text" class="numeric" aria-label="'+label+'" value="'+defaultValue+'"></div><sp-slider id="'+id+'_range" variant="filled" fill-offset="left" show-value="false" aria-label="'+label+'" min="0" max="'+tick(max)+'" step="1" value="'+tick(defaultValue)+'"></sp-slider>';
       (primary.includes(key)?basic:advanced).appendChild(el);
-      $(id).addEventListener('change',()=>{
+      function commitNumber() {
         const n=readNumber(id,min,max);
         if(n===null) {
           setNumber(id,committed[id]);
           status(label+'范围为 '+min+' 到 '+max+'，已恢复为 '+committed[id]+'。',true);
           return;
         }
+        if(n===committed[id])return;
         setNumber(id,n);parameterChanged();
-      });
+      }
+      $(id).addEventListener('change',commitNumber);
+      $(id).addEventListener('blur',commitNumber);
       const slider=$(id+'_range');
       function slide() {
         const position=Math.round(Number(slider.value));

@@ -70,7 +70,7 @@ function processingHarness(setupOverrides={}) {
       classList:{toggle(name,enabled){if(enabled===undefined)enabled=!classes.has(name);enabled?classes.add(name):classes.delete(name);},contains:name=>classes.has(name)},
       setAttribute(){},appendChild(child){this.children.push(child);if(this.connected)connect(child);},
       addEventListener(name,action){this.listeners[name]=action;},
-      set innerHTML(html){for(const match of html.matchAll(/<[^>]+id="([^"]+)"[^>]*>/g)){const child=element();child.id=match[1];child.value=match[0].match(/value="([^"]+)"/)?.[1]??'';this.appendChild(child);}}};
+      set innerHTML(html){for(const match of html.matchAll(/<[^>]+id="([^"]+)"[^>]*>/g)){const child=element();child.id=match[1];child.type=match[0].match(/\btype="([^"]+)"/)?.[1];child.value=match[0].match(/value="([^"]+)"/)?.[1]??'';this.appendChild(child);}}};
   }
   for(const match of fs.readFileSync('plugin/index.html','utf8').matchAll(/id="([^"]+)"/g)) {const node=element();node.id=match[1];connect(node);}
   const document={createElement:element,getElementById:id=>elements.get(id)?.connected?elements.get(id):null};
@@ -190,6 +190,29 @@ test('Spectrum thumb steps preserve min, max, negative and fractional parameter 
   assert.equal(Number(h.elements.get('process_glow_color').value),1.5);
 });
 
+test('a typed off-step value survives focus loss, preview, document switches and a split-layer apply',async()=>{
+  let page='process';
+  const h=processingHarness({currentPage:()=>page}),id='process_reduction_strength';
+  h.layers.get(11).blendMode='linearLight';h.values.processBlend='linearLight';
+  h.emit('processSource','change',11);h.emit('processNatural','click');
+  // PS 27.1 rounds a number input with step=.01 before the change handler sees it.
+  assert.equal(h.elements.get(id).type,'text');
+  h.emit(id,'blur','0.3275');h.emit(id,'change');h.emit(id+'_range','change');
+  await h.tick(180);
+  assert.equal(h.calls.jobs[0].request.settings.reduction.strength,.3275);
+  h.finish('job1');await h.tick(150);
+  page='stack';h.ui.pageChanged();await h.flush();
+  h.doc.id=8;h.doc.activeHistoryState.id++;
+  page='process';h.ui.pageChanged();
+  h.elements.get('glowEnabled').checked=true;h.emit('glowEnabled','change');
+  h.elements.get('processSplitGlow').checked=true;
+  await h.emit('processExecute','click');
+  assert.equal(h.calls.jobs.at(-1).request.splitGlow,true);
+  assert.equal(h.calls.jobs.at(-1).request.settings.reduction.strength,.3275);
+  assert.equal(h.elements.get(id).value,'0.3275');
+  assert.equal(h.calls.applied.length,1);
+});
+
 test('blank or out-of-range edits keep the last exact star setting without a false zero or a new job',async()=>{
   const h=processingHarness();
   h.emit('processSource','change',11);
@@ -203,7 +226,7 @@ test('blank or out-of-range edits keep the last exact star setting without a fal
   assert.equal(Number(h.elements.get(id+'_range').value),33);
   h.emit(id+'_range','change');
   assert.equal(Number(h.elements.get(id).value),.3275);
-  for(const bad of ['', '  ', 'abc', '-0.5', '1.5']) {
+  for(const bad of ['', '  ', 'abc', '-0.5', '1.5', '0x1', '0.4.1']) {
     h.emit(id,'change',bad);
     assert.equal(Number(h.elements.get(id).value),.3275);
     assert.match(h.calls.status.at(-1).message,/缩星强度.*0.*1/);
