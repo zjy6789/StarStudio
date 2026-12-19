@@ -2,6 +2,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
+const manifest=require('../plugin/manifest.json');
 
 const plain=value=>JSON.parse(JSON.stringify(value));
 function panel(options={}) {
@@ -32,6 +33,7 @@ function panel(options={}) {
     write:async(doc,key,meta,name)=>{const layer={id:20+doc.layers.length,name,visible:true};doc.layers.unshift(layer);doc.activeHistoryState.id++;return layer;},
     setStarBlendMode:(layer,mode)=>{layer.blendMode=mode;}};
   h.host=host;
+  h.health=options.health || {ok:true,version:manifest.version,session:'worker1'};
   const settings={name:'model-settings.json',read:async()=>JSON.stringify(options.saved||{executable:'D:\\engine\\starnet2.exe',stride:1,decomposition:0}),
     write:async value=>calls.writes.push(JSON.parse(value))};
   const storage={getDataFolder:async()=>({getEntries:async()=>options.fresh?[]:[settings],createFile:async()=>settings}),
@@ -53,14 +55,16 @@ function panel(options={}) {
       const route=new URL(url).pathname;
       calls.requests.push({route,options:plain(requestOptions)});
       if(route==='/health' && (!h.online || h.healthFailures-->0))throw new Error('connection refused');
+      if(route==='/health')return {ok:h.health.ok,status:h.health.ok?200:403,json:async()=>h.health};
       if(route==='/starnet-info' && h.modelError)throw new Error(h.modelError);
       if(route==='/starnet-discover' && h.discoveryGate)await h.discoveryGate;
       if(route==='/jobs')h.jobRequest=JSON.parse(requestOptions.body);
-      const data=route==='/starnet-info'?(options.infoByPath?.[JSON.parse(requestOptions.body).executable]||h.modelInfo):route==='/starnet-discover'?h.candidate:{ok:true,version:'0.6.0',session:'worker1'};
+      const data=route==='/starnet-info'?(options.infoByPath?.[JSON.parse(requestOptions.body).executable]||h.modelInfo):route==='/starnet-discover'?h.candidate:{ok:true};
       return {ok:true,json:async()=>route==='/jobs'?{id:'extract-job'}:route==='/jobs/extract-job'?(h.jobState || {state:'done',progress:1,result:{background:'bg',stars:'stars',provider:'test',starEncoding:h.jobRequest.preserveModelBackground?h.jobRequest.starEncoding:'black'}}):data};
     },
     require:name=>{
       if(name==='./host.js')return host;
+      if(name==='./manifest.json')return manifest;
       if(name==='./bridge.json')return {url:'http://127.0.0.1:8765',token:'test-token',launcher:'D:\\StarStudio\\Start.exe',starnet:'D:\\engine\\starnet2.exe'};
       if(name==='uxp')return {storage:{localFileSystem:storage},shell:{openPath:async(...args)=>{calls.launch.push(args);return h.launchError;},
         openExternal:async(...args)=>{calls.external.push(args);return h.externalError||'';}}};
@@ -402,6 +406,45 @@ for(const id of ['previewID','detailPreviewID','backgroundPreviewID','colorPrevi
     assert.equal(h.processOptions.selectedLayer('source').doc,other);
   });
 }
+
+for(const [health,reason] of [
+  [{ok:false,error:'本地服务认证失败'},/认证.*关闭.*重开/],
+  [{ok:true,version:'0.0.1',session:'old'},/版本.*0\.0\.1.*关闭.*重开/]
+]) test('a conflicting worker fails immediately, preserves local settings and can recover: '+reason,async()=>{
+  const saved={executable:'E:\\Photos\\starnet++.exe',stride:2,decomposition:0};
+  const h=panel({health,saved});await h.settle();
+  assert.equal(h.calls.launch.length,0);
+  assert.equal(h.calls.requests.length,1);
+  assert.match(h.get('status').textContent,reason);
+  assert.equal(h.session,undefined);
+  assert.equal(h.get('executable').value,saved.executable);
+  assert.equal(h.get('stride').selectedIndex,2);
+  h.health={ok:true,version:manifest.version,session:'correct'};
+  await h.command('uxpshowpanel');
+  assert.equal(h.session,'correct');
+  h.chosenFile={nativePath:'D:\\test\\starnet2.exe'};await h.emit('chooseExecutable');
+  assert.equal(h.calls.writes.at(-1).executable,h.chosenFile.nativePath);
+});
+
+test('the heartbeat stops on a version conflict and a later job cannot use the stale backend',async()=>{
+  const h=panel();await h.settle();
+  h.health={ok:true,version:'0.0.1',session:'wrong'};
+  await h.tick(20000);
+  assert.match(h.get('status').textContent,/版本.*0\.0\.1/);
+  const count=h.calls.requests.length;
+  await h.tick(20000);assert.equal(h.calls.requests.length,count);
+  await assert.rejects(h.stackOptions.job({op:'stack'}),/版本/);
+  assert.equal(h.calls.launch.length,0);
+  assert.equal(h.session,'worker1');
+  assert.ok(!h.calls.requests.some(r=>r.route==='/jobs'));
+});
+
+test('a conflict after launching fails without waiting for a false startup timeout',async()=>{
+  const h=panel({healthFailures:1,health:{ok:false,error:'本地服务认证失败'}});await h.settle();
+  assert.equal(h.calls.launch.length,1);assert.equal(h.calls.requests.length,2);
+  assert.match(h.get('status').textContent,/认证/);
+  assert.equal(h.calls.pause,h.calls.resume);
+});
 
 test('startup launches on demand and waits for health before enabling actions',async()=>{
   const h=panel({healthFailures:2});await h.settle();

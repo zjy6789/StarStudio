@@ -105,6 +105,9 @@ async function findModel(automatic=false) {
 
 function status(message, error=false) { $('status').textContent=message; $('status').className=error?'error':''; }
 function report(x) { $('progress').value=x; }
+function serviceConflict(reason) {
+  return Object.assign(new Error(reason+'。请关闭旧面板，等后台空闲退出（约两分钟）后重开配套面板。'),{conflict:true});
+}
 async function api(path, body, binary=false, method='GET') {
   const options = {method,headers:{'X-Star-Token':config.token}};
   if (body!==undefined) {
@@ -113,6 +116,7 @@ async function api(path, body, binary=false, method='GET') {
     options.body=body instanceof ArrayBuffer?body:JSON.stringify(body);
   }
   const r = await fetch(config.url+path, options);
+  if(path==='/health' && r.status===403) throw serviceConflict('后台认证失败，可能仍在运行另一个安装目录的组件');
   if (!r.ok) { let e; try { e=await r.json(); } catch(_) { e={error:'HTTP '+r.status}; } throw new Error(e.error); }
   return binary?r.arrayBuffer():r.json();
 }
@@ -272,17 +276,22 @@ function useActive(id) {
 }
 async function connectService() {
   const info=await api('/health');
+  const version=require('./manifest.json').version;
+  if(info.version!==version) throw serviceConflict('面板版本 '+version+' 与后台版本 '+(info.version || '未知')+' 不一致');
   processUI?.serviceSession(info.session);
   serviceReady=true;
 }
 async function ensureService() {
-  try { await connectService(); return; } catch(e) { serviceReady=false; }
+  try { await connectService(); return; } catch(e) { serviceReady=false;if(e.conflict) throw e; }
   status('正在准备图像处理…');
   const error=await require('uxp').shell.openPath(config.launcher,'启动星点处理组件，仅在使用插件期间后台运行，不会设置开机自启。');
   if(error) throw new Error('未能启动图像处理组件：'+error);
   for(let i=0;i<30;i++) {
     try { await connectService(); return; }
-    catch(e) { if(i===29) throw new Error('图像处理组件启动失败，请检查 artifacts/bridge-background.log。'); }
+    catch(e) {
+      if(e.conflict) throw e;
+      if(i===29) throw new Error('图像处理组件启动失败，请检查 artifacts/bridge-background.log。');
+    }
     await new Promise(resolve=>setTimeout(resolve,500));
   }
 }
@@ -585,13 +594,19 @@ residualUI=require('./residual-compare.js').setup({run,api,status,report,selecte
 syncLayers();
 setInterval(syncLayers,800);
 document.addEventListener('uxpcommand',event=>{
-  if(event.commandId==='uxpshowpanel') {panelVisible=true;syncLayers();run(async()=>{});}
+  if(event.commandId==='uxpshowpanel') {panelVisible=true;syncLayers();run(async()=>{if(!modelInfo) await checkModel();});}
   if(event.commandId==='uxphidepanel') {panelVisible=false;if(!busy) processUI.pageChanged();}
 });
-setInterval(()=>{if(panelVisible && serviceReady && !busy) api('/health').catch(()=>{serviceReady=false;});},20000);
+setInterval(()=>{
+  if(panelVisible && serviceReady && !busy) connectService().catch(e=>{
+    serviceReady=false;
+    if(e.conflict) status(e.message,true);
+  });
+},20000);
 run(async()=>{
-  const userPath=await restoreModelSettings();inputState();await checkModel();
+  const userPath=await restoreModelSettings();inputState();
+  await ensureService();await checkModel();
   if(!userPath && modelInfo?.installation?.ready!==true)try{await findModel(true);}catch(error){modelState(error.message);}
   status('选择照片开始堆栈，或切换到其他工具。');
-});
+},false,true);
 module.exports={api,extract,refresh};

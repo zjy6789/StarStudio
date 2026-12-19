@@ -28,12 +28,9 @@ def panel(dest):
     manifest.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding='utf8')
     script = dest/'main.js'
     code = script.read_text(encoding='utf8')
-    if "127.0.0.1:8765" not in code or code.count("const info=await api('/health');") != 1:
+    if "127.0.0.1:8765" not in code or "if(info.version!==version)" not in code:
         raise ValueError('检查试用版后台连接与版本校验。')
     code = code.replace('127.0.0.1:8765', f'127.0.0.1:{PORT}')
-    code = code.replace("const info=await api('/health');",
-                        "const info=await api('/health');\n  if(info.version!=='"+spec['version']+
-                        "') throw new Error('试用面板与后台版本不符。');")
     script.write_text(code, encoding='utf8')
     return spec['version']
 
