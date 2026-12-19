@@ -11,7 +11,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   let paused=false,modalBusy=false,compositionVersion=0,compositionKey=null,nativeQueue=Promise.resolve(),failedKey=null,runningKey=null;
   let displayed=null,compositionError=null,selectionError=null,canceling=null,pendingResultKey=null;
   let warming=null,quickPending=null,quickRunning=false,settled=false,viewTimer=null;
-  let radiusDrag=null;
+  let radiusDrag=null,deferredJob=null;
   let strengthControl='reduction';
   let adoptingJob=false,applyTarget=null,session=null;
   const applied=[];
@@ -307,6 +307,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     if(hold && displayed?.region) displayed.region.held=true;
     else clearRegion();
     if(!jobID || jobID===canceling) return;
+    deferredJob=null;
     const id=canceling=jobID;
     api('/jobs/'+id,undefined,false,'DELETE').catch(()=>{if(canceling===id) canceling=null;});
   }
@@ -324,7 +325,15 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     settled=true;
     startWorker();
   }
+  function finishDrag() {
+    if(!deferredJob) return;
+    const id=deferredJob;
+    deferredJob=null;
+    // A bounded server timeout also covers a missed release or a lost POST.
+    api('/jobs/'+id+'/finish',{}).catch(()=>{});
+  }
   function released() {
+    finishDrag();
     radiusDrag=null;
     // A missed pointerup (including keyboard changes) still has the quiet timer.
     if(timer===null) return;
@@ -358,6 +367,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         if(early && worker) await worker;
         if(early && modalBusy) await nativeQueue;
         if(current() && await host.starView(preview) && current()) {
+          if(radiusDrag) radiusDrag.probing=true;
           if(early) radiusDrag.awaitingFrame=true;
           clearTimeout(timer);onSettled();
         }
@@ -545,8 +555,13 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       else frame.region.held=false;
     }
     request.waitForPreview=true;
+    if(box && radiusDrag?.probing && !adoptingJob) request.deferFull=true;
     const created=await api('/jobs',request);jobID=created.id;
     if(!adoptingJob && (paused || selectionError || currentPage()!=='process' || desired?.key!==key)) cancel(frame?.region?.held);
+    else if(request.deferFull && created.deferFull===true) {
+      deferredJob=created.id;
+      if(!radiusDrag || adoptingJob) finishDrag();
+    }
     // Optional display only. Keep polling the full job even when a late
     // region is still in transit or Photoshop is busy.
     let ready=false,attempted=false,checking=false,done=false,earlyPolls=0;
@@ -603,7 +618,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         await new Promise(resolve=>setTimeout(resolve,early?50:150));
       }
     } finally {
-      jobID=null;canceling=null;
+      jobID=null;canceling=null;deferredJob=null;
       if(box && (!done || !current()) && !frame.region?.held) clearRegion(frame,preview);
     }
   }
@@ -765,7 +780,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       // the exact request by revision and settings, uploads by source alone.
       applyTarget=snapshot?.target;
       if(applyTarget?.enabled && worker && !canceling && runningKey===applyTarget.key && desired?.key===runningKey) {
-        adoptingJob=true;clearRegion();status('正在完成本次全分辨率计算…');
+        adoptingJob=true;finishDrag();clearRegion();status('正在完成本次全分辨率计算…');
       } else cancel();
       try {await worker;}
       finally {adoptingJob=false;applyTarget=null;await nativeQueue;}

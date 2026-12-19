@@ -104,8 +104,9 @@ function processingHarness(setupOverrides={}) {
       const id='job'+(calls.jobs.length+1),entry={id,state:'running',progress:.25,request:body};
       calls.jobs.push(entry);jobs.set(id,entry);
       const gate=harness.createGate;harness.createGate=null;if(gate)await gate.promise;
-      return {id,waitForPreview:!!harness.waitForPreview};
+      return {id,waitForPreview:!!harness.waitForPreview,deferFull:harness.deferFull && body.deferFull};
     }
+    if(path.endsWith('/finish')) return {ok:true};
     if(path.startsWith('/jobs/') && path.endsWith('/region')) {
       assert.equal(binary,true);
       if(harness.regionGate) await harness.regionGate.promise;
@@ -678,6 +679,38 @@ test('radius cadence avoids wasted jobs, refines deliberate moves early and rese
   h.emit('process_glow_radius_range','pointerup');await h.flush();
   assert.equal(h.jobs.get('job3').request.settings.glow.radius,16);
 });
+
+for(const end of ['release','apply','early release','early apply','obsolete','legacy','idle']) {
+  test('only a matching drag bypasses the full-frame delay on '+end,async()=>{
+    const h=await reductionHarness({glow:true});
+    h.host.starView=async()=>[112,40,128,48];
+    h.deferFull=end!=='legacy';
+    const create=h.createGate=deferred();
+    h.emit('process_glow_radius_range','input',13);
+    await h.tick(end==='idle'?180:80);
+    assert.equal(!!h.jobs.get('job2').request.deferFull,end!=='idle');
+    if(!end.startsWith('early')) {create.resolve();await h.flush();}
+    let apply;
+    if(end.endsWith('apply')) apply=h.emit('processExecute','click');
+    else if(end==='obsolete') h.emit('process_glow_radius_range','input',14);
+    else if(end!=='idle') {
+      h.emit('process_glow_radius_range','pointerup');
+      h.emit('process_glow_radius_range','pointerup');
+    }
+    create.resolve();await h.flush();
+    const finished=h.calls.api.filter(a=>a.path.endsWith('/finish'));
+    if(['legacy','obsolete','idle'].includes(end)) assert.deepEqual(finished,[]);
+    else assert.deepEqual(finished,[{path:'/jobs/job2/finish',method:'POST'}]);
+    assert.equal(h.calls.jobs.length,2);
+    if(end==='obsolete') assert.equal(h.jobs.get('job2').cancel,true);
+    else {
+      h.finish('job2');await h.tick(50);await h.tick(150);
+      if(apply) {await apply;assert.equal(h.calls.outputs.length,1);}
+      else assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+      assert.equal(h.calls.jobs.length,2);
+    }
+  });
+}
 
 test('a deliberate move can refine after the preceding canceled job releases its input',async()=>{
   const h=await reductionHarness({glow:true});
