@@ -2,7 +2,7 @@ const host=require('./host.js');
 const $=id=>document.getElementById(id);
 const spec=require('./star-parameters.json');
 const tools=Object.entries(spec.tools).map(([name,tool])=>[
-  name,tool.title,tool.hint,Object.entries(tool.parameters).map(([key,p])=>[key,p.label,p.min,p.max,p.step,p.default])
+  name,tool.title,tool.hint,Object.entries(tool.parameters).map(([key,p])=>[key,p.label,p.min,p.max,p.step,p.initial ?? p.default])
 ]);
 
 function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,currentPage,
@@ -464,7 +464,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       $(other+'Disclosure').textContent=title+(opened?' ▴':' ▾');
     }
   }
-  for(const name of ['curve','coma','reduction','glow','color']) {
+  for(const name of ['reduction','glow','curve','color','coma']) {
     const [,title,hint,specs]=tools.find(t=>t[0]===name);
     const box=document.createElement('div');box.className='processTool';
     box.innerHTML='<div class="processToolHeader"><input type="checkbox" id="'+name+'Enabled" aria-label="启用'+title+'"><button id="'+name+'Disclosure" aria-expanded="false">'+title+' ▾</button></div><div id="'+name+'Details" class="processToolBody"><div class="hint">'+hint+'</div></div>';
@@ -475,7 +475,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const toggle=document.createElement('button');toggle.id=name+'AdvancedToggle';toggle.className='processAdvancedToggle';
     toggle.textContent='高级参数 ▾';toggle.setAttribute('aria-expanded','false');
     body.appendChild(basic);body.appendChild(toggle);body.appendChild(advanced);
-    const primary={curve:['exposure'],coma:['strength'],reduction:['strength'],glow:['strength','radius'],color:['saturation']}[name];
+    const primary={curve:['exposure'],coma:['strength'],reduction:['strength','dim','bright'],glow:['strength','radius'],color:['saturation']}[name];
     if(name==='curve') {const img=document.createElement('img');img.id='processCurve';advanced.appendChild(img);}
     for(const [key,label,min,max,step,defaultValue] of specs) {
       const id='process_'+name+'_'+key;

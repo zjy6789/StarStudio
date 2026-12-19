@@ -12,10 +12,12 @@
       }
     },
     "reduction": {
-      "title": "缩星",
-      "hint": "先调整缩星强度；默认保护暗星与亮星核心。半径按原图像素设置，请在 100% 视图检查小星点；照片尺寸不能代表星点大小。",
+      "title": "自然缩星",
+      "hint": "暗星保留和亮星保护越高，对应星点变化越小。建议在 100% 下检查。",
       "parameters": {
         "strength": {"label":"缩星强度","min":0,"max":1,"step":0.01,"default":0.35,"unit":"ratio"},
+        "dim": {"label":"暗星保留","min":0,"max":1,"step":0.01,"default":0,"initial":0.6,"unit":"ratio"},
+        "bright": {"label":"亮星保护","min":0,"max":1,"step":0.01,"default":0,"initial":0.75,"unit":"ratio"},
         "radius": {"label":"收缩半径（原图像素）","min":0.1,"max":8,"step":0.1,"default":1,"unit":"px"},
         "threshold": {"label":"暗星保护阈值","min":0,"max":1,"step":0.001,"default":0.01,"unit":"ratio"},
         "protect": {"label":"高光保护起点","min":0.01,"max":1,"step":0.01,"default":0.8,"unit":"ratio"}

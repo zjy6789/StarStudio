@@ -240,8 +240,13 @@ def eroded_luminance(lum, radius):
     return erode(low)*(1-(radius-low))+erode(low+1)*(radius-low)
 
 
-def _reduction_gain(lum, eroded, amount, threshold, protect):
+def _reduction_gain(lum, eroded, amount, threshold, protect, dim=0., bright=0.):
     weight = smooth((lum-threshold)/.03)*(1-smooth((lum-protect)/max(1-protect, .001)))
+    if dim or bright:
+        # Retain a soft luminance floor even for stars smaller than the
+        # structuring element. Keep the target independent of opacity/radius.
+        weight *= (1-.12*max(dim, bright))*(1-dim*.09/(.09+lum))
+        weight *= 1-bright*smooth((lum-.24)/.56)
     target = lum+(eroded-lum)*weight*amount
     return np.divide(target, lum, out=np.ones_like(lum), where=lum > 1e-12)
 
@@ -263,7 +268,7 @@ def _pixel_blocks(shape, block_pixels, block, canceled, *, parallel_at=1_000_000
                 list(executor.map(block, (slice(y, y+step) for y in starts[i:i+workers])))
 
 
-def reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled=lambda: False):
+def reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled=lambda: False, *, dim=0., bright=0.):
     """Skip only exact identity gains. Keep dense fields on the vector path."""
     if not amount:
         return
@@ -273,10 +278,10 @@ def reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled=lambda: Fa
         active = (luma > threshold) & (target != luma)
         if pixels.flags.c_contiguous and np.count_nonzero(active) < .2*luma.size:
             idx = np.flatnonzero(active)
-            gain = _reduction_gain(luma.ravel()[idx], target.ravel()[idx], amount, threshold, protect)
+            gain = _reduction_gain(luma.ravel()[idx], target.ravel()[idx], amount, threshold, protect, dim, bright)
             pixels.reshape(-1, pixels.shape[-1])[idx] *= gain[:, None]
         else:
-            pixels *= _reduction_gain(luma, target, amount, threshold, protect)[..., None]
+            pixels *= _reduction_gain(luma, target, amount, threshold, protect, dim, bright)[..., None]
 
     _pixel_blocks(rgb.shape, 262144, block, canceled)
 
@@ -363,7 +368,7 @@ def _halo_reuse_limit(image, reduction, glow, stage, canceled):
     """Limit stale-light error, independently of the strength used to warm up."""
     if not glow.get('strength'):
         return 1.
-    key = (reduction['threshold'], reduction['protect'], glow['lower'], glow['upper'],
+    key = (reduction['threshold'], reduction['protect'], reduction['dim'], reduction['bright'], glow['lower'], glow['upper'],
            glow['softness'], glow['radius'], glow['spread'])
     if stage.get('sensitivityKey') != key:
         # Reduction scales all channels together. Bound the rate of change
@@ -376,7 +381,7 @@ def _halo_reuse_limit(image, reduction, glow, stage, canceled):
             luma = stage['lum'][area]
             ids = np.flatnonzero((peak > knee) & (luma > reduction['threshold']))
             gain = _reduction_gain(luma.ravel()[ids], stage['eroded'][area].ravel()[ids],
-                                   1., reduction['threshold'], reduction['protect'])
+                                   1., reduction['threshold'], reduction['protect'], reduction['dim'], reduction['bright'])
             change[area].reshape(-1)[ids] = peak.ravel()[ids]*np.maximum(0, 1-gain)
         _pixel_blocks(image.shape, 262144, block, canceled)
         spread, radius = glow['spread'], glow['radius']
@@ -461,7 +466,8 @@ def star_basis_band(image, cache, basis, end, rows):
                 stage = cache['reduction']
                 amount = reduction['strength'] if mode == 'glow' else 1.
                 reduce_rgb(rgb, stage['lum'][rows][area], stage['eroded'][rows][area], amount,
-                           reduction['threshold'], reduction['protect'])
+                           reduction['threshold'], reduction['protect'], dim=reduction.get('dim', 0),
+                           bright=reduction.get('bright', 0))
             if glow is not None:
                 apply_glow(rgb, cache['glow']['halo'][rows][area], glow)
         np.clip(rgb, 0, 1, out=rgb)
@@ -487,7 +493,7 @@ def star_basis_changes(image, cache, basis, rows):
         changes[:, :2] = ids.astype('<u4').view('<u2').reshape(-1, 2)
         low = image[rows].reshape(-1, 4)[ids, :3]
         gain = _reduction_gain(lum.ravel()[ids], eroded.ravel()[ids], 1.,
-                               reduction['threshold'], reduction['protect'])
+                               reduction['threshold'], reduction['protect'], reduction.get('dim', 0), reduction.get('bright', 0))
         high = low*gain[:, None]
         halo = cache['glow']['halo'][rows].reshape(-1, 3)[ids] if basis['glow'] else None
         for start, rgb in [(2, low), (5, high)]:
@@ -922,7 +928,7 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             check_cancel(canceled)
             if cache is not None and lum.nbytes+eroded.nbytes <= 256*1024**2:
                 cache['reduction'] = dict(key=key, lum=lum, eroded=eroded)
-        reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled)
+        reduce_rgb(rgb, lum, eroded, amount, threshold, protect, canceled, dim=reduction['dim'], bright=reduction['bright'])
         del lum, eroded, cached
     progress(.4)
     check_cancel(canceled)

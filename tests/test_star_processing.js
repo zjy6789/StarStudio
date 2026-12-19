@@ -27,7 +27,7 @@ test('initialization and reset restore valid, neutral star-processing defaults',
   context.module.exports.setup({value:()=>null,currentPage:()=>'process'});
   const defaults={curve:{exposure:0,shadows:.25,midtones:.5,highlights:.75},
     coma:{strength:.5,sigma:2,radius:8,roundness:.9},
-    reduction:{strength:.35,radius:1,threshold:.01,protect:.8},
+    reduction:{strength:.35,dim:.6,bright:.75,radius:1,threshold:.01,protect:.8},
     glow:{strength:1,radius:12,lower:.2,upper:1,softness:.1,spread:.35},
     color:{saturation:1,protect:.85}};
   function check() {
