@@ -100,7 +100,7 @@ class Store:
             if 'starReader' in entry:
                 # A disconnected poller can release the input while native
                 # kernels still read it. Let the last reader unmap the file.
-                entry['starReader']['cancel'] = True
+                self.signal_job(entry['starReader']['id'], cancel=True)
                 entry['discard'] = True
                 return
             if self.basis and key in (self.basis['image'], self.basis['source']):
@@ -257,12 +257,23 @@ class Store:
                                       (wait == 'region' and 'region' in job), timeout=.15)
         return job.copy()
 
+    def signal_job(self, key, *, cancel=False):
+        with self.changed:
+            job = self.jobs[key]
+            if cancel:
+                job['cancel'] = True
+            job.pop('deferFull', None)
+            self.changed.notify_all()
+
     def job(self, request):
         if not isinstance(request, dict) or not isinstance(request.get("op"), str) or not request["op"].strip():
             raise ValueError("作业请求必须为对象，且包含非空字符串 op")
         operation = request["op"]
         key = uuid.uuid4().hex
         job = {"id": key, "state": "queued", "progress": 0}
+        if operation == 'processStars' and request.get('waitForPreview') is True and request.get('deferFull') is True:
+            job['deferFull'] = True
+            deadline = time.monotonic()+.245
         self.jobs[key] = job
 
         def run():
@@ -513,6 +524,17 @@ class Store:
                                     self.changed.notify_all()
                             del patch
                         try:
+                            # A live radius edit can supersede the full render.
+                            # Never wait beyond the deadline, or without a patch.
+                            with self.changed:
+                                if 'region' in job and job.get('deferFull') and not job.get('cancel'):
+                                    remaining = deadline-time.monotonic()
+                                    if remaining > 0:
+                                        self.changed.wait_for(lambda: not job.get('deferFull') or job.get('cancel'),
+                                                              timeout=remaining)
+                                job.pop('deferFull', None)
+                            if job.get('cancel'):
+                                raise InterruptedError('星点加工已取消')
                             output, details = process_stars(pixels, request["settings"],
                                                            self.path, scale, progress, self.processing_cache, **options)
                         finally:
@@ -640,6 +662,7 @@ class Store:
             finally:
                 if operation == "processStars":
                     with self.changed:
+                        job.pop('deferFull', None)
                         self.changed.notify_all()
         threading.Thread(target=run, daemon=True).start()
         return key
@@ -729,7 +752,12 @@ class Handler(BaseHTTPRequestHandler):
                 created = {"id": store.job(request)}
                 if request['op'] == 'processStars' and request.get('waitForPreview') is True:
                     created['waitForPreview'] = True
+                    if request.get('deferFull') is True:
+                        created['deferFull'] = True
                 self.reply(created)
+            elif self.command == "POST" and len(parts) == 3 and parts[0] == "jobs" and parts[2] == "finish":
+                store.signal_job(parts[1])
+                self.reply({"ok": True})
             elif self.command == "GET" and len(parts) == 3 and parts[0] == "jobs" and parts[2] == "region":
                 region = store.star_regions.get(parts[1])
                 if region is None or store.jobs[parts[1]].get("cancel"):
@@ -737,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(memoryview(region).cast('B'), kind="application/octet-stream")
             elif len(parts) == 2 and parts[0] == "jobs" and self.command in ("GET", "DELETE"):
                 if self.command == "DELETE":
-                    store.jobs[parts[1]]["cancel"] = True
+                    store.signal_job(parts[1], cancel=True)
                 self.reply(store.status(parts[1], q.get('wait') if self.command == 'GET' else None))
             elif self.command == "POST" and parts == ["preview"]:
                 r = json.loads(body)

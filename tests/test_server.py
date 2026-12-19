@@ -821,6 +821,78 @@ def test_star_wait_returns_the_patch_then_the_terminal_state_without_holding_the
             thread.join(3)
 
 
+@pytest.mark.parametrize('action', ['finish', 'cancel', 'timeout', 'unavailable', 'delete', 'early'])
+def test_drag_can_release_a_deferred_frame_without_starting_a_second_job(tmp_path, monkeypatch, action):
+    from backend import star_processing as stars
+    store = Store(tmp_path)
+    pixels = np.ones((120, 152, 4), np.float32)
+    key = store.save(pixels)
+    box = [40, 32, 90, 66]
+    work, waits = [], []
+    start, resume = threading.Event(), threading.Event()
+    def preview(*args):
+        if action == 'early':
+            assert resume.wait(3)
+        return None if action == 'unavailable' else np.zeros((34, 50, 4), 'u2')
+    def render(*args, **kwargs):
+        work.append(True)
+        return pixels.copy(), {}
+    def wait_for(predicate, timeout):
+        waits.append(timeout)
+        start.set()
+        if action == 'timeout':
+            return False
+        return original(predicate, 3)
+    original = store.changed.wait_for
+    monkeypatch.setattr(stars, 'process_stars', render)
+    monkeypatch.setattr(stars, 'preview_region', preview)
+    monkeypatch.setattr(store.changed, 'wait_for', wait_for)
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        server.store, server.token = store, 'test-hold'
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .02}, daemon=True)
+        thread.start()
+        def send(path, body=None, method=None):
+            req = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/jobs'+path,
+                                         data=json.dumps(body).encode() if body is not None else None,
+                                         headers={'X-Star-Token': server.token}, method=method)
+            with urllib.request.urlopen(req, timeout=3) as res:
+                return json.load(res)
+        try:
+            created = send('', dict(op='processStars', image=key, settings=dict(glow=dict(enabled=True)),
+                                    glowBasis=True, packed16=True, previewRegion=box,
+                                    waitForPreview=True, deferFull=True))
+            assert created['deferFull'] is True
+            route = '/'+created['id']
+            if action == 'early':
+                assert send(route+'/finish', {}) == {'ok': True}
+                resume.set()
+            elif action not in ('timeout', 'unavailable'):
+                assert start.wait(2)
+                assert send(route)['region'] == box and not work
+                if action == 'finish':
+                    assert send(route+'/finish', {}) == {'ok': True}
+                elif action == 'cancel':
+                    send(route, method='DELETE')
+                else:
+                    store.delete(key)
+            end = wait_for_job(store, created['id'])
+            if action in ('unavailable', 'early'):
+                assert not waits
+            else:
+                assert len(waits) == 1 and 0 < waits[0] <= .245
+            if action in ('delete', 'cancel'):
+                assert end['state'] == 'canceled' and not work
+            else:
+                assert end['state'] == 'done' and len(work) == 1
+                np.testing.assert_array_equal(store.get(end['result']['image']), pixels)
+            assert not store.star_regions and len(store.jobs) == 1 and 'deferFull' not in end
+            assert send(route+'/finish', {}) == {'ok': True}
+        finally:
+            resume.set()
+            server.shutdown()
+            thread.join(3)
+
+
 @pytest.mark.parametrize('cancel', [True, False])
 def test_region_is_private_to_the_running_job_and_never_its_result(tmp_path, monkeypatch, cancel):
     from backend import star_processing
