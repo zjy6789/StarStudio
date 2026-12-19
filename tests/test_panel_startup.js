@@ -489,6 +489,59 @@ test('the cloud picker follows a second star output only along the same sky line
   assert.equal(h.calls.uploads,0);
 });
 
+test('cloud undo and redo follow only the visible sky copies created for that photo',async()=>{
+  const h=panel();await h.settle();
+  const [sky,first,last,other]=[12,13,14,15].map(id=>({id,name:'背景副本',visible:true,opacity:100}));
+  h.doc.layers.push(sky,other);h.doc.activeHistoryState.id++;await h.tick(800);
+  const change=async(added,removed)=>{
+    if(added)h.doc.layers.unshift(added);
+    if(removed)h.doc.layers.splice(h.doc.layers.indexOf(removed),1);
+    h.doc.activeHistoryState.id++;await h.tick(800);
+  };
+  const selected=()=>h.processOptions.value('backgroundSource');
+  await change(first);h.processOptions.refresh(h.doc,sky,first);
+  await change(last);h.processOptions.refresh(h.doc,first,last);
+  assert.equal(selected(),14);
+  await change(null,last);assert.equal(selected(),13);
+  await change(null,first);assert.equal(selected(),12);
+  await change(first);assert.equal(selected(),13);
+  await change(last);assert.equal(selected(),14);
+  await change(null,last);
+  h.get('backgroundSource').selectedIndex=h.doc.layers.indexOf(other)+1;
+  await h.emit('backgroundSource','change');
+  await change(last);assert.equal(selected(),15);
+  assert.equal(h.calls.uploads,0);
+});
+
+test('undoing a star result never auto-selects an archived sky or a layer with the same name',async()=>{
+  const h=panel();await h.settle();
+  const sky={id:12,name:'无星',visible:true,parent:{visible:true,opacity:0}};
+  const copy={id:13,name:'背景副本',visible:true};
+  h.doc.layers.push(sky,copy,{id:14,name:'背景副本',visible:true});
+  h.processOptions.refresh(h.doc,sky,copy);
+  assert.equal(h.processOptions.value('backgroundSource'),13);
+  h.doc.layers.splice(h.doc.layers.indexOf(copy),1);h.doc.activeHistoryState.id++;await h.tick(800);
+  assert.equal(h.processOptions.value('backgroundSource'),null);
+});
+
+test('a manual choice of the previous copy and a different document both stop cloud tracking',async()=>{
+  const h=panel();await h.settle();
+  const sky={id:12,name:'无星',visible:true},copy={id:13,name:'背景副本',visible:true};
+  h.doc.layers.push(sky,copy);
+  h.processOptions.refresh(h.doc,sky,copy);
+  h.doc.layers.pop();h.doc.activeHistoryState.id++;await h.tick(800);
+  h.get('backgroundSource').selectedIndex=2;
+  await h.emit('backgroundSource','change');
+  h.doc.layers.push(copy);h.doc.activeHistoryState.id++;await h.tick(800);
+  assert.equal(h.processOptions.value('backgroundSource'),sky.id);
+  h.processOptions.refresh(h.doc,sky,copy);
+  const other={...h.doc,id:8,title:'Other',layers:[{...sky},{...copy}]};
+  h.host.app.documents.push(other);h.host.app.activeDocument=other;await h.tick(800);
+  assert.equal(h.processOptions.value('backgroundSource'),null);
+  h.host.app.activeDocument=h.doc;await h.tick(800);
+  assert.equal(h.processOptions.value('backgroundSource'),null);
+});
+
 test('an enhanced sky copy can prefill the closed star page without starting image work',async()=>{
   const h=panel();await h.settle();
   const sky={id:12,name:'无星'},copy={id:13,name:'背景副本'};

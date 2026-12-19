@@ -9,6 +9,7 @@ let modelInfo=null, acceptedLicenses=[];
 let extraction=null;
 let stackUI=null, processUI=null, prepareUI=null, backgroundUI=null, stretchUI=null, maskUI=null, colorUI=null, denoiseUI=null, residualUI=null;
 const pickerValues = {};
+let skyTrail=[];
 let blendSourceKey=null;
 const photoStages=new Map();
 let detailUI=null,frameUI=null;
@@ -164,14 +165,32 @@ function workingDocument() {
   if(!doc) throw new Error('请打开源照片。');
   return host.documentInfo(doc);
 }
+function skyAfterHistory(selected,oldLayers) {
+  // Undo removes the copy. Redo brings it back. Follow only the actual IDs
+  // selected by the panel, never names or changes in visibility alone.
+  const index=skyTrail.indexOf(selected);
+  if(index<0) {skyTrail=[];return selected;}
+  const restored=skyTrail.slice(index+1).some(key=>!oldLayers.some(l=>l.id===key) && layerList.some(l=>l.id===key));
+  if(!restored && layerList.some(l=>l.id===selected)) return selected;
+  for(let i=skyTrail.length-1;i>=0;i--) {
+    const layer=layerList.find(l=>l.id===skyTrail[i])?.layer;
+    if(!layer || layer.isClippingMask) continue;
+    let parent=layer;
+    while(parent && parent.visible && parent.opacity!==0) parent=parent.parent;
+    if(!parent) return layer.id;
+  }
+  return null;
+}
 function refresh(followActive=false) {
   const doc=workingDocument();
   const previous=doc.id===docID;
+  const oldLayers=layerList;
   layerList=host.layers(doc); docID=doc.id;
   const options=layerList.map(x=>({label:x.name, value:x.id}));
   const inputs=processUI?.confirmedInputs?.(doc.id,layerList);
   for (const id of ['source','processSource','processBackground','backgroundSource','residualOriginal','residualModel']) {
-    const old=inputs && (id==='processSource' || id==='processBackground')?inputs[id]:previous?value(id):null;
+    let old=inputs && (id==='processSource' || id==='processBackground')?inputs[id]:previous?value(id):null;
+    if(id==='backgroundSource' && skyTrail.length) old=skyAfterHistory(old,oldLayers);
     if(id==='source') {
       const active=doc.activeLayers[0]?.id;
       choose(id,options,followActive?active:options.some(x=>x.value===old)?old:active);
@@ -186,8 +205,11 @@ function refresh(followActive=false) {
 function refreshAfterStars(doc,sky,copy,priorCopies=[]) {
   const selected=value('backgroundSource');
   refresh();
-  if(copy && docID===doc.id && (selected==null || selected===sky.id || priorCopies.includes(selected)))
+  if(copy && docID===doc.id && (selected==null || selected===sky.id || priorCopies.includes(selected))) {
+    const index=skyTrail.indexOf(selected);
+    skyTrail=index<0?[sky.id,copy.id]:[...skyTrail.slice(0,index+1),copy.id];
     choose('backgroundSource',pickerValues.backgroundSource,copy.id);
+  }
 }
 function refreshBlendModes(doc,restore=false) {
   const source=host.layers(doc).find(x=>x.id===value('processSource'))?.layer;
@@ -566,6 +588,8 @@ $('photoStage').addEventListener('change',()=>{
   }
 });
 $('photoScene').addEventListener('change',()=>{inputState();if(settingsFile) saveModelSettings();});
+$('backgroundSource').addEventListener('change',()=>{if(!updatingPickers) skyTrail=[];});
+$('backgroundUseActive').addEventListener('click',()=>{skyTrail=[];});
 $('executable').value=config.starnet || '';
 for (const page of ['stack','prepare','stretch','background','separate','process']) $(page+'Tab').addEventListener('click',()=>showPage(page));
 $('modelOptions').addEventListener('click',()=>$('modelSettings').classList.toggle('expanded'));
