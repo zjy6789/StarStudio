@@ -8,12 +8,22 @@ function panel() {
   function doc(id){const d={id,width:320,height:256,bitsPerChannel:32,mode:'RGB',colorProfileName:h.profile,closeWithoutSaving:async()=>{calls.closed.push(id);host.app.documents=host.app.documents.filter(d=>d.id!==id);host.app.activeDocument=user;}};host.app.documents.push(d);return d;}
   host.canvasFloatPreview=async(state,key,meta,title,api,report,label)=>{calls.preview.push({key,meta,title,label});const d=host.app.documents.find(d=>d.id===300)||doc(300);host.app.activeDocument=d;return {docID:d.id};};
   host.applyFloatResult=async(meta,key,api,report,options)=>{if(h.applyFailure)throw h.applyFailure;calls.applied.push({meta,key,options});const d=doc(400);host.app.activeDocument=d;return d;};
-  const selected={name:'prepared.tif',nativePath:'D:\\fixtures\\prepared.tif',copyTo:async folder=>{calls.copies.push(folder.nativePath);const entry={name:'prepared.tif',isFile:true,nativePath:folder.nativePath+'\\prepared.tif',delete:async()=>{folder.entries=folder.entries.filter(e=>e!==entry);}};folder.entries.push(entry);return entry;}};
+  const selected={name:'prepared.tif',nativePath:'D:\\fixtures\\prepared.tif',copyTo:async folder=>{
+    calls.copies.push(folder.nativePath);
+    const entry={name:'prepared.tif',isFile:true,nativePath:folder.nativePath+'\\prepared.tif',
+      getMetadata:async()=>({dateModified:new Date(h.mtime || 10),dateCreated:new Date(h.creation || 5),size:100}),
+      delete:async()=>{folder.entries=folder.entries.filter(e=>e!==entry);}};
+    folder.entries.push(entry);return entry;
+  }};
   h.file=selected;h.output={name:'output.tif',nativePath:'D:\\fixtures\\output.tif'};
   host.closeFloatPreview=async state=>host.app.documents.find(d=>d.id===state?.docID)?.closeWithoutSaving();
   const storage={getFileForOpening:async()=>h.file,getFileForSaving:async()=>h.output,createSessionToken:file=>file.nativePath,
     getTemporaryFolder:async()=>({nativePath:'C:\\UXPTemp',createFolder:async name=>{const folder={nativePath:'C:\\UXPTemp\\'+name,entries:[],getEntries:async()=>folder.entries,delete:async()=>{if(folder.entries.length)throw new Error('Delete on non-empty folder not allowed');calls.deleted.push(folder.nativePath);}};h.temporaryFolder=folder;return folder;}})};
-  const photoshop={action:{batchPlay:async()=>{host.app.activeDocument=h.alreadyOpen?user:doc(200);return [{}];}}};
+  const photoshop={action:{batchPlay:async()=>{
+    host.app.activeDocument=h.alreadyOpen?user:Object.assign(doc(200),{
+      path:h.temporaryFolder.entries[0].nativePath,activeHistoryState:{id:4},saved:true});
+    return [{}];
+  }}};
   const info={image:'input',path:selected.nativePath,width:320,height:256,profile:'Star Studio Linear ProPhoto RGB',minimum:0,maximum:1,provenance:{mapping:{offset:-.125,scale:4}},suggestion:{amount:4,protection:.75,background:.8},suggestionReason:'Conservative suggestion'};
   h.info=info;
   const context={module:{exports:{}},document:{getElementById:get},console,Date,Set,require:name=>name==='./host.js'?host:name==='uxp'?{storage:{localFileSystem:storage}}:photoshop};
@@ -79,6 +89,28 @@ test('a same-document Photoshop open never closes or overwrites user work',async
   const h=panel();await h.choose();await h.load();h.alreadyOpen=true;
   await assert.rejects(h.preview(),/未能建立独立/);assert.equal(h.calls.preview.length,0);assert.ok(!h.calls.closed.includes(1));assert.equal(h.calls.deleted.length,1);
 });
+
+for(const edit of ['unsaved','history','save-as','changed file','replaced file','unreadable metadata']) {
+  test('changing the stretch input preserves user edits to its temporary TIFF: '+edit,async()=>{
+    const h=panel();await h.choose();await h.load();await h.preview();
+    const doc=h.host.app.documents.find(d=>d.id===200);
+    const folder=h.temporaryFolder;
+    if(edit==='unsaved')doc.saved=false;
+    if(edit==='history')doc.activeHistoryState.id++;
+    if(edit==='save-as')doc.path='D:\\edited.psd';
+    if(edit==='changed file'){h.mtime=14;await doc.closeWithoutSaving();}
+    if(edit==='replaced file')h.creation=6;
+    if(edit==='unreadable metadata') folder.entries[0].getMetadata=async()=>{throw Error('Access denied');};
+    await h.choose();
+    if(edit!=='changed file')assert.ok(!h.calls.closed.includes(200));
+    assert.equal(folder.entries.length,1);
+    assert.equal(h.calls.deleted.length,0);
+    assert.match(h.get('stretchSaved').textContent,/保留/);
+    assert.ok(h.calls.api.some(c=>c[0]==='/images/input'&&c[3]==='DELETE'));
+    await h.load();
+    assert.equal(h.get('stretchPreview').disabled,false);
+  });
+}
 
 test('mismatched PS input is closed without touching user documents',async()=>{
   const h=panel();await h.choose();await h.load();h.profile='Other ICC';

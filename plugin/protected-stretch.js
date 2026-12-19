@@ -5,7 +5,16 @@ const $=id=>document.getElementById(id);
 function setup({run,api,job,status,report,isBusy,onSource=()=>{},onApplied=()=>{}}) {
   let selected=null,lastPrepared=null,info=null,meta=null,temporary=null,sourceID=null,preview=null;
   let result=null,resultKey=null,shownKey=null,jobID=null,opened=false;
-  let temporaryRoot=null,temporaryFile=null;
+  let temporaryRoot=null,temporaryFile=null,temporaryStamp=null,sourceState=null;
+  const normalize=path=>path.replace(/\\/g,'/').replace(/\/$/,'').toLowerCase();
+  async function stamp(file) {
+    try {
+      const {size,dateCreated,dateModified}=await file.getMetadata();
+      const values=[size,dateCreated?.getTime(),dateModified?.getTime()];
+      if(values.every(Number.isFinite)) return values.join(':');
+    } catch(_) {} // Keep the copy if its identity can no longer be checked.
+    return null;
+  }
   const names=['amount','protection','background'];
   function settings() {return Object.fromEntries(names.map(name=>[name,Number($('stretch_'+name).value)]));}
   function currentKey() {return JSON.stringify(settings());}
@@ -14,17 +23,35 @@ function setup({run,api,job,status,report,isBusy,onSource=()=>{},onApplied=()=>{
     await host.closeFloatPreview(preview);
     preview=null;
   }
+  function retainInput() {
+    $('stretchSaved').textContent=($('stretchSaved').textContent || '')+' 已保留改动过或无法核对的临时输入，请另存所需内容。位置 '+temporary.nativePath;
+    temporary=temporaryFile=temporaryStamp=sourceState=sourceID=null;
+  }
   async function dropTemporary() {
     if(!temporary)return;
-    const normalize=path=>path.replace(/\\/g,'/').replace(/\/$/,'').toLowerCase();
     const root=normalize(temporaryRoot),target=normalize(temporary.nativePath);
     if(!/^(?:[a-z]:\/|\/)/.test(target) || !target.startsWith(root+'/starstudio-stretch-') || target.split('/').includes('..'))
       throw new Error('临时目录位置异常，已停止清理。');
     const folder=temporary;
     if(temporaryFile) {
-      const entries=await folder.getEntries();
-      if(entries.some(e=>e.isFile && normalize(e.nativePath)===normalize(temporaryFile.nativePath)))await temporaryFile.delete();
-      temporaryFile=null;
+      const file=(await folder.getEntries()).find(e=>e.isFile && normalize(e.nativePath)===normalize(temporaryFile.nativePath));
+      if(file && (!temporaryStamp || await stamp(file)!==temporaryStamp)) return retainInput();
+      if(host.app.documents.some(d=>d.id===sourceID)) {
+        await host.core.executeAsModal(async()=>{
+          const source=host.app.documents.find(d=>d.id===sourceID);
+          if(!source)return;
+          if(!sourceState || !source.saved || source.path!==sourceState.path || source.activeHistoryState.id!==sourceState.history)
+            return retainInput();
+          await source.closeWithoutSaving();
+        },{commandName:'关闭未编辑的临时线性输入'});
+        if(!temporary)return;
+      }
+      sourceID=sourceState=null;
+      if(file) {
+        if(await stamp(file)!==temporaryStamp)return retainInput();
+        await file.delete();
+      }
+      temporaryFile=temporaryStamp=null;
     }
     if((await folder.getEntries()).length)throw new Error('临时目录含其他条目，已保留；不会递归删除未知文件。');
     await folder.delete();temporary=null;
@@ -33,9 +60,7 @@ function setup({run,api,job,status,report,isBusy,onSource=()=>{},onApplied=()=>{
     const keys=[info?.image,result?.image];info=null;result=null;meta=null;resultKey=null;shownKey=null;opened=false;
     try {
       await closePreview();
-      const source=host.app.documents.find(d=>d.id===sourceID);
-      if(source)await host.core.executeAsModal(()=>source.closeWithoutSaving(),{commandName:'关闭本次临时线性输入'});
-      sourceID=null;await dropTemporary();
+      await dropTemporary();
     } finally {for(const key of keys)await remove(key);}
   }
   function choose(file) {
@@ -59,6 +84,7 @@ function setup({run,api,job,status,report,isBusy,onSource=()=>{},onApplied=()=>{
     temporary=await parent.createFolder('starstudio-stretch-'+Date.now());
     try {
     const copy=await selected.copyTo(temporary);temporaryFile=copy;
+    temporaryStamp=await stamp(copy);
     await host.core.executeAsModal(async()=>{
       const before=new Set(Array.from(host.app.documents,d=>d.id));
       const response=await require('photoshop').action.batchPlay([{_obj:'open',null:{_path:fs.createSessionToken(copy),_kind:'local'},_options:{dialogOptions:'dontDisplay'}}],{});
@@ -66,14 +92,14 @@ function setup({run,api,job,status,report,isBusy,onSource=()=>{},onApplied=()=>{
       const doc=host.app.activeDocument;
       if(before.has(doc.id))throw new Error('未能建立独立的临时输入文档；用户文档未修改。');
       sourceID=doc.id;
+      sourceState={history:doc.activeHistoryState.id,path:doc.path};
       if(doc.width!==info.width || doc.height!==info.height || doc.bitsPerChannel!==host.constants.BitsPerChannelType.THIRTYTWO || doc.mode!==host.constants.DocumentMode.RGB || doc.colorProfileName!==info.profile)
         throw new Error('PS输入尺寸、32位或线性ProPhoto配置不符；请保留嵌入配置后重试。');
       meta={id:info.image,docID:doc.id,width:info.width,height:info.height,components:3,size:32,colorSpace:'RGB',profile:info.profile,name:selected.name};
       onSource(doc);
     },{commandName:'打开独立临时线性输入'});
     } catch(error) {
-      const own=host.app.documents.find(d=>d.id===sourceID);sourceID=null;meta=null;
-      if(own)await host.core.executeAsModal(()=>own.closeWithoutSaving(),{commandName:'关闭失败的临时输入'});
+      meta=null;
       await dropTemporary();
       throw error;
     }
@@ -121,7 +147,6 @@ function setup({run,api,job,status,report,isBusy,onSource=()=>{},onApplied=()=>{
     if(result.stats.newBlackChannels || result.stats.newWhiteChannels)throw new Error('新增黑/白端点，暂不应用；请降低强度或增加亮星保护后重新预览。');
     const output=await fs.getFileForSaving(selected.name.replace(/\.tiff?$/i,'')+'_stretched.tif',{types:['tif','tiff']});
     if(!output)return;
-    const normalize=path=>path.replace(/\\/g,'/').toLowerCase();
     if(temporary && normalize(output.nativePath).startsWith(normalize(temporary.nativePath)+'/'))
       throw new Error('请选择临时预览目录之外的位置保存；临时文件会被清理。');
     const saved=await task({op:'stretchSave',image:result.image,output:output.nativePath});
