@@ -756,6 +756,23 @@ test('a radius gesture backs off after the submitted region misses the next inpu
   assert.equal(h.jobs.get('job3').request.settings.glow.radius,16);
 });
 
+test('a missed radius frame recovers when the next gap reaches the ordinary render delay',async()=>{
+  const h=await reductionHarness({glow:true});
+  h.host.starView=async()=>[112,40,128,48];
+  const radius=(t,v)=>{h.now=t;h.emit('process_glow_radius_range','input',v);};
+  radius(0,13);radius(230,14);await h.tick(12);
+  radius(409,15);await h.tick(50);await h.tick(12);
+  assert.equal(h.jobs.get('job2').cancel,true);
+  assert.equal(h.calls.jobs.length,2);
+  radius(589,16);await h.tick(12);
+  assert.equal(h.calls.jobs.length,3);
+  assert.equal(h.jobs.get('job3').request.settings.glow.radius,16);
+  assert.equal(h.jobs.get('job3').request.deferFull,true);
+  h.emit('process_glow_radius_range','pointerup');await h.tick(180);
+  assert.equal(h.calls.jobs.length,3);
+  assert.equal(h.calls.uploads.length,1);
+});
+
 test('an early region job cannot delay the last release or publish an abandoned setting',async()=>{
   const h=await reductionHarness({glow:true}),box=[112,40,128,48];
   h.host.starView=async()=>box;

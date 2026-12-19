@@ -12,6 +12,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   let displayed=null,compositionError=null,selectionError=null,canceling=null,pendingResultKey=null;
   let warming=null,quickPending=null,quickRunning=false,settled=false,viewTimer=null;
   let radiusDrag=null,deferredJob=null;
+  const settleMs=180;
   let strengthControl='reduction';
   let adoptingJob=false,applyTarget=null,session=null;
   const applied=[];
@@ -353,7 +354,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       // the next input cancels it. Try an earlier frame on deliberate moves,
       // then wait for release or a real pause if it could not keep up.
       if(gap>=75 && gap<=320) {
-        if(previousRadius.awaitingFrame) {radiusDrag.awaitingFrame=true;return;}
+        // After a gap this long the quiet timer already starts a full job.
+        // Retry the viewport first so one slow frame cannot stall the drag.
+        if(previousRadius.awaitingFrame && gap<settleMs) {radiusDrag.awaitingFrame=true;return;}
         delay=gap<130?140:12;
       }
     }
@@ -400,7 +403,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       // Keep live layers through the previous exact value. Switching layers
       // twice mid-gesture can block the frames immediately after the crossing.
       if(dragging && last.presented && (displayed?.quick || quickRunning) && quickPreview(next)) {
-        timer=setTimeout(onSettled,180);
+        timer=setTimeout(onSettled,settleMs);
         previewHint();
       } else compose();
       return;
@@ -408,7 +411,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     const quick=quickPreview(next);
     if(quick) clearRegion();
     previewHint();
-    timer=setTimeout(onSettled,180);
+    timer=setTimeout(onSettled,settleMs);
     if(!quick) checkEarlyView(next,previousRadius);
   }
   function schedule(changedTool) {
@@ -431,8 +434,8 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
          !quickPreview(desired)) compose();
       updateActions();previewHint();
       if(desired && (desired.enabled && last?.key!==desired.key || !desired.enabled && (meta || last)))
-        if(desired.key!==failedKey) timer=setTimeout(onSettled,180);
-      if(!desired && (meta || last || previewState || worker)) timer=setTimeout(onSettled,180);
+        if(desired.key!==failedKey) timer=setTimeout(onSettled,settleMs);
+      if(!desired && (meta || last || previewState || worker)) timer=setTimeout(onSettled,settleMs);
     } catch(e) {invalidateSelection(e);}
   }
   function defaults() {
