@@ -215,6 +215,25 @@
   </div>
 </section>
 <section id="stackPage" class="page active" role="tabpanel">
+  <button id="frameOptions" class="disclosure" aria-expanded="false">天地构图 · 当前文档 ▾</button>
+  <div id="frameSettings" class="collapsed">
+    <div class="row"><label>天空</label><sp-picker id="frameSky"><sp-menu></sp-menu></sp-picker></div>
+    <div class="row"><label>地景</label><sp-picker id="frameLand"><sp-menu></sp-menu></sp-picker></div>
+    <div class="row"><label>画幅</label><sp-picker id="frameRatio"><sp-menu>
+      <sp-menu-item>自由画幅</sp-menu-item><sp-menu-item>3 : 2</sp-menu-item><sp-menu-item>2 : 3</sp-menu-item>
+      <sp-menu-item>4 : 3</sp-menu-item><sp-menu-item>4 : 5</sp-menu-item><sp-menu-item>16 : 9</sp-menu-item><sp-menu-item>1 : 1</sp-menu-item>
+    </sp-menu></sp-picker></div>
+    <label class="processCompare"><input id="frameExpand" type="checkbox" checked>扩展画布保留完整天空</label>
+    <label class="processCompare"><input id="frameFit" type="checkbox" checked>等比放大地景以适应宽度</label>
+    <div id="frameControls"></div>
+    <button id="frameMore" class="disclosure" aria-expanded="false">地景位置与缩放 ▾</button>
+    <div id="frameLandControls" class="collapsed"></div>
+    <div class="row"><button id="framePreview">打开构图副本</button><button id="frameReset">重置</button></div>
+    <label class="processCompare"><input id="frameSolo" type="checkbox">查看完整天空边界</label>
+    <label class="processCompare"><input id="frameGhost" type="checkbox" checked>半透明地景检查遮挡</label>
+    <div id="frameHint" class="hint">选两个顶层图层或组。构图副本只显示这两层，其余层保留并隐藏。原工程不变。</div>
+    <div class="row"><button id="frameKeep" class="primary">保留构图副本</button><button id="frameCancel">取消</button></div>
+  </div>
   <div class="row"><label>处理对象</label><sp-picker id="stackTarget"><sp-menu>
     <sp-menu-item>天空</sp-menu-item><sp-menu-item>地景降噪</sp-menu-item><sp-menu-item>天空与地景分别堆栈</sp-menu-item>
   </sp-menu></sp-picker></div>

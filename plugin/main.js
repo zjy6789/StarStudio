@@ -10,7 +10,7 @@ let stackUI=null, processUI=null, prepareUI=null, backgroundUI=null, stretchUI=n
 const pickerValues = {};
 let blendSourceKey=null;
 const photoStages=new Map();
-let detailUI=null;
+let detailUI=null,frameUI=null;
 const stages=['unknown','developed','linear'];
 const layerPairs=new Map();
 
@@ -133,7 +133,7 @@ function workingDocument() {
   if(!doc) throw new Error('请打开源照片。');
   return host.documentInfo(doc);
 }
-function isPreview(id) { return id!=null && (id===processUI?.previewDocumentID() || id===detailUI?.previewDocumentID() || id===backgroundUI?.previewDocumentID() || id===stretchUI?.previewDocumentID() || id===colorUI?.previewDocumentID() || id===denoiseUI?.previewDocumentID() || residualUI?.isPreview(id)); }
+function isPreview(id) { return id!=null && (id===frameUI?.previewDocumentID() || id===processUI?.previewDocumentID() || id===detailUI?.previewDocumentID() || id===backgroundUI?.previewDocumentID() || id===stretchUI?.previewDocumentID() || id===colorUI?.previewDocumentID() || id===denoiseUI?.previewDocumentID() || residualUI?.isPreview(id)); }
 function refresh(followActive=false) {
   const doc=workingDocument();
   const previous=doc.id===docID;
@@ -147,6 +147,7 @@ function refresh(followActive=false) {
     } else choose(id,[{label:id==='processBackground'?'不使用背景图层':id==='backgroundSource'?'选择照片或背景图层':id==='residualOriginal'?'选择分离前原图':id==='residualModel'?'未提供模型参考':'选择星点图层',value:null},...options],options.some(x=>x.value===old)?old:null);
   }
   refreshBlendModes(doc);
+  frameUI?.updateLayers(doc);
   $('documentName').textContent=doc.title+' · '+doc.width+' × '+doc.height;
   inputState();
 }
@@ -192,6 +193,7 @@ function updateActions() {
   $('decomposition').disabled=busy || $('preserveModelBackground').checked || float;
   $('decompositionHint').textContent=float?'32 位使用相加差值，与可用的线性减淡（添加）匹配；不降低位深。':'';
   if(stackUI) stackUI.updateActions(busy);
+  frameUI?.updateActions(busy);
   if(processUI) processUI.updateActions(busy);
   if(prepareUI) prepareUI.updateActions(busy);
   if(backgroundUI) backgroundUI.updateActions(busy);
@@ -203,8 +205,9 @@ function updateActions() {
   if(residualUI) residualUI.updateActions(busy);
 }
 function syncLayers() {
-  if (!panelVisible || busy || processUI?.isModalBusy()) return;
+  if (!panelVisible || busy || processUI?.isModalBusy() || frameUI?.isRendering()) return;
   try {
+    if(frameUI?.checkPreview())documentSnapshot=null;
     if(currentPage==='process') processUI?.forgetClosedPreview();
     const detailTab=detailUI?.previewDocumentID();
     if(detailTab!=null && !host.app.documents.some(d=>d.id===detailTab)) detailUI.updateActions();
@@ -213,6 +216,7 @@ function syncLayers() {
     documentSnapshot=next;
     if (!next) {
       docID=null; layerList=[];
+      frameUI?.updateLayers(null);
       for (const id of ['source','processSource','processBackground','backgroundSource','residualOriginal','residualModel']) choose(id,[],null);
       $('documentName').textContent='未打开照片'; if(!['stack','prepare','stretch'].includes(currentPage)) status('请先打开一张照片。');
       $('processBlendHint').textContent='请选择星点图层；匹配混合依据本会话记录或手动确认的分离关系。';
@@ -338,13 +342,13 @@ async function job(request, started=()=>{}) {
     await new Promise(resolve=>setTimeout(resolve, 700));
   }
 }
-async function run(action,applyStars=false) {
+async function run(action,applyStars=false,localOnly=false) {
   if (busy) return;
   busy=true;
   for (const e of document.querySelectorAll('button,input,sp-picker')) e.disabled=true;
   try {
     const snapshot=await processUI?.pause(applyStars);
-    await ensureService();
+    if(!localOnly) await ensureService();
     if(applyStars) await action(snapshot);else await action();
   }
   catch(e) { status(e.message || String(e), true); console.error(e); }
@@ -493,6 +497,8 @@ stretchUI=require('./protected-stretch.js').setup({run,api,job,status,report,isB
 prepareUI=require('./linear-preparation.js').setup({run,api,job,status,isBusy:()=>busy,onPrepared:file=>stretchUI.setLastPrepared(file),onOpened:doc=>{photoStages.set(doc.id,'linear');refresh();}});
 backgroundUI=require('./background.js').setup({run,api,job,status,report,selectedLayer,useActive,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
 detailUI=require('./sky-detail.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,refresh,ensureService});
+frameUI=require('./frame-panel.js').setup({run:action=>run(action,false,true),status,choose,value,workingDocument,isBusy:()=>busy,
+  isPreview,refresh:()=>{documentSnapshot=null;syncLayers();},isVisible:()=>panelVisible && currentPage==='stack'});
 stackUI=require('./stack.js').setup({run,api,job,status,onSaved:(file,format)=>prepareUI.setLastMaster(file,format),onLayeredOpened:doc=>{photoStages.set(doc.id,'linear');refresh();documentSnapshot=snapshot();}});
 processUI=require('./star-processing.js').setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,starEncoding:(doc,layer)=>starRelation(doc,layer).encoding,refreshBlendModes:()=>refreshBlendModes(workingDocument()),ensureService,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,currentPage:()=>panelVisible?currentPage:null});
 maskUI=require('./protection-masks.js').setup({run,api,job,status,report,selectedLayer,workingDocument,starRelation,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers});

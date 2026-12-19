@@ -64,6 +64,7 @@ function panel(options={}) {
       if(name==='uxp')return {storage:{localFileSystem:storage},shell:{openPath:async(...args)=>{calls.launch.push(args);return h.launchError;},
         openExternal:async(...args)=>{calls.external.push(args);return h.externalError||'';}}};
       if(name==='./stack.js')return {setup:options=>{stackSetups++;h.stackOptions=options;return {updateActions(){}};}};
+      if(name==='./frame-panel.js')return {setup:options=>{h.frameOptions=options;return {updateLayers(){},updateActions(){},isRendering:()=>false,checkPreview(){},previewDocumentID:()=>h.framePreviewID};}};
       if(name==='./linear-preparation.js')return {setup:options=>{prepareSetups++;h.prepareOptions=options;return {updateActions(){},setLastMaster:(file,format)=>{h.lastMaster={file,format};}};}};
       if(name==='./background.js')return {setup:options=>{h.backgroundOptions=options;return {updateActions(){},sync(){},previewDocumentID:()=>h.backgroundPreviewID};}};
       if(name==='./sky-detail.js')return {setup:options=>{h.detailOptions=options;return {
