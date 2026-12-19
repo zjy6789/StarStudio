@@ -53,6 +53,50 @@ test('gray stars keep the correction inside a Linear Light group with an additiv
   }
 });
 
+for(const gray of [false,true]) for(const paired of [false,true])
+  test('a reopened split pair leaves no old halo on reapply, gray='+gray+', paired='+paired,async()=>{
+    const h=setup(),doc=h.source,blend=gray?'linearLight':'screen';
+    h.original.visible=h.backdrop.visible=true;
+    const meta={...h.meta,starEncoding:gray?'gray':'black'};
+    const first=await h.host.applyStarResult({doc,source:h.original,background:paired?h.backdrop:null,meta,
+      result:{...h.result,packed16:true,glowImage:'halo'},blend},
+      async path=>new Uint16Array(doc.width*doc.height*(path.includes('halo')?3:4)).buffer,()=>{});
+    const pair=gray && paired?first.root.layers[0]:first.root;
+    for(const layer of first.root.layers) layer.parent=first.root;
+    for(const layer of pair.layers) layer.parent=pair;
+    const [light,stars]=pair.layers;
+    assert.equal(h.visible(light.id),true);
+    // A new plugin session has no previous output IDs to archive.
+    const next=await h.host.applyStarResult({doc,source:stars,background:first.background,
+      meta,result:h.result,blend},h.api,()=>{});
+    assert.equal(h.visible(light.id),false);
+    assert.equal(h.visible(stars.id),false);
+    assert.equal(h.visible(next.layer.id),true);
+    assert.equal(h.visible(h.backdrop.id),!paired);
+    assert.equal(h.history.length,2);
+  });
+
+for(const renamed of [false,true])
+  test('reapplying split stars alone leaves the backdrop and unrelated lighting visible, renamed='+renamed,async()=>{
+    const h=setup(),doc=h.source,meta={...h.meta,starEncoding:'black'};
+    h.original.visible=h.backdrop.visible=true;
+    const {root,layer,background}=await h.host.applyStarResult({doc,source:h.original,background:h.backdrop,
+      meta,result:{...h.result,packed16:true,glowImage:'halo'},blend:'screen'},
+      async path=>new Uint16Array(doc.width*doc.height*(path.includes('halo')?3:4)).buffer,()=>{});
+    const [light]=root.layers;
+    if(renamed) light.name='Hand-painted streaks';
+    const custom=h.layer(doc,'Foreground illumination');
+    custom.visible=true;
+    root.layers.push(custom);
+    for(const item of root.layers) item.parent=root;
+    layer.opacity=0;
+    const next=await h.host.applyStarResult({doc,source:layer,meta,result:h.result,blend:'screen'},h.api,()=>{});
+    assert.equal(h.visible(light.id),renamed);
+    assert.equal(h.visible(custom.id),true);
+    assert.equal(h.visible(background.id),true);
+    assert.equal(h.visible(next.layer.id),true);
+  });
+
 test('split output declines nonstandard gamma before modifying the project',async()=>{
   const h=setup();
   h.action.batchPlay=async()=>[{colorSettings:{RGBBlendGamma:true}}];

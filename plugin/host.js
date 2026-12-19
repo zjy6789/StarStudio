@@ -550,17 +550,27 @@ function starBlendModes(doc) {
     : ['normal','lighten','linearDodge','lighterColor'];
 }
 
+// After a PSD is reopened there are no session IDs. Only recognize the two
+// adjacent layers and blend modes produced by "辉光单独成层".
+function splitStarGroup(layer) {
+  if(!layer?.name.endsWith('_processed')) return null;
+  const group=layer.parent,source=layer.name.slice(0,-'_processed'.length);
+  if(group?.name!==source+' · 星点加工合成' || group.layers[1]?.id!==layer.id) return null;
+  const light=group.layers[0],m=constants.BlendMode;
+  if(light.name!==source+'_glow' || light.isClippingMask || layer.isClippingMask) return null;
+  if(group.layers.length===2 && layer.blendMode===m.NORMAL) {
+    if(group.blendMode===m.LINEARLIGHT && light.blendMode===m.LINEARDODGE) return group;
+    if(group.blendMode===m.SCREEN && light.blendMode===m.SCREEN) return group;
+  }
+  if(group.layers.length>=3 && group.blendMode===m.NORMAL &&
+     layer.blendMode===m.SCREEN && light.blendMode===m.SCREEN) return group;
+  return null;
+}
+
 function starEncoding(doc, layer) {
   if(doc.bitsPerChannel===constants.BitsPerChannelType.THIRTYTWO) return 'signed';
-  if(layer?.blendMode===constants.BlendMode.LINEARLIGHT) return 'gray';
-  // Split gray output applies Linear Light to the pair, not to the star pixels.
-  if(layer?.blendMode===constants.BlendMode.NORMAL && layer.name.endsWith('_processed')) {
-    const group=layer.parent,source=layer.name.slice(0,-'_processed'.length);
-    if(group?.blendMode===constants.BlendMode.LINEARLIGHT && group.name===source+' · 星点加工合成' &&
-       group.layers.length===2 && group.layers[1].id===layer.id &&
-       group.layers[0].name===source+'_glow' && group.layers[0].blendMode===constants.BlendMode.LINEARDODGE)
-      return 'gray';
-  }
+  if(layer?.blendMode===constants.BlendMode.LINEARLIGHT ||
+     splitStarGroup(layer)?.blendMode===constants.BlendMode.LINEARLIGHT) return 'gray';
   return 'black';
 }
 
@@ -1065,6 +1075,10 @@ async function applyStarResult({doc,source,background,skyState,blend,result,meta
     if(background && skyState!==undefined && skyVisibility(doc,background)!==skyState)
       throw new Error('无星背景的剪贴层已变化，请确认后重新应用。');
     if(source.isBackgroundLayer) throw new Error('请先把作为星点的锁定背景转换为普通图层，以便应用后保留原层并避免重复叠星。');
+    const pair=splitStarGroup(source);
+    const oldLight=pair?.layers[0];
+    const retirePair=pair && (pair.layers.length===2 ||
+      pair.layers.length===3 && pair.layers[2].id===background?.id);
     const exact=reuse && exactLayer();
     const layer=exact?await exact.duplicate(doc):result?
       await write(doc,result.image,meta,source.name+'_processed',api,report,context,null,bands):await source.duplicate(doc);
@@ -1108,7 +1122,9 @@ async function applyStarResult({doc,source,background,skyState,blend,result,meta
     // Archive the previous composite intact. Its inputs then already sit in
     // a hidden branch, so they won't acquire separate zero-opacity wrappers.
     for(const id of previous) {const old=findLayer(doc,id);if(old && old.id!==root.id) await archiveLayer(doc,old);}
-    await archiveLayer(doc,source);
+    if(retirePair) await archiveLayer(doc,pair);
+    else if(oldLight) await archiveLayer(doc,source.visible && source.opacity!==0?source:oldLight,[oldLight,source]);
+    else await archiveLayer(doc,source);
     // A true Background is pinned and opaque. Its full-size Normal copy
     // covers it. Grouping can return null and hiding it survives undo.
     if(background && !background.isBackgroundLayer) await archiveLayer(doc,background,skyLayers(doc,background));
