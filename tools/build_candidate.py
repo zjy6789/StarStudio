@@ -12,7 +12,7 @@ import zipfile
 
 from tools.build_release import (ROOT, BUILD, DIST, archive, compile_cs, freeze,
                                  runtime_licenses, third_party_sources)
-from tools.candidate_entry import PANEL_ID, PORT
+from tools.candidate_entry import PANEL_ID, PORT, panel_digest
 
 
 def panel(dest):
@@ -57,6 +57,27 @@ def licenses(stage, sources):
     shutil.copy2(sources, target)
 
 
+def build_runtime(build, plugin, reuse):
+    entry = build/'candidate_entry.py'
+    template = (ROOT/'tools/candidate_entry.py').read_text(encoding='utf8')
+    stamp = "EXPECTED_PANEL = ''"
+    if template.count(stamp) != 1:
+        raise ValueError('请核对试用后台的面板检查。')
+    source = template.replace(stamp, "EXPECTED_PANEL = '"+panel_digest(plugin)+"'")
+    digest = sha256(source.encode('utf8'))
+    for path in [ROOT/'tools/start_bridge.py', *sorted((ROOT/'backend').rglob('*.py'))]:
+        digest.update(path.read_bytes())
+    key = build/'runtime-source.sha256'
+    if reuse:
+        if not key.is_file() or key.read_text(encoding='ascii') != digest.hexdigest():
+            raise ValueError('面板或后台已变动，请去掉 --skip-freeze 后完整打包。')
+        return
+    key.unlink(missing_ok=True)
+    entry.write_text(source, encoding='utf8')
+    freeze(build, entry.resolve(), console=True)
+    key.write_text(digest.hexdigest(), encoding='ascii')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--number', type=int, required=True)
@@ -68,8 +89,6 @@ def main():
     build = BUILD/'candidate'
     build.mkdir(parents=True, exist_ok=True)
     DIST.mkdir(exist_ok=True)
-    if not args.skip_freeze:
-        freeze(build, 'candidate_entry.py', console=True)
     with tempfile.TemporaryDirectory(dir=build) as temp:
         stage = Path(temp)
         version = panel(stage/'plugin')
@@ -78,6 +97,7 @@ def main():
         packed = DIST/(name+'.zip')
         if dest.exists() or packed.exists():
             raise FileExistsError('请使用新的候选序号。')
+        build_runtime(build, stage/'plugin', args.skip_freeze)
         for folder in ('tools', 'artifacts', 'licenses', 'backend'):
             (stage/folder).mkdir()
         for file in ('LICENSE', 'THIRD_PARTY.md', 'backend/star_processing.py',

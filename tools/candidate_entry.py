@@ -1,4 +1,5 @@
 """Isolated Windows candidate. Never installs or configures the daily panel."""
+from hashlib import sha256
 import json
 import secrets
 import sys
@@ -10,12 +11,23 @@ PANEL_ID = 'local.astro.starstudiocandidate'
 PORT = 18765
 URL = f'http://127.0.0.1:{PORT}'
 CCX = 'StarStudio-Candidate.ccx'
+EXPECTED_PANEL = ''  # Set in the frozen entry point during packaging.
+
+
+def panel_digest(plugin):
+    digest = sha256()
+    for path in sorted(plugin.iterdir()):
+        if path.name != 'bridge.json' and path.is_file():
+            digest.update(path.name.encode('utf8')+b'\0'+sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def panel_version(root):
     manifest = json.loads((root/'plugin/manifest.json').read_text(encoding='utf8'))
     if manifest['id'] != PANEL_ID:
         raise ValueError('候选包身份不符，已停止。')
+    if EXPECTED_PANEL and panel_digest(root/'plugin') != EXPECTED_PANEL:
+        raise ValueError('试用面板与处理组件不匹配或文件已变动。请把同一个 ZIP 完整解压到新文件夹。')
     return manifest['version']
 
 
@@ -47,7 +59,16 @@ def main():
     for stream in (sys.stdout, sys.stderr):
         if stream:
             stream.reconfigure(encoding='utf8')
-    panel_version(ROOT)
+    try:
+        panel_version(ROOT)
+    except (ValueError, KeyError, OSError) as error:
+        message = str(error) if type(error) == ValueError else '试用面板文件缺失或不可读，请重新完整解压。'
+        if '--json' in sys.argv:
+            print(json.dumps(dict(ok=False, outputs=[], error=dict(code='DEPENDENCY',message=message,retryable=False),
+                                  nextActions=['unpack']), ensure_ascii=False))
+        else:
+            print(message, file=sys.stderr)
+        return 4
     if sys.argv[1:] == ['--prepare']:
         prepare(ROOT)
     elif sys.argv[1:]:
