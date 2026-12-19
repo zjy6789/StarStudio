@@ -24,12 +24,14 @@ def _bands(base, mode, check):
         check()
         middle = _smooth(luma, max(5., side*.012), valid)
         check()
-        signal = .52*(fine-middle) + middle-_smooth(luma, side*.075, valid)
+        wide = middle-_smooth(luma, side*.075, valid)
+        detail = .52*(fine-middle)
         # Ignore detail at the measured field noise floor.
         noise = np.median(np.abs((luma-fine)[::3, ::3]))
-        signal *= smooth((np.abs(signal)-max(.0012, .7*noise))/max(.004, float(noise)))
-        signal *= np.divide(1., np.maximum(.17, fine))
-        return .17*np.tanh(signal/.23), valid
+        def limit(field, cap):
+            field *= smooth((np.abs(field)-max(.0012, .7*noise))/max(.004, float(noise)))
+            return cap*np.tanh(field/(np.maximum(.17, fine)*cap*1.35))
+        return {'structure': limit(wide, .125), 'texture': limit(detail, .045)}, valid
     # Local color excess must be present against BOTH other channels.
     # Ratios suppress achromatic structures under an overall color cast.
     target, a, b = (g, r, b) if mode == 'airglow-green' else (r, g, b)
@@ -47,10 +49,10 @@ def _bands(base, mode, check):
     signal = np.minimum(contrast(a), contrast(b))
     # A very bright point or a black frame edge must not originate a halo.
     signal *= smooth((_smooth(valid, max(1.75, side*narrow), np.ones_like(valid))-.62)/.36)
-    return .18*np.tanh(signal/.095), valid
+    return {mode: .18*np.tanh(signal/.095)}, valid
 
 
-def local_enhance(base, mode, strength, *, protection=None, canceled=lambda: False, progress=lambda x: None):
+def local_enhance(base, mode, strength, *, protection=None, layers=None, canceled=lambda: False, progress=lambda x: None):
     def check():
         if canceled():
             raise InterruptedError('云气增强已取消。')
@@ -61,11 +63,12 @@ def local_enhance(base, mode, strength, *, protection=None, canceled=lambda: Fal
     h, w = base.shape[:2]
     protect = mask_data(protection, (h, w))
     progress(.1)
-    signal, valid = _bands(base, mode, check)
+    fields, valid = _bands(base, mode, check)
     check()
     progress(.55)
-    signal *= valid
-    signal = cv2.resize(signal, (w, h), interpolation=cv2.INTER_LINEAR)
+    for key, signal in fields.items():
+        signal *= valid
+        fields[key] = cv2.resize(signal, (w, h), interpolation=cv2.INTER_LINEAR)
     mask = np.empty((h, w), 'f4')
     out = base.copy()
     channel = 1 if mode == 'airglow-green' else 0
@@ -74,17 +77,21 @@ def local_enhance(base, mode, strength, *, protection=None, canceled=lambda: Fal
         rows = slice(y, y+128)
         rgb = out[rows, :, :3]
         peak = rgb.max(axis=2)
-        gain = signal[rows]
-        gain *= smooth((peak-.02)/.08)*smooth((.96-peak)/.18)
+        keep = smooth((peak-.02)/.08)*smooth((.96-peak)/.18)
         if protect is not None:
-            gain *= 1-protect[rows]
-        mask[rows] = np.minimum(1., np.abs(gain)/.07)
+            keep *= 1-protect[rows]
+        for field in fields.values():
+            field[rows] *= keep
+        mask[rows] = np.minimum(1., sum(np.abs(a[rows]) for a in fields.values())/.07)
         if mode == 'milkyway':
-            rgb *= (1+gain*strength)[..., None]
+            rgb *= (1+(fields['structure'][rows]+fields['texture'][rows])*strength)[..., None]
         else:
             # A bounded boost proportional to recorded light, never a fixed tint.
-            rgb[..., channel] += strength*gain*np.minimum(rgb[..., channel], 1-peak)
+            fields[mode][rows] *= np.minimum(rgb[..., channel], 1-peak)
+            rgb[..., channel] += strength*fields[mode][rows]
         progress(.55+.45*min(1, (y+128)/h))
     check()
+    if layers is not None:
+        layers.update(fields)
     return out, mask, dict(mode=mode, coverage=round(float(np.mean(mask > .05)), 6),
                            protected=protect is not None, spectralIdentification=False)

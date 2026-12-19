@@ -76,6 +76,23 @@ def test_milkyway_preserves_chroma_and_avoids_bright_cores_and_noise():
     assert changed.std() < 1.04*noisy.std()
 
 
+def test_two_detail_components_are_independent_but_match_full_composite():
+    rgb = field(None)
+    y, x = np.mgrid[:384, :640]
+    rgb *= (1+.11*np.sin(x/17.)+.02*np.sin(y/2.5))[...,None]
+    rgb[50:70,40:75] = 1
+    protect = np.zeros((384,640,1),'f4')
+    protect[:,400:] = 1
+    layers = {}
+    result, mask, _ = local_enhance(rgb,'milkyway',.4,protection=protect,layers=layers)
+    assert set(layers)=={'structure','texture'}
+    for plane in layers.values():
+        assert plane.std() > .0001 and np.isfinite(plane).all()
+        assert not plane[50:70,40:75].any() and not plane[:,400:].any()
+    np.testing.assert_allclose(rgb*(1+.4*sum(layers.values()))[...,None],result,atol=1e-7)
+    assert not mask[:,400:].any()
+
+
 def test_unstructured_noise_or_lamp_does_not_light_up_the_sky():
     noisy = .23+np.random.default_rng(7).normal(0, .006, (512, 768, 3)).astype('f4')
     noisy[180:188, 198:206] = [1., .7, .08]

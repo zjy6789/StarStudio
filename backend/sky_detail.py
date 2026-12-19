@@ -7,6 +7,8 @@ import tifffile
 
 from .cli_files import InvalidInput, TIFF, star_input
 from .linear_preparation import fingerprint
+from .background import mask_data
+from .star_processing import smooth
 
 
 ALIGN_ERROR = '无法可靠确认无星图配准。请检查素材、裁切和畸变，或在 Photoshop 中先对齐后另存 TIFF。'
@@ -159,31 +161,48 @@ def _smooth(image, sigma, valid):
     return cv2.resize(numerator, (w, h), interpolation=cv2.INTER_CUBIC) if factor > 1 else numerator
 
 
-def _transfer(base, signal, mask, strength, check):
+def _transfer(base, signal, mask, strength, check, layers, protection):
     # Use neither the stretched image's DC component nor its chroma.
     h, w = signal.shape
     valid = ((signal > .003) & (signal < .98)).astype('f4')
-    fine = _smooth(signal, 2., valid)
+    coverage = None
+    if mask.min() < 1:
+        coverage = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST).astype('u1')
+        valid *= coverage
+    margin = cv2.erode(valid, np.ones((13, 13), 'u1'))
+    margin *= cv2.GaussianBlur(margin, (0, 0), 5.)
+    if protection is not None:
+        valid *= 1-protection
+    # The two historic field edits used 3, 16 and 125–139 px at half of
+    # 6064 × 4040. Scale by frame size, with a noise floor for small crops.
+    side = min(h, w)
+    radius = max(12., side*.008)
+    clean = np.minimum(signal, _smooth(signal, radius*.56, valid)+.023)
+    fine = _smooth(clean, max(2., side*.0015), valid)
     check()
-    middle = _smooth(signal, 12., valid)
+    middle = _smooth(clean, radius, valid)
     fine -= middle
     check()
-    middle -= _smooth(signal, 60., valid)
+    middle -= _smooth(clean, max(60., side*.065), valid)
+    del clean
     check()
     # No contribution across a clipped or out-of-frame edge. Fade unreliable
     # areas, and downweight the finest scale near the local noise floor.
-    margin = cv2.erode(valid, np.ones((13, 13), 'u1'))
-    margin *= cv2.GaussianBlur(margin, (0, 0), 5.)
     del valid
-    if mask.min() < 1:
-        coverage = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
-        fade = cv2.distanceTransform(coverage.astype('u1'), cv2.DIST_L2, 3)
+    if coverage is not None:
+        fade = cv2.distanceTransform(coverage, cv2.DIST_L2, 3)
         fade = np.minimum(fade/min(96, .35*w/mask.shape[1]), 1.)
         margin *= fade*fade*(3-2*fade)
         del coverage, fade
     sample = margin[::4, ::4] > .75
     if not sample.any():
         raise InvalidInput(ALIGN_ERROR)
+    if protection is not None:
+        # A feathered selection controls the final effect exactly once.
+        usable = sample & (protection[::4, ::4] < 1)
+        if usable.any():
+            sample = usable
+        margin *= 1-protection
     for field, amount, floor in [(fine, .042, .5), (middle, .09, .12)]:
         subset = field[::4, ::4][sample]
         q = float(np.quantile(np.abs(subset), .9))
@@ -199,18 +218,22 @@ def _transfer(base, signal, mask, strength, check):
             part *= np.maximum(0, 1-noise/np.maximum(np.abs(part), 1e-8))
             part[:] = amount*np.tanh(part/scale)
         field -= float(np.mean(field[::4, ::4][sample]))
-    middle += fine
-    del fine
-    middle *= margin
-    del margin
+    # Keep local bright cores on the target out of both frequency bands.
+    mono = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
+    mono -= _smooth(mono, max(3., side*.0025), np.ones_like(mono))
+    margin *= 1-smooth((mono-.02)/.09)
+    del mono
     result = base.copy()
     for y in range(0, h, 128):
         check()
         pixel = result[y:y+128, :, :3]
         peak = np.max(pixel, axis=2)
-        gain = middle[y:y+128]*np.clip((1-peak)*4, 0, 1)
-        gain *= np.clip(peak/.08, 0, 1)
-        pixel *= (1+strength*gain)[..., None]
+        keep = margin[y:y+128]*np.clip((1-peak)*4, 0, 1)*np.clip(peak/.08, 0, 1)
+        middle[y:y+128] *= keep
+        fine[y:y+128] *= keep
+        pixel *= (1+strength*(middle[y:y+128]+fine[y:y+128]))[..., None]
+    if layers is not None:
+        layers.update(structure=middle, texture=fine)
     return result
 
 
@@ -224,12 +247,14 @@ def validate_base(base, strength):
         raise InvalidInput('需要已显影的 0 到 1 范围无星底图。')
 
 
-def enhance(base, source, strength, *, auto_align=False, canceled=lambda: False, progress=lambda x: None):
+def enhance(base, source, strength, *, auto_align=False, layers=None, protection=None,
+            canceled=lambda: False, progress=lambda x: None):
     def check():
         if canceled():
             raise InterruptedError('云气增强已取消。')
     check()
     validate_base(base, strength)
+    protect = mask_data(protection, base.shape[:2])
     if not isinstance(auto_align, bool):
         raise InvalidInput('自动配准必须为开关。')
     if source.dtype != np.uint16 or source.ndim != 3 or source.shape[2] != 3:
@@ -248,7 +273,7 @@ def enhance(base, source, strength, *, auto_align=False, canceled=lambda: False,
     aligned, mask, report = _register(mono, signal, auto_align, check)
     del mono, signal
     progress(.6)
-    result = _transfer(base, aligned, mask, strength, check)
+    result = _transfer(base, aligned, mask, strength, check, layers, protect)
     check()
     progress(1.)
     return result, report

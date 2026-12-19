@@ -48,6 +48,39 @@ def test_detail_respects_base_color_levels_strength_and_hidden_source():
     np.testing.assert_array_equal(signal[50:], external[50:])
 
 
+def test_separate_bands_reconstruct_the_same_image_and_ignore_unverified_area():
+    base, ref = field(shape=(640, 960))
+    ref[:210, :240] = field(17, shape=(210, 240))[1]
+    layers = {}
+    result, report = enhance(base, ref, .4, layers=layers)
+    assert set(layers) == {'structure','texture'}
+    assert report['verifiedRegions'] < report['totalRegions']
+    assert all(a.shape == base.shape[:2] and np.isfinite(a).all() and a.std() > .0001 for a in layers.values())
+    for plane in layers.values():
+        assert not np.any(plane[:130, :150])
+    np.testing.assert_allclose(base*(1+.4*sum(layers.values()))[..., None],result,atol=2e-7)
+
+
+def test_siril_detail_protects_selected_foreground():
+    base, ref = field()
+    protect = np.zeros((*base.shape[:2],1), 'f4')
+    protect[:, :320] = 1
+    layers = {}
+    out, _ = enhance(base, ref, 1, protection=protect, layers=layers)
+    np.testing.assert_array_equal(out[:, :320],base[:, :320])
+    assert all(not np.any(a[:, :320]) for a in layers.values())
+    assert np.std(out[:, 350:]-base[:, 350:]) > .001
+
+
+def test_siril_soft_protection_attenuates_once_and_full_protection_leaves_the_base():
+    base, ref = field()
+    full, _ = enhance(base, ref, 1)
+    for weight in (.5, 1.):
+        protect = np.full((*base.shape[:2], 1), weight, 'f4')
+        out, _ = enhance(base, ref, 1, protection=protect)
+        np.testing.assert_allclose(out, base+(1-weight)*(full-base), atol=2e-7)
+
+
 def test_mismatch_fails_closed_but_robust_alignment_can_recover_a_crop():
     base, signal = field(shape=(768, 1024))
     matrix = cv2.getRotationMatrix2D((512, 384), 1.7, 1.015)
