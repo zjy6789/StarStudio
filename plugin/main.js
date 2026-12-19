@@ -369,6 +369,8 @@ async function job(request, started=()=>{}) {
   while(true) {
     const state=await api('/jobs/'+id);
     report(state.progress);
+    if(['stackInspect','stack','stackCrop'].includes(request.op) && ['done','error','canceled'].includes(state.state))
+      api('/jobs/'+id+'/release',{}).catch(()=>{});
     if (state.state==='error') {
       const error=new Error(state.error);
       error.jobState=state.state;

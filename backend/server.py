@@ -277,6 +277,15 @@ class Store:
             job.pop('deferFull', None)
             self.changed.notify_all()
 
+    def release_job(self, key):
+        # The panel has parsed the response. Drop its large previews, never the image handles.
+        with self.changed:
+            job = self.jobs.get(key)
+            if not job or job['state'] not in ('done', 'error', 'canceled'):
+                return False
+            del self.jobs[key]
+            return True
+
     def job(self, request):
         if not isinstance(request, dict) or not isinstance(request.get("op"), str) or not request["op"].strip():
             raise ValueError("作业请求必须为对象，且包含非空字符串 op")
@@ -875,6 +884,8 @@ class Handler(BaseHTTPRequestHandler):
             elif self.command == "POST" and len(parts) == 3 and parts[0] == "jobs" and parts[2] == "finish":
                 store.signal_job(parts[1])
                 self.reply({"ok": True})
+            elif self.command == "POST" and len(parts) == 3 and parts[0] == "jobs" and parts[2] == "release":
+                self.reply({"released": store.release_job(parts[1])})
             elif self.command == "GET" and len(parts) == 3 and parts[0] == "jobs" and parts[2] == "region":
                 region = store.star_regions.get(parts[1])
                 if region is None or store.jobs[parts[1]].get("cancel"):

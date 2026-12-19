@@ -527,6 +527,35 @@ def test_failed_jobs_finish_and_do_not_block_valid_work(tmp_path):
     np.testing.assert_array_equal(store.get(job["result"]["image"]), image)
 
 
+def test_settled_job_release_is_idempotent_and_never_cancels_or_deletes_pixels(tmp_path):
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.token, server.store = 'test', Store(tmp_path)
+    store = server.store
+    image = store.save(np.ones((3,4,3), dtype='f4'))
+    entry = store.jobs['a'] = dict(state='running',progress=.5)
+    store.jobs['b'] = dict(state='done', result=dict(image=image))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    def request(action=''):
+        url = f'http://127.0.0.1:{server.server_port}/jobs/a'+action
+        req = urllib.request.Request(url, headers={'X-Star-Token':'test'}, data=b'{}' if action else None)
+        with urllib.request.urlopen(req, timeout=3) as response:
+            return json.load(response)
+    try:
+        assert not request('/release')['released']
+        assert store.jobs['a']==dict(state='running',progress=.5)
+        entry.update(state='done',result=dict(image=image,preview='image-data'))
+        result=request()
+        assert request()==result
+        assert request('/release')['released'] and not request('/release')['released']
+        assert list(store.jobs)==['b']
+        assert result['result']['preview']=='image-data'
+        assert store.get(image).shape==(3,4,3)
+    finally:
+        server.shutdown();server.server_close();thread.join(timeout=3)
+        store.release_images()
+
+
 def test_jobs_http_rejects_bad_bodies_and_recovers(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.token = "test-token"
