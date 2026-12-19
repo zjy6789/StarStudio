@@ -42,6 +42,18 @@ def _bands(base, mode, check):
     # Ratios suppress achromatic structures under an overall color cast.
     target, a, b = (g, r, b) if mode == 'airglow-green' else (r, g, b)
     narrow, wide = ((.005, .069) if mode == 'nebula' else (.018, .14))
+    # Exclude unresolved, strongly colored flashes from BOTH filters. Masking
+    # just the core after smoothing leaves a bright colored ring around it.
+    chroma = target-np.maximum(a,b)
+    spot = cv2.GaussianBlur(chroma, (0,0), .8)
+    spot -= cv2.GaussianBlur(chroma, (0,0), max(2., side*.0035))
+    cutoff = max(.095, 9*float(np.median(np.abs(spot[::3,::3]))))
+    seeds = (spot > cutoff) & (chroma > .06)
+    if seeds.any():
+        distance = cv2.distanceTransform((~seeds).astype('u1'), cv2.DIST_L2, 5)
+        reach = max(3., side*.005)
+        valid *= smooth((distance-reach)/reach)
+    del chroma, spot, seeds
     def contrast(other):
         diff = (target-other)/np.maximum(target+other, .16)
         local = _smooth(diff, max(1.75, side*narrow), valid)

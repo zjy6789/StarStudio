@@ -121,6 +121,25 @@ def test_unstructured_noise_or_lamp_does_not_light_up_the_sky():
         assert np.isfinite(out).all() and 0 <= out.min() <= out.max() <= 1
 
 
+@pytest.mark.parametrize('mode,channel', [('nebula',0),('airglow-red',0),('airglow-green',1)])
+def test_compact_colored_trail_does_not_create_rings_or_remove_diffuse_cloud(mode, channel):
+    # An isolated blink, a broken line, and a point touching the frame edge.
+    img = field(channel)
+    y, x = np.indices(img.shape[:2])
+    before, _, _ = local_enhance(img, mode, .4)
+    area = np.zeros(img.shape[:2],bool)
+    for cx, cy in [(95,58),(360,191),(421,226),(488,265),(559,309),(636,354)]:
+        r2 = (x-cx)**2+(y-cy)**2
+        img[...,channel] += .68*np.exp(-r2/7.)
+        area |= r2<16**2
+    np.clip(img,0.,1.,out=img)
+    result, mask, _ = local_enhance(img, mode, .4)
+    assert np.max(result[area]-img[area])<.0006
+    assert np.max(mask[area])<.03
+    assert result[174,250,channel] >= before[174,250,channel]-.00015
+    assert result[174,250,channel] > img[174,250,channel]+.001
+
+
 def test_input_limits():
     v = field(0)
     for mode, strength in [('nebula', 1.1), ('green', .2), ('milkyway', True), ('nebula', float('nan'))]:
