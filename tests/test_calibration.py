@@ -192,6 +192,18 @@ def test_invalid_flat_and_cancel_cleanup(tmp_path):
     assert not list(tmp_path.glob('cal-*.npy'))
 
 
+def test_tiff_calibration_removes_bias_before_applying_the_lights_orientation(tmp_path):
+    signal = np.linspace(-.1,1.2,16*21*3,dtype='f4').reshape(16,21,3)
+    bias = np.zeros_like(signal)
+    bias[1:4,6:9] = .25
+    light = tmp_path/'light.tif'
+    dark = tmp_path/'bias.tif'
+    tifffile.imwrite(light,signal+bias,photometric='rgb',extratags=[(274,'H',1,6,False)])
+    tifffile.imwrite(dark,bias,photometric='rgb')
+    corrected,_,_,_ = calibrated(tmp_path,light,{'bias':[str(dark)]},linear=True)
+    np.testing.assert_array_equal(corrected,np.rot90((signal+bias)-bias,-1))
+
+
 @pytest.mark.parametrize('orientation,rotation',[(1,0),(3,2),(6,-1),(8,1)])
 def test_raw_orientation_after_float_demosaic(tmp_path,orientation,rotation):
     signal=np.arange(64*66,dtype=np.float32).reshape(64,66)%1000-100

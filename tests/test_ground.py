@@ -30,6 +30,16 @@ def ground(tmp_path, paths, **options):
                       output=str(tmp_path/'地景.tif'), **options), tmp_path, lambda _: None, lambda _: None)
 
 
+def test_ground_combines_mixed_storage_orientations_in_display_coordinates(tmp_path):
+    view = np.arange(80*52*3,dtype='f4').reshape(80,52,3)/8192
+    paths = [tmp_path/'one.tif', tmp_path/'two.tif']
+    tifffile.imwrite(paths[0],view,photometric='rgb')
+    tifffile.imwrite(paths[1],np.rot90(view),photometric='rgb',extratags=[(274,'H',1,6,False)])
+    result = ground(tmp_path,paths,mode='mean')
+    assert result['resampledFrames'] == 0
+    np.testing.assert_array_equal(tifffile.imread(result['output']),view)
+
+
 @pytest.mark.parametrize('mode', ['mean', 'median', 'sigma', 'maximum', 'minimum'])
 def test_fixed_tripod_uses_original_pixels(tmp_path, mode, monkeypatch):
     paths = frames(tmp_path)

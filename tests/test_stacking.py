@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import pytest
 import tifffile
-from PIL import ImageCms
+from PIL import Image, ImageCms, ImageOps
 
 from backend.stack_io import PROPHOTO_XYZ, linear_profile, read_frame, write_result
 from backend.stacking import inspect, register, reduce_tile, stack, star_catalog, stationary_points, moving_points, warp_tile
@@ -33,6 +33,32 @@ def test_dng_keeps_float_range_matrix_and_whitebalance(tmp_path):
         assert f.pages[0].tags[254].value==0
         assert 338 not in f.pages[0].tags
         assert f.pages[0].photometric==34892
+
+
+def test_linear_dng_orientation_used_for_mask_preview_and_pixels(tmp_path):
+    a = np.linspace(-.2,1.8,24*50*3,dtype='f4').reshape(24,50,3)
+    paths = [tmp_path/'a.dng',tmp_path/'b.dng']
+    for path in paths:
+        write_result(path,a,{'space':'prophoto'},'dng')
+        with tifffile.TiffFile(path,mode='r+') as f:
+            f.pages[0].tags[274].overwrite(8)
+    preview = inspect(paths)
+    assert (preview['height'],preview['width']) == (50,24)
+    actual,_ = read_frame(paths[0])
+    np.testing.assert_array_equal(actual,np.rot90(a))
+
+
+@pytest.mark.parametrize('orientation', range(1,9))
+def test_tiff_orientation_matches_pillow_without_rounding_hdr_pixels(tmp_path, orientation):
+    ids = np.arange(35,dtype='u1').reshape(5,7)
+    layout = Image.fromarray(ids)
+    layout.getexif()[274] = orientation
+    order = np.asarray(ImageOps.exif_transpose(layout))
+    colors = np.linspace(-.25,1.5,ids.size*3,dtype='f4').reshape(-1,3)
+    path = tmp_path/'portrait.tif'
+    tifffile.imwrite(path,colors[ids],photometric='rgb',extratags=[(274,'H',1,orientation,False)])
+    actual,_ = read_frame(path)
+    np.testing.assert_array_equal(actual.view('u4'),colors[order].view('u4'))
 
 
 def test_linear_icc_and_tiff_preserve_precision(tmp_path):

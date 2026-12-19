@@ -157,6 +157,19 @@ def _raw_metadata(raw, path, dng_meta=None):
                        'raw':True,'camera':camera,'illuminant':illuminant}
 
 
+def orient_tiff(image, orientation):
+    """Apply TIFF tag 274 by reindexing the first two axes, without resampling."""
+    if orientation not in range(1, 9):
+        raise ValueError('TIFF 方向标记无效，请核对素材的旋转方向。')
+    if orientation >= 5:
+        image = image.swapaxes(0, 1)
+    if orientation in (3, 4, 7, 8):
+        image = image[::-1]
+    if orientation in (2, 3, 6, 7):
+        image = image[:, ::-1]
+    return image
+
+
 def read_sensor_frame(path, linear_tiff=False):
     """Calibration in native ADU before demosaicing; no LibRaw postprocess."""
     path = Path(path)
@@ -213,14 +226,15 @@ def read_sensor_frame(path, linear_tiff=False):
             raise ValueError('TIFF 校准目前仅支持无 ICC 或 Star Studio 线性 ProPhoto ICC，避免在非线性或变换后的通道中误校准。')
         if page.dtype.kind not in {'u','f'} or page.dtype.itemsize < 2:
             raise ValueError('TIFF 校准需要 16 位整数或 32 位浮点数据。')
-    data, meta = read_frame(path)
+        orientation = page.tags.valueof(274, 1)
+    data, meta = read_frame(path, sensor=True)
     meta.update(acquisition)
-    meta.update({'sensorShape':list(data.shape),'bayer':None,'black':0,'white':1,
+    meta.update({'sensorShape':list(data.shape),'bayer':None,'black':0,'white':1,'orientation':orientation,
                  'saturated':int(np.count_nonzero(data >= 1))})
     return data,meta
 
 
-def read_frame(path):
+def read_frame(path, *, sensor=False):
     path = Path(path)
     dng_meta = None
     if path.suffix.lower() == '.dng':
@@ -235,7 +249,8 @@ def read_frame(path):
                 white = np.asarray(page.tags[50717].value, dtype=float)
                 black = _rationals(page.tags[50714]) if 50714 in page.tags else 0
                 a = (a-black)/(white-black)
-                return a.astype(np.float32), dng_meta
+                orientation = page.tags.valueof(274, f.pages[0].tags.valueof(274, 1))
+                return np.ascontiguousarray(orient_tiff(a, orientation), dtype=np.float32), dng_meta
     if path.suffix.lower() in RAW_EXTENSIONS:
         import rawpy
         with rawpy.imread(str(path)) as raw:
@@ -247,10 +262,13 @@ def read_frame(path):
                                 demosaic_algorithm=rawpy.DemosaicAlgorithm.AHD)
             return a.astype(np.float32)/65535, meta
     profile = None
+    orientation = 1
     if path.suffix.lower() in {'.tif', '.tiff'}:
         with tifffile.TiffFile(path) as f:
             p = f.pages[0]
             a = p.asarray()
+            if not sensor:
+                orientation = p.tags.valueof(274, 1)
             if p.planarconfig == 2:
                 a = np.moveaxis(a, 0, -1)
             profile = p.tags[34675].value if 34675 in p.tags else None
@@ -276,7 +294,7 @@ def read_frame(path):
         a = _profile_decode(a, profile)
     if not np.isfinite(a).all():
         raise ValueError('照片包含无效像素。')
-    return np.ascontiguousarray(a), {'space':'prophoto', 'raw':False}
+    return np.ascontiguousarray(orient_tiff(a, orientation)), {'space':'prophoto', 'raw':False}
 
 
 def camera_to_prophoto(meta):

@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .demosaic import demosaic
-from .stack_io import read_sensor_frame, EXTENSIONS
+from .stack_io import orient_tiff, read_sensor_frame, EXTENSIONS
 
 KINDS = {'bias':'偏置场','dark':'暗场','flat':'平场','darkflat':'平暗场'}
 
@@ -224,6 +224,8 @@ class Calibration:
                 data = np.rot90(data,1)
             elif meta['flip'] == 6:
                 data = np.rot90(data,-1)
+        else:
+            data = orient_tiff(data, meta['orientation'])
         if not np.isfinite(data).all():
             raise ValueError(f'{Path(path).name} 校准后包含无效像素。')
         meta['demosaic'] = 'Colour Malvar2004 float32' if meta['bayer'] else 'already linear RGB'
