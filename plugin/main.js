@@ -501,7 +501,10 @@ async function restoreModelSettings() {
       userPath=!!executable;
       if(executable) $('executable').value=executable;
       acceptedLicenses=settings.acceptedLicenses || [];
-      for(const id of ['stride','decomposition']) $(id).selectedIndex=settings[id];
+      $('stride').selectedIndex=settings.stride;
+      const preferred=settings.decomposition===1?1:0;
+      if(regularDecomposition!=null) regularDecomposition=preferred;
+      else $('decomposition').selectedIndex=preferred;
       $('preserveModelBackground').checked=settings.preserveModelBackground===true;
       $('photoScene').selectedIndex=settings.photoScene===1?1:0;
     } else await saveModelSettings();

@@ -24,7 +24,7 @@ function panel(options={}) {
   parse(fs.readFileSync('plugin/index.html','utf8'));
   const get=id=>{assert.ok(elements.has(id),'HTML element '+id);return elements.get(id);};
   const layer={id:11,name:'Original',blendMode:'normal'};
-  const doc={id:7,width:6000,height:4000,bitsPerChannel:16,title:'Test',layers:[layer],activeLayers:[layer],activeHistoryState:{id:1}};
+  const doc={id:7,width:6000,height:4000,bitsPerChannel:options.bits||16,title:'Test',layers:[layer],activeLayers:[layer],activeHistoryState:{id:1}};
   const h={get,calls,doc,healthFailures:options.healthFailures||0,online:options.online!==false,
     launchError:options.launchError||'',chosenFile:null,fileGate:null,previewID:null,modalBusy:false,
     modelError:options.modelError,modelInfo:options.modelInfo||{modern:true,license:'Terms',license_sha256:'revision-1',installation:{ready:true,modelPath:'model'}},
@@ -373,6 +373,18 @@ for(const preferred of [0,1]) test('visiting a 32-bit master preserves the regul
   assert.equal(h.get('decomposition').selectedIndex,preferred);assert.equal(h.get('decomposition').disabled,false);
   h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');await h.emit('extract');
   assert.equal(h.jobRequest.mode,preferred?'add':'screen');
+});
+
+for(const preferred of [0,1]) test('starting with a float document keeps the saved regular separation choice '+preferred,async()=>{
+  const h=panel({bits:32,saved:{executable:'engine.exe',stride:0,decomposition:preferred}});
+  await h.settle();
+  assert.equal(h.get('decomposition').disabled,true);
+  assert.equal(h.get('decomposition').selectedIndex,1);
+  h.get('stride').selectedIndex=1;await h.emit('stride','change');await h.settle();
+  assert.equal(h.calls.writes.at(-1).decomposition,preferred);
+  h.doc.bitsPerChannel=16;await h.tick(800);
+  assert.equal(h.get('decomposition').disabled,false);
+  assert.equal(h.get('decomposition').selectedIndex,preferred);
 });
 
 test('unconfirmed and linear inputs stop extraction before image upload with concrete next steps',async()=>{
