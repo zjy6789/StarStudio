@@ -88,6 +88,35 @@ def test_cli_offline_discovery_is_independent_of_workdir_and_does_not_start_a_se
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize('encoding', ['black', 'gray'])
+def test_explicit_untagged_editable_stars_keep_encoding_and_require_opt_in(capsys, tmp_path, encoding):
+    src, out = tmp_path/'原素材.tif', tmp_path/'另存'
+    pixels = np.full((150, 220, 3), 32768 if encoding == 'gray' else 0, 'u2')
+    pixels[60:74, 80:95] = [58000, 61000, 50000]
+    if encoding == 'gray':
+        pixels[74:78, 80:95] = 25000
+    tifffile.imwrite(src, pixels, photometric='rgb', metadata=None)
+    args = ['process', src, '--output', out, '--encoding', encoding]
+    cli(capsys, *args, code=3)
+    args.append('--allow-untagged')
+    cli(capsys, *args, '--split-glow', code=2)
+    result = cli(capsys, *args, '--split-glow', '--glow', 1)
+    assert result['encoding'] == encoding and result['warnings']
+    assert result['glowBlend'] == ('linearDodge' if encoding=='gray' else 'screen')
+    assert set(result['outputs']) == {'stars.tif', 'glow.tif', 'report.json'}
+    stars, light = [tifffile.imread(out/name).astype('f4')/65535 for name in ['stars.tif', 'glow.tif']]
+    with tifffile.TiffFile(out/'stars.tif') as file:
+        assert file.pages[0].tags.get(34675) is None
+    alone = cli(capsys, 'process', src, '--encoding', encoding, '--glow', 1, '--allow-untagged',
+                '--output', tmp_path/'组合')
+    assert alone['outputs'] == ['stars.tif', 'report.json']
+    combined = tifffile.imread(tmp_path/'组合'/'stars.tif').astype('f4')/65535
+    assert light.max() > 0
+    mix = stars+light if encoding=='gray' else stars+(1-stars)*light
+    np.testing.assert_allclose(mix, combined, atol=1.1/65535)
+    np.testing.assert_array_equal(tifffile.imread(src), pixels)
+
+
 def test_info_includes_default_units_and_inspection_shares_the_input_check(capsys, source, tmp_path):
     spec = cli(capsys, 'info', '--parameters')
     assert spec['parameters']['reduction']['parameters']['strength']['default'] == .35

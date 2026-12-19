@@ -17,7 +17,7 @@ from .cli_files import inspect_path, InvalidInput, UsageError
 VERSION = json.loads((ROOT/'plugin/manifest.json').read_text(encoding='utf8'))['version']
 COMMANDS = dict(info='查询可用能力和参数', doctor='只读检查本机依赖与可选引擎',
                 inspect='读取单图或目录的 RAW / TIFF 元数据',
-                process='黑底 RGB16 星点 TIFF 自然缩星和亮星辉光，另存 stars.tif',
+                process='RGB16 星点 TIFF 自然缩星和亮星辉光，另存 stars.tif',
                 benchmark='比较冷算、复用、改变强度、半径及换源的离线时间',
                 compare='为黑底 RGB16 星点 TIFF 输出缩星候选和相同位置的原像素对照')
 
@@ -42,7 +42,8 @@ def parser():
         if cmd in ('inspect', 'process', 'compare', 'benchmark'):
             p.add_argument('input', type=Path, help='输入照片或星点文件，inspect 也可用目录')
         if cmd in ('process', 'compare', 'benchmark'):
-            p.add_argument('--encoding', choices=['black'], required=True, help='明确声明输入为已显影的黑底星点层')
+            p.add_argument('--encoding', choices=['black', 'gray'] if cmd=='process' else ['black'], required=True,
+                           help='black 黑底滤色星点，gray 灰底线性光星点' if cmd=='process' else '只接受黑底星点层')
             if cmd != 'process':
                 p.add_argument('--crop', nargs=4, type=int, metavar=('X', 'Y', 'W', 'H'), help='原图左上角坐标和宽高，默认中央 512×512')
             for name, tool, key in [('radius','reduction','radius'), ('threshold','reduction','threshold'),
@@ -56,6 +57,8 @@ def parser():
         if cmd in ('compare', 'process'):
             p.add_argument('--output', type=Path, required=True, help='全新目录，父目录必须存在')
         if cmd == 'process':
+            p.add_argument('--allow-untagged', action='store_true', help='允许无 ICC 的星点 TIFF，输出保留无配置状态')
+            p.add_argument('--split-glow', action='store_true', help='将辉光单独输出为 glow.tif，需要 --glow')
             p.add_argument('--strength', type=float, help='缩星强度 0..1，默认 0.35，只做辉光时指定 0')
             p.set_defaults(crop=None, baseline=None)
         if cmd == 'compare':
@@ -92,6 +95,7 @@ def execute(args, result):
 
     if args.command == 'info':
         result.update(commands=COMMANDS, requiresPhotoshop=False, parameterVersion=SPEC['version'],
+                      processEncodings=['black', 'gray'],
                       scanInput='black, upright, single, uncompressed, tagged chunky RGB16 TIFF')
         if args.parameters:
             result['parameters'] = SPEC['tools']

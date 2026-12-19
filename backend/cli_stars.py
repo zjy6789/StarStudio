@@ -47,6 +47,8 @@ def scan_settings(args):
     elif any(v is not None for v in (args.glow_radius, args.selection, args.glow_color)):
         raise ValueError('辉光参数需要同时启用 --glow。')
     if args.command == 'process':
+        if args.split_glow and args.glow is None:
+            raise ValueError('单独输出辉光需要 --glow。')
         if args.strength is not None:
             reduction['strength'] = args.strength
         return [('stars', normalize_settings(effects), 0)]
@@ -132,7 +134,7 @@ def _compare_versions(prior, files, folder, report, icc):
         sheet._mmap.close()
 
 
-def _render(images, runs, rows, box, scope, folder, icc, progress):
+def _render(images, runs, rows, box, scope, folder, icc, progress, *, encoding='black', split=False):
     """Visit each band once for the scan, sharing its bounded, disposable cache."""
     left, top, right, bottom = box
     h, w = images[0].shape[:2]
@@ -146,6 +148,9 @@ def _render(images, runs, rows, box, scope, folder, icc, progress):
             for row in rows:
                 targets.append(tifffile.memmap(folder/(row['id']+'.tif'), shape=(h, w, 3), dtype=np.uint16,
                                               photometric='rgb', iccprofile=icc, metadata=None))
+            if split:
+                targets.append(tifffile.memmap(folder/'glow.tif', shape=(h, w, 3), dtype=np.uint16,
+                                              photometric='rgb', iccprofile=icc, metadata=None))
         for y in range(y0, y1, step):
             last = min(y1, y+step)
             bounds = [region_bounds((h, w), (x0, y, x1, last), params) for _, params, _ in runs]
@@ -156,7 +161,7 @@ def _render(images, runs, rows, box, scope, folder, icc, progress):
             for i, ((name, settings, index), row) in enumerate(zip(runs, rows)):
                 if index != source:
                     source = index
-                    processing_source(cache, (index, sx, sy, ex, ey))
+                    processing_source(cache, (index, sx, sy, ex, ey), encoding=encoding)
                     start = perf_counter()
                     pixels = images[index][sy:ey, sx:ex].astype(np.float32)
                     pixels /= 65535
@@ -164,7 +169,8 @@ def _render(images, runs, rows, box, scope, folder, icc, progress):
                 stages = {'reduction': 'eroded', 'glow': 'halo'}
                 old = {k: ref(cache[k][v]) for k, v in stages.items() if k in cache}
                 start = perf_counter()
-                result, info = process_stars(pixels, settings, folder, cache=cache)
+                light = np.empty_like(pixels) if split else None
+                result, info = process_stars(pixels, settings, folder, cache=cache, encoding=encoding, glow_output=light)
                 if 'selectedStars' in info:
                     row.update(selectedStars=info['selectedStars'], detectedStars=info['detectedStars'])
                 row['computeMs'] += (perf_counter()-start)*1000
@@ -176,6 +182,9 @@ def _render(images, runs, rows, box, scope, folder, icc, progress):
                 area = result[y-sy:last-sy, x0-sx:x1-sx]
                 if folder:
                     targets[i][y:last] = encode16(area)
+                    if split:
+                        targets[-1][y:last] = encode16(light[y-sy:last-sy, x0-sx:x1-sx])
+                        del light
                 else:
                     row['channelSum'] += float(np.sum(area, dtype=np.float64))
                 row['outputMs'] += (perf_counter()-start)*1000
@@ -185,7 +194,8 @@ def _render(images, runs, rows, box, scope, folder, icc, progress):
             if scope != 'offline-frame':
                 progress(last-y0, y1-y0)
         if folder and rows[0]['id'] == 'stars':
-            targets[0].flush()
+            for target in targets:
+                target.flush()
         elif folder:
             crop = np.s_[top:bottom, left:right]
             views = [images[0][crop]]
@@ -208,13 +218,14 @@ def run_scan(args, report, progress):
     except ValueError as e:
         raise UsageError(str(e)) from e
     compare = args.command == 'compare'
+    split = args.command == 'process' and args.split_glow
     writing = args.command in ('process', 'compare')
     if not writing and args.full and args.crop:
         raise UsageError('请只选择 --full 或 --crop。')
     full = writing or args.full
     paths = [args.input] + ([] if writing else [args.second or args.input])
     if any(path.suffix.lower() not in ('.tif', '.tiff') or not path.is_file() for path in paths):
-        raise InvalidInput('需要已显影的黑底星点 TIFF 文件。')
+        raise InvalidInput('需要已显影的星点 TIFF 文件。')
     if writing:
         check_destination(args.output)
     rows = [dict(id=name, settings=params, input=index, bands=0, computeMs=0., decodeMs=0.,
@@ -222,11 +233,14 @@ def run_scan(args, report, progress):
     with ExitStack() as stack:
         versions = [fingerprint(p) for p in paths]
         try:
-            opened = [stack.enter_context(star_input(p)) for p in paths]
+            allow = args.command == 'process' and args.allow_untagged
+            opened = [stack.enter_context(star_input(p, allow_untagged=allow)) for p in paths]
         except (tifffile.TiffFileError, IndexError, KeyError) as exc:
             raise InvalidInput('无法读取 TIFF，文件格式无效。') from exc
         images = [v[0] for v in opened]
         pixels, icc, meta = opened[0]
+        if not icc:
+            report['warnings'].append('输入未嵌入 ICC，输出仍不指定色彩配置。')
         if any(im.shape != pixels.shape or profile != icc for im, profile, _ in opened):
             raise InvalidInput('基准输入的尺寸和颜色配置必须一致。')
         try:
@@ -249,12 +263,15 @@ def run_scan(args, report, progress):
                 scope = 'offline-frame'
             else:
                 report['warnings'].append('大半径辉光采用分块 FFT，舍入到 RGB16 时可能与整图相差末位。')
-        report.update(input=meta, encoding='black', box=list(box) if compare or not full else None,
+        report.update(input=meta, encoding=args.encoding, box=list(box) if compare or not full else None,
                       runs=rows, scope='full' if full else 'crop', timingScope=scope)
         if writing:
             planned = _outputs(rows) if compare else ['stars.tif', 'report.json']
+            if split:
+                planned.insert(1, 'glow.tif')
+                report['glowBlend'] = 'linearDodge' if args.encoding == 'gray' else 'screen'
             extra = 2*(len(rows)+1)*crop_pixels if compare else 0
-            report.update(plannedOutputs=planned, pixelBytes=6*(len(rows)*pixels.shape[0]*pixels.shape[1]+extra))
+            report.update(plannedOutputs=planned, pixelBytes=6*((len(rows)+int(split))*pixels.shape[0]*pixels.shape[1]+extra))
             if args.baseline:
                 files = _baseline(args.baseline, report, args.input)
                 report['pixelBytes'] += 12*len(rows)*crop_pixels
@@ -270,7 +287,7 @@ def run_scan(args, report, progress):
             report['inputHashes'] = [hashes[p] for p in paths]
         folder = stack.enter_context(staging(args.output)) if writing else None
         start = perf_counter()
-        _render(images, runs, rows, box, scope, folder, icc, progress)
+        _render(images, runs, rows, box, scope, folder, icc, progress, encoding=args.encoding, split=split)
         report['timings']['scanMs'] = round((perf_counter()-start)*1000, 3)
         if compare and args.baseline:
             start = perf_counter()

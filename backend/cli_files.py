@@ -133,18 +133,19 @@ def staging(out):
         check_destination(out)
         path.rename(out)
     except BaseException:
-        if path.resolve() == path and path.parent == parent:
+        if path.is_dir() and path.resolve() == path and path.parent == parent:
             shutil.rmtree(path)
         raise
 
 
 @contextmanager
-def star_input(path):
+def star_input(path, *, allow_untagged=False):
     import numpy as np
     import tifffile
     with tifffile.TiffFile(path) as image:
         meta = describe_tiff(image)
-        if meta['starInputIssues']:
+        missing = meta['starInputIssues'] == ['embedded_rgb_icc_required'] and 34675 not in image.pages[0].tags
+        if meta['starInputIssues'] and not (allow_untagged and missing):
             raise InvalidInput('星点输入不兼容。'+', '.join(meta['starInputIssues']))
         pixels = image.pages[0].asarray(out='memmap')
         try:

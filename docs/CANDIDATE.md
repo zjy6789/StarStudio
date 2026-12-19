@@ -19,7 +19,7 @@
 
 ## 不打开 Photoshop
 
-在解压目录打开 PowerShell。使用带 RGB ICC、未压缩、无透明度的 16 位黑底星点 TIFF。只需星点层，不能直接输入含天空的照片。输出目录必须还不存在。
+在解压目录打开 PowerShell。使用未压缩、无透明度的 16 位 RGB 星点 TIFF。只需星点层，不能直接输入含天空的照片。输出目录必须还不存在。
 
 ```powershell
 .\starstudio.cmd info --parameters --json
@@ -28,6 +28,8 @@
 ```
 
 结果为 `stars.tif` 和 `report.json`。可加 `--dry-run` 只检查。仅缩星时省略所有辉光参数，仅辉光时指定 `--strength 0`。新图沿用原尺寸、RGB16 和 ICC，不会写回原文件。
+
+灰底线性光星点改用 `--encoding gray`。无嵌入 ICC 的文件需显式加 `--allow-untagged`，不会猜测或指定配置。如需将辉光从 `stars.tif` 拆出，添加 `--split-glow`。把 `glow.tif` 放到正常模式的星点上方，黑底用滤色叠加并对整组设滤色，灰底用线性减淡（添加）叠加并对整组设线性光。两层均用 100% 不透明度即可重现加工效果。
 
 ## 验证边界
 
