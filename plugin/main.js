@@ -418,9 +418,12 @@ async function extract(expectedDoc=docID,expectedLayer=value('source')) {
   checkSource();
   await host.transaction(doc,'星点分离',async context=>{
     checkSource();
+    // Photoshop inserts new layers above the Layers palette selection.
+    if(active!==String(layerKey)) doc.activeLayers=[layer];
     bg=await host.write(doc,result.background,meta,layer.name+'_starless',api,report,context);
     stars=await host.write(doc,result.stars,meta,layer.name+'_starmask',api,report,context);
-    if(preserveModelBackground) host.setStarBlendMode(stars,result.starEncoding==='signed'?'linearDodge':'linearLight',doc);
+    const blend=preserveModelBackground && result.starEncoding==='gray'?'linearLight':mode==='add'?'linearDodge':'screen';
+    host.setStarBlendMode(stars,blend,doc);
     // Separate editable outputs. Keep the star layer hidden so the visible
     // result initially shows the starless background instead of readding stars.
     stars.visible=false;

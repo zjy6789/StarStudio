@@ -85,12 +85,14 @@ async function main(){
   await step('separation');
   const edited=await sky.duplicate(doc);
   edited.name='Developed copy';
-  doc.activeLayers=[edited];
+  doc.activeLayers=[sky]; // The panel may select a different source from the Layers palette.
   const origin=doc.activeHistoryState;
   const pair=await separation(doc,edited,api);
   const lookup=id=>doc.layers.find(l=>l.id===id);
   check(pair.sourceID===edited.id && lookup(pair.backgroundID).name==='Developed copy_starless' &&
     lookup(pair.starID).name==='Developed copy_starmask' && !lookup(pair.starID).visible,'separation pair');
+  check(doc.layers[0].id===pair.starID && doc.layers[1].id===pair.backgroundID &&
+    doc.layers[2].id===edited.id && lookup(pair.starID).blendMode===constants.BlendMode.SCREEN,'pair above chosen source with matched blend');
   check(!diff(await capture(doc,edited.id),original) && diff(await capture(doc),original)>1,'separation source retained');
   check(doc.historyStates.length-doc.historyStates.findIndex(x=>x.id===origin.id)===2,'separation single history entry');
   await step('extra background');

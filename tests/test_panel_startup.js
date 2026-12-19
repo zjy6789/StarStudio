@@ -445,6 +445,7 @@ for(const [size,preserve,add,blend,encoding] of [[16,false,false,'screen','black
     assert.match(h.get('status').textContent,/分离完成/);
     assert.equal(h.processOptions.value('processSource'),null);assert.equal(h.get('useSeparation').disabled,false);
     const stars=h.doc.layers.find(layer=>layer.name.endsWith('_starmask')),background=h.doc.layers.find(layer=>layer.name.endsWith('_starless'));
+    assert.equal(stars.blendMode,blend);
     stars.name='Renamed editable stars';background.name='Renamed background';await h.tick(800);
     await h.emit('useSeparation');
     assert.equal(h.processOptions.value('processSource'),stars.id);assert.equal(h.processOptions.value('processBackground'),background.id);

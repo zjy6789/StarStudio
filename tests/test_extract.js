@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 
 for(const size of [8,16,32]) for(const preserve of [false,true]) {
-  test(`${size}-bit extraction ${preserve?'preserves the model with the matching blend':'keeps the original separation contract'}`,async()=>{
+  test(`${size}-bit extraction ${preserve?'preserves the model':'uses nonnegative stars'} with matching blend`,async()=>{
     const elements=new Map(),writes=[],deleted=[],requests=[];
     const get=id=>{
       if(!elements.has(id)) elements.set(id,{value:'',selectedIndex:0,checked:false,
@@ -41,7 +41,7 @@ for(const size of [8,16,32]) for(const preserve of [false,true]) {
     assert.equal(requests[0].starEncoding,size===32?'signed':'gray');
     assert.deepEqual(writes.map(layer=>layer.name),['Original_starless','Original_starmask']);
     assert.equal(writes[1].visible,false);
-    assert.equal(writes[1].blendMode,preserve?(size===32?'linearDodge':'linearLight'):undefined);
+    assert.equal(writes[1].blendMode,size===32?'linearDodge':preserve?'linearLight':'screen');
     assert.deepEqual(deleted,['/images/input','/images/bg','/images/stars']);
   });
 }
@@ -66,7 +66,7 @@ function failureHarness(outcome='error',releaseFails=false) {
     transaction:async(d,label,action)=>action({}),
     write:async(d,key,meta,name)=>{if(h.outcome==='write')throw new Error('Photoshop write failed');
       const layer={id:20+writes.length,name,visible:true};writes.push(layer);return layer;},
-    starBlendModes:()=>['screen'],starEncoding:()=>'black'};
+    setStarBlendMode:(layer,mode)=>{layer.blendMode=mode;},starBlendModes:()=>['screen'],starEncoding:()=>'black'};
   const fetch=async(url,options)=>{
     const path=new URL(url).pathname;
     let response={};
