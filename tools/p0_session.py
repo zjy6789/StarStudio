@@ -42,7 +42,7 @@ def panel(folder, port, token):
     (folder/'host.js').write_text(host+"\nconst measured=require('./p0_probe.js').nativeCalls(core,imaging);\n",
                                   encoding='utf8')
     controller = (source/'star-processing.js').read_text(encoding='utf8')
-    slider = "$(id).value=$(id+'_range').value;parameterChanged(true);"
+    slider = "setNumber(id,$(id+'_range').value,true);parameterChanged(true);"
     release = ".addEventListener('pointerup',released);"
     if controller.count(slider) != 1 or controller.count(release) != 1:
         raise ValueError('Check the range input handler before timing')
