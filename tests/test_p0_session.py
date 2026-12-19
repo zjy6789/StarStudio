@@ -64,6 +64,8 @@ def test_probe_measures_host_callbacks_without_recording_content_or_protocol_sec
     assert not (tmp_path/'daily').exists()
     folder = tmp_path/'new'
     panel(folder, 53212, 'not-a-real-token')
+    controller = (folder/'star-processing.js').read_text(encoding='utf8')
+    assert 'parameterChanged(true);probe.handled(event);' in controller
     with pytest.raises(FileExistsError):
         panel(folder, 53213, 'second')
     for name in ['main.js', 'star-processing.js', 'p0_probe.js', 'host.js']:

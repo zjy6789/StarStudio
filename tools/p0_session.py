@@ -42,12 +42,11 @@ def panel(folder, port, token):
     (folder/'host.js').write_text(host+"\nconst measured=require('./p0_probe.js').nativeCalls(core,imaging);\n",
                                   encoding='utf8')
     controller = (source/'star-processing.js').read_text(encoding='utf8')
-    hook = ".addEventListener('input',()=>{$(id).value=$(id+'_range').value;parameterChanged();});"
+    slider = "$(id).value=$(id+'_range').value;parameterChanged(true);"
     release = ".addEventListener('pointerup',released);"
-    if controller.count(hook) != 1 or controller.count(release) != 1:
+    if controller.count(slider) != 1 or controller.count(release) != 1:
         raise ValueError('Check the range input handler before timing')
-    controller = controller.replace(hook, ".addEventListener('input',()=>{const event=probe.input(id);"
-                                    "$(id).value=$(id+'_range').value;parameterChanged();probe.handled(event);});")
+    controller = controller.replace(slider, "const event=probe.input(id);"+slider+"probe.handled(event);")
     controller = controller.replace(release, ".addEventListener('pointerup',()=>{probe.release(id);released();});")
     (folder/'star-processing.js').write_text("const probe=require('./p0_probe.js');\n"+controller, encoding='utf8')
     shutil.copyfile(ROOT/'tools/p0_probe.js', folder/'p0_probe.js')
