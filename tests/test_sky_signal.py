@@ -1,6 +1,12 @@
+import json
+import time
+
 import numpy as np
 import pytest
+import tifffile
 
+from backend.cli import main
+from backend.server import Store
 from backend.sky_signal import local_enhance
 
 
@@ -91,3 +97,41 @@ def test_input_limits():
         local_enhance(v, 'nebula', .5, protection=v)
     with pytest.raises(ValueError):
         local_enhance(np.dstack([v, np.zeros(v.shape[:2], 'f4')]), 'nebula', .5)
+
+
+def test_direct_cli_and_bridge_offer_matching_weights_and_respect_selections(tmp_path, capsys):
+    raw = np.rint(field(0)*65535).astype('<u2')
+    h, w = raw.shape[:2]
+    file, out = tmp_path/'无星 底图.tif', tmp_path/'增强'
+    tifffile.imwrite(file, raw, photometric='rgb', metadata=None)
+    args = ['enhance', str(file), '--allow-untagged', '--mode', 'nebula', '--output', str(out), '--json']
+    assert main([*args, '--source', str(file)]) == 2 and not out.exists()
+    capsys.readouterr()
+    assert main([*args, '--dry-run']) == 0 and not out.exists()
+    capsys.readouterr()
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['signal']['spectralIdentification'] is False and not report['autoAlign']
+    expected, weights = tifffile.imread(out/'enhanced.tif'), tifffile.imread(out/'weights.tif')
+    assert weights.shape == (h, w) and weights[174, 250] > 0
+    store = Store(tmp_path/'bridge')
+    key = store.create(w, h, 4)
+    store.images[key]['upload16'] = True
+    store.upload_band(key, 'image', dict(y=0, rows=h, format='u16', opaque='1'), raw.tobytes())
+    for selected in (False, True):
+        mask = store.save(np.ones((h, w, 1), 'f4')) if selected else None
+        jid = store.job(dict(op='enhance', mode='nebula', image=key, protection=mask))
+        end = time.monotonic()+10
+        while store.jobs[jid]['state'] in ('queued', 'running') and time.monotonic() < end:
+            time.sleep(.01)
+        assert store.jobs[jid]['state'] == 'done', store.jobs[jid]
+        result = store.jobs[jid]['result']
+        data = store.image_band(result['image'], 'image', 0, h, 'u16')
+        np.testing.assert_array_equal(np.frombuffer(data, '<u2').reshape(h, w, 4)[..., :3], raw if selected else expected)
+        data = store.image_band(result['weightImage'], 'image', 0, h, 'rgb16')
+        view = np.frombuffer(data, '<u2').reshape(h, w, 3)
+        np.testing.assert_array_equal(view[:, :, 0], weights*int(not selected))
+        assert (view == view[..., :1]).all()
+        store.delete(result['image'])
+        assert result['weightImage'] not in store.images
+    store.release_images()

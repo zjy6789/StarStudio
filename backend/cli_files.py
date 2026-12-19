@@ -8,6 +8,7 @@ import secrets
 import shutil
 
 TIFF = {'.tiff', '.tif'}
+LOCAL_MODES = ('milkyway', 'nebula', 'airglow-green', 'airglow-red')
 
 
 class UsageError(ValueError):

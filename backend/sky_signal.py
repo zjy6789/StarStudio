@@ -3,11 +3,9 @@ import cv2
 import numpy as np
 
 from .background import mask_data
-from .cli_files import InvalidInput
+from .cli_files import InvalidInput, LOCAL_MODES
 from .sky_detail import _smooth, validate_base
 from .star_processing import smooth
-
-MODES = ('milkyway', 'nebula', 'airglow-green', 'airglow-red')
 
 
 def _bands(base, mode, check):
@@ -58,7 +56,7 @@ def local_enhance(base, mode, strength, *, protection=None, canceled=lambda: Fal
             raise InterruptedError('云气增强已取消。')
     check()
     validate_base(base, strength)
-    if mode not in MODES or min(base.shape[:2]) < 128:
+    if mode not in LOCAL_MODES or min(base.shape[:2]) < 128:
         raise InvalidInput('请选择有效的云气模式，底图短边至少 128 像素。')
     h, w = base.shape[:2]
     protect = mask_data(protection, (h, w))

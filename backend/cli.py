@@ -11,14 +11,15 @@ import uuid
 
 from .paths import ROOT, siril_path
 from .star_parameters import SPEC
-from .cli_files import inspect_path, InvalidInput, UsageError
+from .cli_files import inspect_path, InvalidInput, UsageError, LOCAL_MODES
 
 
 VERSION = json.loads((ROOT/'plugin/manifest.json').read_text(encoding='utf8'))['version']
+ENHANCE_MODES = ('siril', *LOCAL_MODES)
 COMMANDS = dict(info='查询可用能力和参数', doctor='只读检查本机依赖与可选引擎',
                 inspect='读取单图或目录的 RAW / TIFF 元数据',
                 process='RGB16 星点 TIFF 自然缩星和亮星辉光，另存 stars.tif',
-                enhance='将 Siril 无星 TIFF 的多尺度明暗细节融合到已显影的无星底图',
+                enhance='无星底图的银河、红色星云和气辉候选增强，或导入 Siril 明暗细节',
                 benchmark='比较冷算、复用、改变强度、半径及换源的离线时间',
                 compare='为黑底 RGB16 星点 TIFF 输出缩星候选和相同位置的原像素对照')
 
@@ -60,8 +61,9 @@ def parser():
         if cmd in ('process', 'enhance'):
             p.add_argument('--allow-untagged', action='store_true', help='允许输入底图无 ICC，输出保留无配置状态')
         if cmd == 'enhance':
-            p.add_argument('--source', required=True, type=Path, help='外部无星参考图，未压缩 RGB16 TIFF')
-            p.add_argument('--strength', type=float, default=.35, help='明暗细节强度 0..1，默认 0.35')
+            p.add_argument('--mode', choices=ENHANCE_MODES, default='siril', help='默认为 siril，其他模式直接处理底图')
+            p.add_argument('--source', type=Path, help='siril 模式必填，外部未压缩 RGB16 无星 TIFF')
+            p.add_argument('--strength', type=float, default=.35, help='增强强度 0..1，默认 0.35')
             p.add_argument('--aligned-only', action='store_true', help='只核对现有对齐，禁止自动重采样参考图')
         if cmd == 'process':
             p.add_argument('--split-glow', action='store_true', help='将辉光单独输出为 glow.tif，需要 --glow')
@@ -107,7 +109,8 @@ def execute(args, result):
         if args.parameters:
             result['parameters'] = SPEC['tools']
             result['enhance'] = dict(strength=dict(min=0, max=1, default=.35, unit='ratio'),
-                                     autoAlign=True, format='RGB16 TIFF', source='starless')
+                                     autoAlign=True, format='RGB16 TIFF', source='starless',
+                                     modes=ENHANCE_MODES, defaultMode='siril')
     elif args.command == 'doctor':
         result.update(doctor())
         if not all(result['dependencies'].values()):

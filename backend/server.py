@@ -110,6 +110,8 @@ class Store:
                 self.resident_bytes -= entry['data'].nbytes
             if entry.get('glowImage') in self.images:
                 self.delete(entry['glowImage'])
+            if entry.get('weightImage') in self.images:
+                self.delete(entry['weightImage'])
         self.protection_masks.pop(key, None)
         self.color_models.pop(key, None)
         denoise = self.denoise_models.pop(key, None)
@@ -207,7 +209,11 @@ class Store:
             band = image[y:y+rows]
             if fmt == 'f32':
                 return band.tobytes()
-            if fmt == 'rgb16' and self.images[key].get('rgb16'):
+            if fmt == 'rgb16' and self.images[key].get('weights'):
+                if rows*image.shape[1]*6 > 64*1024*1024:
+                    raise ValueError('范围预览块过大。')
+                band = np.repeat(band, 3, axis=2)
+            elif fmt == 'rgb16' and self.images[key].get('rgb16'):
                 import cv2
                 band = cv2.cvtColor(band, cv2.COLOR_RGBA2RGB)
             elif fmt != 'u16' or not self.images[key].get('packed16'):
@@ -495,16 +501,37 @@ class Store:
                             job["result"] = save_mask(self.get(image_id), self.protection_masks[image_id], request["output"], canceled)
                     elif operation == "enhance":
                         from .sky_detail import from_tiff
-                        job['message'] = '核对无星图配准并提取云气细节…'
+                        from .sky_signal import local_enhance
                         source = self.get(request['image'])
                         if source.shape[2] != 4 or not self.images[request['image']].get('opaque16'):
                             raise ValueError('云气增强需要完全不透明的 16 位 RGB 无星底图。')
-                        output, stats = from_tiff(source, request['source'], request.get('strength', .35),
-                                                  auto_align=request.get('autoAlign', True), progress=progress,
-                                                  canceled=lambda: job.get('cancel', False))
+                        mode = request.get('mode', 'siril')
+                        options = dict(strength=request.get('strength', .35), progress=progress,
+                                       canceled=lambda: job.get('cancel', False))
+                        weights = None
+                        if mode == 'siril':
+                            job['message'] = '核对无星图配准并提取云气细节…'
+                            if request.get('protection'):
+                                raise ValueError('导入参考图请在结果层用蒙版保护。')
+                            output, stats = from_tiff(source, request['source'],
+                                                      auto_align=request.get('autoAlign', True), **options)
+                            details = dict(alignment=stats)
+                        else:
+                            job['message'] = '分析无星底图的局部信号…'
+                            mask = request.get('protection')
+                            if request.get('source') or mask == request['image']:
+                                raise ValueError('直接增强需要单独的保护选区，不能指定参考图。')
+                            with self._star_reader(mask, job) if mask else nullcontext():
+                                output, weights, stats = local_enhance(
+                                    source, mode, protection=self.get(mask) if mask else None, **options)
+                            details = dict(signal=stats)
                         saved = self.save_star_result(output)
                         self.images[saved]['packed16'] = True
-                        job['result'] = dict(image=saved, packed16=True, alignment=stats)
+                        job['result'] = dict(image=saved, packed16=True, **details)
+                        if weights is not None:
+                            key_mask = self.save(weights[..., None])
+                            self.images[key_mask].update(weights=True, packed16=True)
+                            self.images[saved]['weightImage'] = job['result']['weightImage'] = key_mask
                         if job.get('cancel'):
                             raise InterruptedError('云气增强已取消。')
                     elif operation == "processStars":
