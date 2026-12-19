@@ -844,6 +844,29 @@ test('separation pre-fills only its own verified pair on tab entry, without anot
   assert.equal(h.calls.requests.length,requests);
 });
 
+test('redoing separation updates only the untouched automatic suggestion on the next processing visit',async()=>{
+  for(const choice of ['auto','manual','no sky','custom blend','open preview','manual pair','closed preview']) {
+    const h=panel({saved:{executable:'D:/engine/starnet2.exe',acceptedLicenses:['revision-1']}});await h.settle();
+    const pick=h.processOptions.value;
+    h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');
+    await h.emit('extract');await h.emit('processTab');
+    if(choice==='manual')h.processOptions.useActive('processSource');
+    if(choice==='no sky')h.get('processBackground').selectedIndex=0;
+    if(choice==='custom blend')h.get('processBlend').selectedIndex=0;
+    if(choice==='open preview') {h.previewID=91;h.host.app.documents.push({id:91});}
+    if(choice==='manual pair')await h.emit('processSource','change');
+    if(choice==='closed preview')await h.emit('processStart');
+    const original=[pick('processSource'),pick('processBackground'),pick('processBlend')];
+    await h.emit('separateTab');h.get('preserveModelBackground').checked=true;
+    await h.emit('extract');assert.equal(h.doc.layers.length,5);
+    const reads=h.calls.requests.length;
+    await h.emit('processTab');await h.tick(800);
+    assert.deepEqual([pick('processSource'),pick('processBackground'),pick('processBlend')],
+      choice==='auto'?[h.doc.layers[0].id,h.doc.layers[1].id,'linearLight']:original,choice);
+    assert.equal(h.calls.requests.length,reads);assert.equal(h.calls.uploads,2);
+  }
+});
+
 for(const done of [false,true])test('cancel extraction before Photoshop writes even if engine '+(done?'just finished':'is running'),async()=>{
   const h=panel({saved:{executable:'D:\\engine\\starnet2.exe',acceptedLicenses:['revision-1']}});await h.settle();
   h.get('photoStage').selectedIndex=1;await h.emit('photoStage','change');

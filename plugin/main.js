@@ -17,6 +17,7 @@ const stages=['unknown','developed','linear'];
 const unknownStage='请先在「照片阶段」确认输入。DNG 经 Camera Raw 打开到 Photoshop，通常选「已显影照片」。';
 const linearStage='当前是线性堆栈母版。请保留母版，在副本上完成显影，再选「已显影照片」。';
 const layerPairs=new Map();
+let suggestedPair=null;
 
 function separationPair(doc,starID) {
   const pairs=layerPairs.get(doc.id) || [];
@@ -26,6 +27,9 @@ function separationPair(doc,starID) {
   // Losing the background invalidates pre-fill, not the surviving star encoding.
   return items.some(l=>l.id===pair.starID)&&(starID!=null || items.some(l=>l.id===pair.backgroundID))?pair:null;
 }
+function pairBlend(pair) {
+  return pair.encoding==='gray'?'linearLight':pair.mode==='add'?'linearDodge':'screen';
+}
 function starRelation(doc,layer) {
   const index=$('processRelation').selectedIndex;
   if(index===1 && doc.bitsPerChannel===host.constants.BitsPerChannelType.THIRTYTWO)
@@ -34,21 +38,30 @@ function starRelation(doc,layer) {
     throw new Error('灰底修正仅用于 8/16 位；32 位请选择浮点相加关系。');
   if(index>0) return {encoding:index===3?'gray':doc.bitsPerChannel===host.constants.BitsPerChannelType.THIRTYTWO?'signed':'black',mode:index===1?'screen':index===3?'linearLight':'linearDodge',known:true};
   const pair=layer?separationPair(doc,layer.id):null;
-  if(pair) return {encoding:pair.encoding,mode:pair.encoding==='gray'?'linearLight':pair.mode==='add'?'linearDodge':'screen',known:true};
+  if(pair) return {encoding:pair.encoding,mode:pairBlend(pair),known:true};
   const processed=layer?processUI?.relationFor?.(doc,layer):null;
   if(processed) return {...processed,known:true};
   const encoding=host.starEncoding(doc,layer);
   return {encoding,mode:encoding==='gray'?'linearLight':doc.bitsPerChannel===host.constants.BitsPerChannelType.THIRTYTWO?'linearDodge':'screen',known:false};
 }
 function suggestPair(doc) {
-  if(value('processSource')!=null || value('processBackground')!=null || processUI?.previewDocumentID()!=null) return;
+  if(processUI?.previewDocumentID()!=null) return;
   const pair=separationPair(doc);
   if(!pair) return;
+  const star=value('processSource'),sky=value('processBackground');
+  // A second extraction may replace an untouched suggestion, never a
+  // confirmed preview or a choice the photographer has already adjusted.
+  if(star!=null || sky!=null) {
+    if(suggestedPair?.docID!==doc.id || suggestedPair===pair || suggestedPair.starID!==star ||
+       suggestedPair.backgroundID!==sky || $('processRelation').selectedIndex!==0 ||
+       value('processBlend')!==pairBlend(suggestedPair)) return;
+  }
   updatingPickers=true;
   try {
     for(const [id,layerID] of [['processSource',pair.starID],['processBackground',pair.backgroundID]])
       $(id).selectedIndex=pickerValues[id].findIndex(item=>item.value===layerID);
     $('processRelation').selectedIndex=0;
+    suggestedPair=pair;
   } finally {updatingPickers=false;}
 }
 
@@ -635,6 +648,10 @@ $('photoStage').addEventListener('change',()=>{
 $('photoScene').addEventListener('change',()=>{inputState();if(settingsFile) saveModelSettings();});
 $('backgroundSource').addEventListener('change',()=>{if(!updatingPickers) skyTrail=[];});
 $('backgroundUseActive').addEventListener('click',()=>{skyTrail=[];});
+for(const id of ['processSource','processBackground','processBlend','processRelation'])
+  $(id).addEventListener('change',()=>{if(!updatingPickers) suggestedPair=null;});
+for(const id of ['processStart','processUseActive','processBackgroundUseActive'])
+  $(id).addEventListener('click',()=>{suggestedPair=null;});
 $('executable').value=config.starnet || '';
 for (const page of ['stack','prepare','stretch','background','separate','process']) $(page+'Tab').addEventListener('click',()=>showPage(page));
 $('modelOptions').addEventListener('click',()=>$('modelSettings').classList.toggle('expanded'));
