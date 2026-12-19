@@ -20,18 +20,24 @@ def _bands(base, mode, check):
     valid = (smooth((luma-.018)/.08) * smooth((.92-np.maximum(np.maximum(r, g), b))/.19))
     side = max(280, min(size))
     if mode == 'milkyway':
-        fine = _smooth(luma, max(1.4, side*.002), valid)
+        small, medium, large = max(1.4, side*.002), max(5., side*.012), side*.075
+        fine = _smooth(luma, small, valid)
         check()
-        middle = _smooth(luma, max(5., side*.012), valid)
+        middle = _smooth(luma, medium, valid)
         check()
-        wide = middle-_smooth(luma, side*.075, valid)
-        detail = .52*(fine-middle)
-        # Ignore detail at the measured field noise floor.
-        noise = np.median(np.abs((luma-fine)[::3, ::3]))
-        def limit(field, cap):
-            field *= smooth((np.abs(field)-max(.0012, .7*noise))/max(.004, float(noise)))
+        wide = middle-_smooth(luma, large, valid)
+        # Estimate pixel noise robustly, then propagate its variance through
+        # each difference of two normalized 2D Gaussian kernels. Gate local
+        # energy, not single pixels, so a faint dust lane remains connected.
+        sigma = float(np.median(np.abs((luma-fine)[::3, ::3])))/.67449
+        def limit(field, a, b, cap, gain):
+            check()
+            power = _smooth(field*field, max(4., 3*a), valid)
+            noise = sigma**2*(.25/a**2+.25/b**2-1/(a*a+b*b))/np.pi
+            field *= gain*np.maximum(0, 1-max(6e-7, 1.22*noise)/np.maximum(power, 1e-10))
             return cap*np.tanh(field/(np.maximum(.17, fine)*cap*1.35))
-        return {'structure': limit(wide, .125), 'texture': limit(detail, .045)}, valid
+        return {'structure': limit(wide, medium, large, .125, 1.),
+                'texture': limit(fine-middle, small, medium, .045, .52)}, valid
     # Local color excess must be present against BOTH other channels.
     # Ratios suppress achromatic structures under an overall color cast.
     target, a, b = (g, r, b) if mode == 'airglow-green' else (r, g, b)

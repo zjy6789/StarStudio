@@ -93,6 +93,22 @@ def test_two_detail_components_are_independent_but_match_full_composite():
     assert not mask[:,400:].any()
 
 
+def test_milkyway_recovers_faint_coherent_detail_below_the_pixel_noise():
+    y, x = np.mgrid[:768,:1024]
+    cloud = .006*np.cos(x/15.)+.004*np.cos(y/2.9)
+    noise = np.random.default_rng(130).normal(0,.021,cloud.shape)
+    def transfer(signal):
+        rgb = np.repeat((.36+signal)[...,None],3,axis=2).astype('f4')
+        out, _, _ = local_enhance(rgb,'milkyway',.4)
+        return out[...,1]-rgb[...,1]
+    delta = transfer(noise+cloud)
+    for template in [np.cos(x/15.),np.cos(y/2.9)]:
+        assert np.mean(delta*template) > .04*np.mean(cloud*template)
+    noise_only = transfer(noise)
+    assert (noise_only+noise).std()<1.02*noise.std()
+    assert abs(noise_only.mean()) < .0001
+
+
 def test_unstructured_noise_or_lamp_does_not_light_up_the_sky():
     noisy = .23+np.random.default_rng(7).normal(0, .006, (512, 768, 3)).astype('f4')
     noisy[180:188, 198:206] = [1., .7, .08]
