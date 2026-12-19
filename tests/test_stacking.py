@@ -4,7 +4,7 @@ import pytest
 import tifffile
 from PIL import Image, ImageCms, ImageOps
 
-from backend.stack_io import PROPHOTO_XYZ, linear_profile, read_frame, write_result
+from backend.stack_io import PROPHOTO_XYZ, SRGB_XYZ, linear_profile, read_frame, write_result
 from backend.stacking import inspect, register, reduce_tile, stack, star_catalog, stationary_points, moving_points, warp_tile
 
 
@@ -59,6 +59,64 @@ def test_tiff_orientation_matches_pillow_without_rounding_hdr_pixels(tmp_path, o
     tifffile.imwrite(path,colors[ids],photometric='rgb',extratags=[(274,'H',1,orientation,False)])
     actual,_ = read_frame(path)
     np.testing.assert_array_equal(actual.view('u4'),colors[order].view('u4'))
+
+
+@pytest.mark.parametrize('channels', [1, 3, 4])
+def test_png16_keeps_shadow_codes_and_rgb_order(tmp_path, channels):
+    path=tmp_path/'冬季 银河.png'
+    levels=np.arange(64,dtype='u2').reshape(8,8)+1280
+    rgb=np.stack([levels,levels+4100,levels+17000],axis=2)
+    encoded=levels if channels==1 else rgb[...,::-1]
+    if channels==4:
+        encoded=np.dstack((encoded,np.full_like(levels,65535)))
+    cv2.imencode('.png',encoded)[1].tofile(path)
+    actual,_=read_frame(path)
+    expected=(np.repeat(levels[...,None],3,axis=2) if channels==1 else rgb).astype('f4')/65535
+    linear=np.where(expected<=.04045,expected/12.92,((expected+.055)/1.055)**2.4)
+    np.testing.assert_allclose(actual,linear@np.linalg.solve(PROPHOTO_XYZ,SRGB_XYZ).T,atol=2e-8)
+    assert np.unique(actual[...,0]).size==64
+
+
+@pytest.mark.parametrize('kind', ['rgba16','grayscale','palette','rgba8'])
+def test_stack_rejects_transparency_in_png_even_one_code_below_opaque(tmp_path,kind):
+    path=tmp_path/'masked.png'
+    if kind.startswith('rgba'):
+        dtype=np.uint16 if kind=='rgba16' else np.uint8
+        pixels=np.full((8,9,4),np.iinfo(dtype).max,dtype=dtype)
+        pixels[2,5,3]-=1
+        cv2.imencode('.png',pixels)[1].tofile(path)
+    else:
+        Image.new('P' if kind=='palette' else 'L',(8,9)).save(path,transparency=0)
+    with pytest.raises(ValueError,match='透明'):
+        read_frame(path)
+
+
+def test_png16_matches_tagged_tiff_even_when_exif_follows_the_image_data(tmp_path):
+    import struct
+    import zlib
+    def chunk(key,data):
+        return struct.pack('>I',len(data))+key+data+struct.pack('>I',zlib.crc32(key+data))
+    pixels=np.arange(7*8*3,dtype='u2').reshape(7,8,3)*357
+    exif=Image.Exif()
+    exif[274]=6
+    icc=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    png=cv2.imencode('.png',pixels[...,::-1])[1].tobytes()
+    path=tmp_path/'16-bit.png'
+    path.write_bytes(png[:33]+chunk(b'iCCP',b'sRGB\0\0'+zlib.compress(icc))+
+                     png[33:-12]+chunk(b'eXIf',exif.tobytes()[6:])+png[-12:])
+    tif=tmp_path/'same.tiff'
+    tifffile.imwrite(tif,np.rot90(pixels,-1),photometric='rgb',iccprofile=icc)
+    np.testing.assert_array_equal(read_frame(path)[0],read_frame(tif)[0])
+
+
+def test_png_preserves_orientation_and_color_profile(tmp_path):
+    path=tmp_path/'rotated.png'
+    image=np.arange(4*5*3,dtype='u1').reshape(4,5,3)
+    exif=Image.Exif()
+    exif[274]=6
+    Image.fromarray(image).save(path,icc_profile=linear_profile(),exif=exif)
+    actual,_=read_frame(path)
+    np.testing.assert_array_equal(actual,np.rot90(image,-1).astype('f4')/255)
 
 
 def test_linear_icc_and_tiff_preserve_precision(tmp_path):

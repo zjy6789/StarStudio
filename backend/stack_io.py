@@ -234,6 +234,40 @@ def read_sensor_frame(path, linear_tiff=False):
     return data,meta
 
 
+def _read_display_image(path):
+    with path.open('rb') as source, Image.open(source) as im:
+        profile = im.info.get('icc_profile')
+        if im.format == 'PNG':
+            # IHDR bit depth. Pillow's RGB conversion discards the low byte of 16-bit PNGs.
+            source.seek(24)
+            if source.read(1) == b'\x10':
+                import cv2
+                source.seek(0)
+                data, keys, metadata = cv2.imdecodeWithMetadata(
+                    np.fromfile(source, dtype=np.uint8), flags=cv2.IMREAD_UNCHANGED)
+                if data is None or data.dtype != np.uint16:
+                    raise ValueError('无法以原位深读取 16 位 PNG。')
+                if data.ndim == 2:
+                    if 'transparency' in im.info and np.any(data == im.info['transparency']):
+                        raise ValueError('堆栈素材包含透明像素，请使用不透明照片。')
+                    data = np.repeat(data[..., None], 3, axis=2)
+                else:
+                    if data.shape[2] == 4 and np.any(data[..., 3] != 65535):
+                        raise ValueError('堆栈素材包含透明像素，请使用不透明照片。')
+                    data = data[..., 2::-1]
+                # PNG permits eXIf after the image data. Read it without a second full decode.
+                exif = Image.Exif()
+                for key, value in zip(keys, metadata):
+                    if key == cv2.IMAGE_METADATA_EXIF:
+                        exif.load(value.tobytes())
+                orientation = exif.get(274, 1)
+                return orient_tiff(data, orientation).astype(np.float32)/65535, profile
+        if 'A' in im.getbands() or 'transparency' in im.info:
+            if im.convert('RGBA').getchannel('A').getextrema()[0] != 255:
+                raise ValueError('堆栈素材包含透明像素，请使用不透明照片。')
+        return np.asarray(ImageOps.exif_transpose(im).convert('RGB'), dtype=np.float32)/255, profile
+
+
 def read_frame(path, *, sensor=False):
     path = Path(path)
     dng_meta = None
@@ -277,9 +311,7 @@ def read_frame(path, *, sensor=False):
         else:
             a = a.astype(np.float32)
     else:
-        with Image.open(path) as im:
-            profile = im.info.get('icc_profile')
-            a = np.asarray(ImageOps.exif_transpose(im).convert('RGB'), dtype=np.float32)/255
+        a, profile = _read_display_image(path)
         if profile is None:
             a = (_srgb_decode(a) @ (np.linalg.inv(PROPHOTO_XYZ) @ SRGB_XYZ).T).astype(np.float32)
     if a.ndim == 2:
