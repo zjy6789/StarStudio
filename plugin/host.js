@@ -1096,11 +1096,13 @@ async function applyStarResult({doc,source,background,skyState,blend,result,meta
     if(copy?.layers && (root.layers.length<2 || root.layers[root.layers.length-1].id!==copy.id))
       throw Error('无法将星点与云气组分开，已停止应用。');
     if(context.isCancelled) throw new Error('用户取消了操作。');
+    // Archive the previous composite intact. Its inputs then already sit in
+    // a hidden branch, so they won't acquire separate zero-opacity wrappers.
+    for(const id of previous) {const old=findLayer(doc,id);if(old && old.id!==root.id) await archiveLayer(doc,old);}
     await archiveLayer(doc,source);
     // A true Background is pinned and opaque. Its full-size Normal copy
     // covers it. Grouping can return null and hiding it survives undo.
     if(background && !background.isBackgroundLayer) await archiveLayer(doc,background,skyLayers(doc,background));
-    for(const id of previous) {const old=findLayer(doc,id);if(old && old.id!==root.id) await archiveLayer(doc,old);}
     // Place before the first input or archive. Placing *after* its upper
     // neighbour can insert the result inside an invisible archive in PS.
     const inputs=new Set([source.id,background?.id,...previous]);

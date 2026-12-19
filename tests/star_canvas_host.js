@@ -25,9 +25,12 @@ function setup(size=16) {
       },
       sendToBack:()=>{doc.layers.splice(doc.layers.indexOf(item),1);doc.layers.push(item);},
       move:(relative,where)=>{
-        operations.push('move');assert.ok(['placeBefore','placeAfter'].includes(where));doc.layers.splice(doc.layers.indexOf(item),1);
+        operations.push('move');assert.ok(['placeBefore','placeAfter'].includes(where));
+        const source=item.parent?.layers || doc.layers;
+        source.splice(source.indexOf(item),1);
         const layers=doc.layers.find(group=>group.layers?.includes(relative))?.layers || doc.layers;
         layers.splice(layers.indexOf(relative)+(where==='placeAfter'?1:0),0,item);
+        item.parent=relative.parent;
       }};
     return item;
   }
@@ -42,13 +45,20 @@ function setup(size=16) {
       createLayer:async options=>{const fresh=layer(doc,options.name);doc.layers.unshift(fresh);app.activeDocument=doc;return fresh;},
       createLayerGroup:async options=>{
         const group=layer(doc,options.name,'group');group.layers=Array.from(options.fromLayers);
-        const where=Math.min(...group.layers.map(item=>doc.layers.indexOf(item)));
-        for(const item of group.layers)doc.layers.splice(doc.layers.indexOf(item),1);
-        group.blendMode=options.blendMode;group.visible=true;group.opacity=options.opacity??100;doc.layers.splice(where,0,group);return group;
+        group.parent=group.layers[0].parent;
+        const siblings=group.parent?.layers || doc.layers;
+        const where=Math.min(...group.layers.map(item=>siblings.indexOf(item)));
+        assert.ok(where>=0,'group members must be siblings');
+        for(const item of group.layers)siblings.splice(siblings.indexOf(item),1);
+        group.blendMode=options.blendMode;group.visible=true;group.opacity=options.opacity??100;siblings.splice(where,0,group);return group;
       },
       duplicateLayers:async(items,target)=>{
         const copies=items.map(l=>clone(target,l));
-        target.layers.unshift(...copies);
+        if(target===doc && items[0].parent) {
+          const parent=items[0].parent;
+          for(const copy of copies)copy.parent=parent;
+          parent.layers.splice(parent.layers.indexOf(items[0]),0,...copies);
+        } else target.layers.unshift(...copies);
         return [original]; // Photoshop can return the source selection instead of the copies.
       },
       duplicate:async(name,merged)=>{

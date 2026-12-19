@@ -348,6 +348,33 @@ test('copied cloud bands survive star processing with opacity and eye state inta
   assert.equal(h.visible(h.backdrop.id),false);assert.equal(h.visible(group.id),false);
 });
 
+test('reapplying stars after a cloud edit keeps the edited sky in the new and the archived composition',async()=>{
+  const h=harness(false),doc=h.source;
+  h.backdrop.visible=true;h.backdrop.opacity=100;
+  const apply=(background,previous=[])=>h.host.applyStarResult({doc,source:h.original,background,previous,
+    blend:'screen',result:h.result,meta:h.meta},h.api,()=>{});
+  const first=await apply(h.backdrop);
+  const sky=first.background;
+  sky.parent=first.root;sky.fillOpacity=100;
+  h.select(sky);
+  await h.send('detailChoose');await h.send('detailApply');
+  const clouds=first.root.layers[1];
+  clouds.opacity=52;clouds.layers[0].visible=false;
+  const preview=await h.host.canvasStarPreview(null,h.result,h.meta,{doc,layer:sky,key:'edited'},'screen',h.api,()=>{});
+  assert.equal(preview.backdrop.layers[0].opacity,52);
+  h.app.activeDocument=doc;
+  const second=await apply(sky,[first.root.id]);
+  assert.deepEqual(first.root.layers.map(l=>l.id),[first.layer.id,clouds.id,sky.id]);
+  assert.equal(h.visible(first.root.id),false);
+  assert.equal(h.visible(second.root.id),true);
+  const updated=second.root.layers[1].layers;
+  assert.equal(updated[0].opacity,52);
+  assert.equal(updated[0].layers[0].visible,false);
+  assert.equal(updated[1],second.background);
+  assert.notEqual(second.background.id,sky.id);
+  assert.ok(h.visible(second.background.id));
+});
+
 test('a true Background can keep separate nebula and Siril groups without being unlocked',async()=>{
   const h=harness();
   h.original.isBackgroundLayer=true;
