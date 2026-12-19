@@ -252,6 +252,28 @@ test('changing photos cancels old pixels even on another page but preserves an e
   }
 });
 
+test('disposing the old photo preview cannot take focus from the new project or discard a late edit',async()=>{
+  for(const change of ['close','late edit','canceled','third photo']){
+    const h=processingHarness();h.start();await h.flush();
+    const app=h.host.app,tab=app.documents.find(d=>d.id===90),next={id:32},third={id:33};
+    app.documents.push(next,third);app.activeDocument=next;
+    const close=tab.closeWithoutSaving;
+    tab.closeWithoutSaving=async()=>{
+      await close();
+      app.activeDocument=change==='third photo'?third:h.doc;
+    };
+    h.host.core.executeAsModal=async action=>{
+      if(change==='late edit')tab.edited=true;
+      await action({isCancelled:change==='canceled'});
+    };
+    h.ui.changePhoto();await h.flush();
+    assert.equal(app.activeDocument,change==='third photo'?third:next,change);
+    assert.equal(app.documents.includes(tab),change==='late edit'||change==='canceled',change);
+    assert.equal(h.ui.previewDocumentID(),undefined);
+    assert.equal(h.ui.confirmedInputs(7),null);
+  }
+});
+
 test('a typed off-step value survives focus loss, preview, document switches and a split-layer apply',async()=>{
   let page='process';
   const h=processingHarness({currentPage:()=>page}),id='process_reduction_strength';

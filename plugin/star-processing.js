@@ -703,8 +703,13 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   }
   async function closeOwned(state) {
     const doc=host.app.documents.find(d=>d.id===state.docID);
-    if(doc) await host.core.executeAsModal(async()=>{
-      if((!desired || previewState!==state) && host.ownsStarPreview(state,doc)) await doc.closeWithoutSaving();
+    if(doc) await host.core.executeAsModal(async context=>{
+      if(context.isCancelled || (desired && previewState===state) || !host.ownsStarPreview(state,doc)) return;
+      const front=host.app.activeDocument;
+      await doc.closeWithoutSaving();
+      if(front && front.id!==state.docID && front.id!==state.sourceDocID &&
+         host.app.activeDocument?.id===state.sourceDocID && host.app.documents.some(d=>d.id===front.id))
+        host.app.activeDocument=front;
     },{commandName:'关闭星点加工预览'});
   }
   function previewFailed() {
