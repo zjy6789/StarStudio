@@ -2148,6 +2148,27 @@ test('a front photo change before layer sync cannot redirect an active selection
   assert.equal(h.calls.outputs.length,0);
 });
 
+test('a first preview interrupted by a photo switch drops its queued work until a new Start',async()=>{
+  const h=processingHarness(),render=h.host.canvasStarPreview,cloud={id:92};
+  h.host.app.activeDocument=cloud;
+  h.host.app.documents.push(cloud);
+  h.host.canvasStarPreview=async(...args)=>{
+    assert.equal(args[9],cloud.id);
+    throw Object.assign(Error('已切换工程'),{stale:true,previewSwitched:true});
+  };
+  h.elements.get('glowEnabled').checked=true;
+  h.start();await h.flush();await h.tick(180);
+  assert.equal(h.ui.confirmedInputs(7),null);
+  assert.equal(h.calls.jobs.length,0);
+  assert.equal(h.calls.uploads.length,0);
+  assert.equal(h.elements.get('processExecute').disabled,true);
+  assert.equal(h.elements.get('processStart').disabled,false);
+  assert.match(h.elements.get('status').textContent,/已切换工程/);
+  h.host.canvasStarPreview=render;h.host.app.activeDocument=h.doc;
+  h.emit('processStart','click');await h.tick(180);
+  assert.equal(h.calls.native.length,1);assert.equal(h.calls.jobs.length,1);
+});
+
 test('the preview shortcut never steals focus from another photo or reopens a detached copy',async()=>{
   for(const change of ['other','closed','edited','history']) {
     const h=processingHarness();h.host.app.activeDocument=h.doc;

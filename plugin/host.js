@@ -664,7 +664,7 @@ function matchingProfiles(source,tab) {
   } catch(_) {}
 }
 
-async function canvasStarPreview(state, result, meta, background, blendMode, api, report, isCurrent=()=>true, onBands) {
+async function canvasStarPreview(state, result, meta, background, blendMode, api, report, isCurrent=()=>true, onBands, startTabID=meta.docID) {
   function checkPreview(doc) {
     if(doc && !ownsStarPreview(state,doc,true))
       throw Object.assign(Error('预览已被编辑或保存。请保留需要的修改，关闭该预览后再点「开始预览」。'),{previewEdited:true});
@@ -699,6 +699,9 @@ async function canvasStarPreview(state, result, meta, background, blendMode, api
       throw Object.assign(Error('源照片的颜色配置已变化，请关闭旧预览后重新开始预览。'),{previewEdited:true});
     const created=!doc;
     if(created) {
+      // Start may have come from the source's cloud tab. Don't open over a later selection.
+      if(previous?.id!==source.id && previous?.id!==startTabID)
+        throw Object.assign(Error('已切换工程，请重新确认图层后开始预览。'),{stale:true,previewSwitched:true});
       // A duplicate carries the source's embedded ICC and bit depth unchanged.
       // The copied composite is discarded; neither preview source is flattened.
       // A Save As can change the source title while this preview is still live.

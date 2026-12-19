@@ -370,7 +370,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         let exact;
         previewState=await host.canvasStarPreview(previewState,result,meta?.sourceKey===selected.info.sourceKey?meta:selected.info,
           backdrop,blend,api,processingReport,()=>version===compositionVersion && !paused && selected.doc.activeHistoryState.id===selected.history,
-          bands=>{exact=bands;});
+          bands=>{exact=bands;},confirmed?.startTabID);
         previewSources.set(previewState.docID,selected.doc.id);
         if(version===compositionVersion && !paused) {
           if(result && last?.result.image===result.image) last.presented=true;
@@ -380,6 +380,9 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         }
       } catch(e) {
         if(version===compositionVersion) compositionKey=null;
+        if(e.previewSwitched && version===compositionVersion) {
+          endPreview();showPreviewError(e.message);return;
+        }
         if(!e.stale && version===compositionVersion && !paused) {
           if(e.previewEdited) {invalidateSelection(e);return;}
           compositionError=e.message || String(e);showPreviewError(compositionError);previewHint();updateActions();
@@ -524,7 +527,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       if(candidate && (confirmed || changedTool==='start')) {
         if(previewSources.has(candidate.doc.id)) throw Error('临时预览不能作为来源，请回到源照片。');
         if(confirmed?.processSource!==star || confirmed.processBackground!==sky)
-          confirmed={docID:candidate.doc.id,processSource:star,processBackground:sky};
+          confirmed={docID:candidate.doc.id,processSource:star,processBackground:sky,startTabID:host.app.activeDocument?.id};
       }
       const next=confirmed?candidate:null;
       if(next?.key!==desired?.key) {

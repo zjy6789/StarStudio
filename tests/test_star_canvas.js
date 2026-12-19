@@ -628,6 +628,35 @@ test('Apply can duplicate only the exact owned PS16 star layer, never a quick co
   }
 });
 
+test('a delayed first star preview never replaces a different photo selected before the modal starts',async()=>{
+  for(const delayed of ['modal','pixels']) {
+    const h=setup(),other=h.document('another photo'),modal=h.host.core.executeAsModal;
+    h.host.core.executeAsModal=async action=>{
+      if(delayed==='modal')h.app.activeDocument=other;
+      return modal(action);
+    };
+    const read=async()=>{
+      h.app.activeDocument=other;
+      return new Uint16Array(h.meta.width*h.meta.height*4).buffer;
+    };
+    const result=delayed==='pixels'?{...h.result,packed16:true}:null;
+    await assert.rejects(h.host.canvasStarPreview(null,result,h.meta,h.background,'screen',read,()=>{}),
+      error=>error.stale===true,delayed);
+    assert.equal(h.app.activeDocument,other);
+    assert.equal(h.operations.includes('copyDocument'),false);
+    assert.equal(h.history.length,0);
+  }
+});
+
+test('an explicit start from the same photo cloud preview can open the first star preview',async()=>{
+  const h=setup(),cloud=h.document('cloud');
+  h.app.activeDocument=cloud;
+  const state=await h.host.canvasStarPreview(null,null,h.meta,h.background,'screen',h.api,()=>{},undefined,null,cloud.id);
+  assert.equal(h.app.activeDocument.id,state.docID);
+  assert.equal(state.sourceDocID,h.source.id);
+  assert.ok(h.app.documents.includes(cloud));
+});
+
 test('closing the preview during download does not recreate the tab when pixels arrive',async()=>{
   const h=setup(),meta={...h.meta,starEncoding:'black'};
   const state=await h.host.canvasStarPreview(null,null,meta,h.background,'screen',h.api,()=>{});
