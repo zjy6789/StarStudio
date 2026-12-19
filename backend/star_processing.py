@@ -169,7 +169,7 @@ def round_stars(rgb, options, workdir, scale, cache=None, canceled=lambda: False
         return rgb+correction*strength, len(stars)
 
 
-def gaussian_halo(source, sigma, canceled=lambda: False):
+def gaussian_halo(source, sigma, canceled=lambda: False, *, overwrite=False):
     """Same finite reflected Gaussian, with bounded independent CPU batches."""
     check_cancel(canceled)
     if sigma <= 1e-15:
@@ -184,7 +184,7 @@ def gaussian_halo(source, sigma, canceled=lambda: False):
     else:
         from scipy.ndimage import gaussian_filter1d
     result = source
-    output = np.empty_like(source)
+    output = source if overwrite else np.empty_like(source)
     pixels, cpus = source.shape[0]*source.shape[1], os.cpu_count() or 1
     workers = min(4, cpus) if pixels >= 1_000_000 else 1
     # Share the same 512 lines per batch. Leave room for Photoshop on the host.
@@ -192,7 +192,7 @@ def gaussian_halo(source, sigma, canceled=lambda: False):
     executor = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
     try:
         # Keep the axis order and float32 intermediates. Each block owns distinct
-        # rows/columns perpendicular to the filter axis, including in-place pass 2.
+        # rows/columns perpendicular to the filter axis, including in-place passes.
         for axis in (0, 1):
             other = 1-axis
             if sigma >= 32:
@@ -648,16 +648,24 @@ def _display_glow(source, radius, spread, canceled, *, overwrite=False):
 
 
 def _diffuse(source, radius, spread, canceled, display):
+    # Only called with private scratch. Reuse it on the last required pass.
     if display and _use_cosine(source.shape, radius, spread):
-        # source is private pre-blur scratch, never the image or a cached halo.
         return _display_glow(source, radius, spread, canceled, overwrite=True)
-    blur = _display_halo if display else gaussian_halo
-    halo = blur(source, radius, canceled=canceled)
+
+    def blur(sigma, *, last):
+        if display:
+            return _display_halo(source, sigma, canceled)
+        return gaussian_halo(source, sigma, canceled=canceled, overwrite=last)
+
+    if spread == 1:
+        return blur(3*radius, last=True)
+    halo = blur(radius, last=not spread)
+    if not spread:
+        return halo
     halo *= 1-spread
-    if spread:
-        outer = blur(source, 3*radius, canceled=canceled)
-        outer *= spread
-        halo += outer
+    outer = blur(3*radius, last=True)
+    outer *= spread
+    halo += outer
     return halo
 
 

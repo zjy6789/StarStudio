@@ -425,6 +425,51 @@ def test_full_resolution_gaussian_matches_finite_reflected_filter(sigma, channel
     np.testing.assert_allclose(actual, expected, rtol=0, atol=5e-7)
 
 
+@pytest.mark.parametrize('radius', [4, 12, 32])
+@pytest.mark.parametrize('spread', [0, .35, 1])
+def test_last_glow_pass_reuses_only_private_selection_and_skips_unused_scale(monkeypatch, radius, spread):
+    from backend import star_processing as stars
+    source = np.random.default_rng(38).random((205, 193, 3), dtype=np.float32)
+    source[::5, 2:] = 0
+    scratch = source.copy()
+    reference = gaussian_halo(source, radius)*(1-spread)
+    if spread:
+        reference += gaussian_halo(source, 3*radius)*spread
+    passes = []
+    def trace(pixels, sigma, **kwargs):
+        np.testing.assert_array_equal(pixels, source)
+        result = gaussian_halo(pixels, sigma, **kwargs)
+        passes.append((sigma, result is scratch))
+        return result
+    monkeypatch.setattr(stars, 'gaussian_halo', trace)
+    actual = stars._diffuse(scratch, radius, spread, lambda: False, False)
+    np.testing.assert_array_equal(actual.view('u4'), reference.view('u4'))
+    expected = [(radius, not spread)] if spread < 1 else []
+    if spread:
+        expected.append((3*radius, True))
+    assert passes == expected
+
+
+def test_cancel_late_outer_pass_preserves_source_and_does_not_cache_scratch(tmp_path, monkeypatch):
+    from backend import star_processing as stars
+    image = star_image(271)
+    original, cache = image.copy(), {}
+    settings = {'glow': dict(enabled=True, radius=12)}
+    expected = process_stars(image, settings, tmp_path)[0]
+    stopped = False
+    def interrupt(source, sigma, **kwargs):
+        nonlocal stopped
+        result = gaussian_halo(source, sigma, **kwargs)
+        stopped = result is source
+        return result
+    monkeypatch.setattr(stars, 'gaussian_halo', interrupt)
+    with pytest.raises(InterruptedError):
+        process_stars(image, settings, tmp_path, cache=cache, canceled=lambda: stopped)
+    assert 'glow' not in cache
+    np.testing.assert_array_equal(image, original)
+    np.testing.assert_array_equal(process_stars(image, settings, tmp_path, cache=cache)[0], expected)
+
+
 def test_sparse_glow_selection_survives_only_diffusion_and_strength_edits(tmp_path, monkeypatch):
     from backend import star_processing as stars
 
