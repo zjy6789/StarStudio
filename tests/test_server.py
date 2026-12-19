@@ -201,6 +201,54 @@ def test_glow_output_rejects_transparency_and_disabled_glow(tmp_path):
         store.delete(key)
 
 
+@pytest.mark.parametrize('stop', ['during', 'after'])
+def test_preview_reports_only_reusable_star_catalog_work(tmp_path, monkeypatch, stop):
+    from backend import star_catalog
+
+    store = Store(tmp_path)
+    data = np.zeros((80, 90, 4), 'f4')
+    data[..., 3] = 1
+    data[35:41, 30:36, :3] = 1
+    req = dict(op='processStars', image=store.save(data), packed16=True, waitForPreview=True,
+               settings=dict(glow=dict(enabled=True, adaptive=1)))
+    detect, illuminate = star_catalog.detect, star_catalog.illuminate
+    starts = []
+    scanning, scanned, resume, finish = (threading.Event() for _ in range(4))
+
+    def scan(image, channels, check):
+        starts.append(1)
+        scanning.set()
+        assert resume.wait(5)
+        check()
+        return detect(image, channels, check)
+
+    def select(catalog, selection, color, check):
+        scanned.set()
+        assert finish.wait(5)
+        check()
+        return illuminate(catalog, selection, color, check)
+
+    monkeypatch.setattr(star_catalog, 'detect', scan)
+    monkeypatch.setattr(star_catalog, 'illuminate', select)
+    first = store.job(req)
+    try:
+        assert scanning.wait(5)
+        assert store.status(first, None).get('cataloging')
+        if stop == 'after':
+            resume.set()
+            assert scanned.wait(5)
+            assert not store.status(first, None).get('cataloging')
+        store.signal_job(first, cancel=True)
+    finally:
+        resume.set()
+        finish.set()
+    assert wait_for_job(store, first)['state'] == 'canceled'
+    assert not store.status(first, None).get('cataloging')
+    req['settings']['glow']['strength'] = 1.5
+    assert wait_for_job(store, store.job(req))['result']['selectedStars'] == 1
+    assert len(starts) == (1 if stop == 'after' else 2)
+
+
 def test_star_selection_is_preview_only_and_skips_inline_thumbnails(tmp_path):
     store = Store(tmp_path)
     data = np.zeros((80, 90, 4), 'f4')

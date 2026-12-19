@@ -14,7 +14,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
   // Even a preview kept open after an edit belongs to its original photo.
   const previewSources=new Map();
   let warming=null,quickPending=null,quickRunning=false,settled=false,viewTimer=null;
-  let radiusDrag=null,deferredJob=null;
+  let radiusDrag=null,deferredJob=null,catalogSource=null;
   const settleMs=180;
   let strengthControl='reduction';
   let adoptingJob=false,applyTarget=null,session=null;
@@ -293,6 +293,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     else if(displayed.composition!==compositionKey) message='正在更新背景与混合；当前仍为上次完成画面。';
     else if($('processOriginal').checked) message='正在查看'+originalName+'：仅绕过星点加工，背景、混合与预览文档保持不变。此勾选只比较，不改变执行参数。';
     else if(!desired.enabled) message='未启用加工，当前显示'+originalName+'。';
+    else if(needsCatalog(desired)) message='正在识别星点，完成后使用最新参数。';
     else if(desired.selectionOnly) message=displayed.key===desired.key?'仅显示将产生辉光的星点。取消勾选可返回合成预览。':'正在更新筛选结果…';
     else if(displayed.key===desired.key) message='全分辨率预览已更新，与当前参数一致。'+(usableBasis(desired,basisKey(desired))?
         (previewState.basis.mode==='joint' && desired.options.glow.enabled?' 缩星与辉光':previewState.basis.mode==='glow'?' 辉光':' 缩星')+'快速预览已就绪。':'');
@@ -375,10 +376,15 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       } finally {if(version===compositionVersion) pendingResultKey=null;}
     });
   }
-  function cancel(hold=false) {
+  function needsCatalog(next) {
+    return catalogSource && next?.options.glow.enabled && next.options.glow.adaptive &&
+      next.info.sourceKey===catalogSource.sourceKey && next.info.starEncoding===catalogSource.starEncoding;
+  }
+  function cancel(hold=false,next=null) {
     if(hold && displayed?.region) displayed.region.held=true;
     else clearRegion();
-    if(!jobID || jobID===canceling) return;
+    if(!jobID || jobID===canceling || needsCatalog(next)) return;
+    catalogSource=null;
     deferredJob=null;
     const id=canceling=jobID;
     api('/jobs/'+id,undefined,false,'DELETE').catch(()=>{if(canceling===id) canceling=null;});
@@ -465,7 +471,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     // Hold a completed patch across radius ticks, never an in-flight write.
     const hold=previousRadius && Date.now()-previousRadius.time<=320 &&
       last?.key!==next.key && displayed?.composition===compositionKey && !$('processOriginal').checked;
-    desired=next;failedKey=null;cancel(hold);clearPending();
+    desired=next;failedKey=null;cancel(hold,next);clearPending();
     if(pendingResultKey && !last?.presented) {
       ++compositionVersion;compositionKey=displayed?.composition ?? null;
       pendingResultKey=null;
@@ -505,7 +511,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       }
       const next=confirmed?candidate:null;
       if(next?.key!==desired?.key) {
-        desired=next;failedKey=null;cancel();
+        desired=next;failedKey=null;cancel(false,next);
         if(!next) {++compositionVersion;compositionKey=null;pendingResultKey=null;}
         if(next?.enabled) status('参数已变化，正在准备全分辨率预览；当前画面仍为原合成或上次结果。');
       }
@@ -765,6 +771,14 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
           return null;
         }
         if(state.state==='error') throw new Error(state.error);
+        // Detection depends on the uploaded layer, not the sliders. As soon as
+        // that cache is complete, stop the obsolete render and run the latest.
+        if(!canceling && !!catalogSource!==!!state.cataloging) {
+          catalogSource=state.cataloging?target.info:null;
+          const next=paused?applyTarget:desired;
+          if(!adoptingJob && next?.key!==key) cancel(false,next);
+          if(!paused) previewHint();
+        }
         // A view check on a held patch may overlap the next region notice.
         if(box && state.region && !attempted) {
           ready=same(state.region);
@@ -783,7 +797,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         await new Promise(resolve=>setTimeout(resolve,early?50:150));
       }
     } finally {
-      jobID=null;canceling=null;deferredJob=null;
+      jobID=null;canceling=null;deferredJob=null;catalogSource=null;
       if(box && (!done || !current()) && !frame.region?.held) clearRegion(frame,preview);
     }
   }
@@ -996,7 +1010,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
       applyTarget=snapshot?.target;
       if(applyTarget?.enabled && worker && !canceling && runningKey===applyTarget.key && desired?.key===runningKey) {
         adoptingJob=true;finishDrag();clearRegion();status('正在完成本次全分辨率计算…');
-      } else cancel();
+      } else cancel(false,applyTarget);
       try {await worker;}
       finally {adoptingJob=false;applyTarget=null;await nativeQueue;}
       return snapshot;

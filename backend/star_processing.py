@@ -793,14 +793,20 @@ def _glow_key(settings, scale=1.):
     return (selection, glow['radius']*scale, glow['spread'])
 
 
-def _adaptive_selection(image, glow, key, cache, canceled):
+def _adaptive_selection(image, glow, key, cache, canceled, cataloging=None):
     from .star_catalog import detect, illuminate
     if cache.get('glow_selection', {}).get('key') == key:
         return cache['glow_selection']
     def check():
         check_cancel(canceled)
     if 'catalog' not in cache:
-        cache['catalog'] = detect(image, color_count(image), check)
+        if cataloging:
+            cataloging(True)
+        try:
+            cache['catalog'] = detect(image, color_count(image), check)
+        finally:
+            if cataloging:
+                cataloging(False)
     catalog = cache['catalog']
     if catalog is None:
         step = max(1, 262144//image.shape[1])
@@ -814,7 +820,7 @@ def _adaptive_selection(image, glow, key, cache, canceled):
     return selection
 
 
-def _adaptive_halo(image, glow, key, cache, canceled):
+def _adaptive_halo(image, glow, key, cache, canceled, cataloging=None):
     """Diffuse a single global selection before allocating the RGB edit buffer."""
     if cache.get('glow', {}).get('key') == key:
         # A viewport stripe only owns its halo, never a global catalog.
@@ -822,7 +828,7 @@ def _adaptive_halo(image, glow, key, cache, canceled):
             _adaptive_selection(image, glow, key[0], cache, canceled)
         return
     cache.pop('glow', None)
-    selection = _adaptive_selection(image, glow, key[0], cache, canceled)
+    selection = _adaptive_selection(image, glow, key[0], cache, canceled, cataloging)
     h, w = image.shape[:2]
     channels = color_count(image)
     _, radius, spread = key
@@ -979,7 +985,8 @@ def preview_region(image, box, settings, workdir, cache, canceled, encoding='bla
 
 
 def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, cache=None, encoding="black",
-                  canceled=lambda: False, *, _display=False, _blend_box=None, glow_output=None, selection_only=False):
+                  canceled=lambda: False, *, _display=False, _blend_box=None, glow_output=None, selection_only=False,
+                  cataloging=None):
     check_cancel(canceled)
     settings = normalize_settings(settings)
     if selection_only and (not settings.get('glow', {}).get('adaptive') or glow_output is not None):
@@ -1017,13 +1024,13 @@ def process_stars(image, settings, workdir, scale=1., progress=lambda x: None, c
             cache = {}
         if selection_only:
             key = _glow_key(settings, scale)[0]
-            selection = _adaptive_selection(image, glow, key, cache, canceled)
+            selection = _adaptive_selection(image, glow, key, cache, canceled, cataloging)
             output = np.ones_like(image, order='C')
             output[..., :n] = _restore_glow_source(image[..., :n], selection['blocks'], canceled)
             np.clip(output, 0, 1, out=output)
             return output, dict(selectionOnly=True, selectedStars=selection['count'],
                                 detectedStars=(cache['catalog'] or {}).get('count', 0))
-        _adaptive_halo(image, glow, _glow_key(settings, scale), cache, canceled)
+        _adaptive_halo(image, glow, _glow_key(settings, scale), cache, canceled, cataloging)
     alpha = image[..., n:] if image.shape[2] != n else None
     rgba = image.shape[2] == 4 and image.dtype == np.float32
     if encoding != 'black':

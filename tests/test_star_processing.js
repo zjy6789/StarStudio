@@ -125,7 +125,7 @@ function processingHarness(setupOverrides={}) {
       const entry=jobs.get(path.slice(6).split('?')[0]);assert.ok(entry,path);
       if(method==='DELETE'){entry.cancel=true;if(!harness.cancelDelayed && !['done','error'].includes(entry.state))entry.state='canceled';return entry;}
       const gate=harness.pollGate;harness.pollGate=null;if(gate)await gate.promise;
-      return {state:entry.state,progress:entry.progress,result:entry.result,error:entry.error,region:entry.region};
+      return {state:entry.state,progress:entry.progress,result:entry.result,error:entry.error,region:entry.region,cataloging:entry.cataloging};
     }
     if((path.startsWith('/images/') || path.startsWith('/star-sources/')) && method==='DELETE') {
       const key=path.split('/')[2];
@@ -408,6 +408,55 @@ test('changing edits during processing cancels old work and retains its input un
   h.finish('job2');await h.tick(150);
   assert.equal(h.calls.native.at(-1).result.image,'resultjob2');assert.deepEqual(h.calls.unsafeDeletes,[]);
   assert.equal(h.calls.native.some(call=>call.result?.image==='resultjob1'),false);
+});
+
+test('a first star catalog survives same-source edits, then only the latest settings render',async()=>{
+  const h=processingHarness();h.cancelDelayed=true;await h.enableGlow();
+  const first=h.jobs.get('job1');first.cataloging=true;await h.tick(150);
+  h.emit('process_glow_strength_range','input',1.5);
+  h.elements.get('colorEnabled').checked=true;h.emit('colorEnabled','change');
+  h.emit('process_glow_strength_range','input',2);
+  await h.tick(180);await h.tick(150);
+  assert.equal(first.cancel,undefined);assert.equal(h.calls.jobs.length,1);
+  assert.match(h.elements.get('processPreviewHint').textContent,/识别星点/);
+  first.cataloging=false;await h.tick(150);
+  assert.equal(first.cancel,true);
+  h.finish('job1','canceled');await h.tick(150);
+  assert.equal(h.calls.jobs.length,2);assert.equal(h.calls.uploads.length,1);
+  assert.equal(h.calls.jobs[1].request.settings.glow.strength,2);
+  assert.equal(h.calls.jobs[1].request.settings.color.enabled,true);
+  h.finish('job2');await h.tick(150);
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  assert.equal(h.calls.native.some(call=>call.result?.image==='resultjob1'),false);
+});
+
+test('Apply after a slider edit keeps the first catalog but never writes its outdated render',async()=>{
+  const h=processingHarness();await h.enableGlow();
+  const first=h.jobs.get('job1');first.cataloging=true;await h.tick(150);
+  h.emit('process_glow_strength_range','input',2);
+  const applying=h.emit('processExecute','click');await h.flush();
+  assert.equal(first.cancel,undefined);assert.equal(h.calls.outputs.length,0);
+  first.cataloging=false;await h.tick(150);await h.tick(150);await applying;
+  assert.equal(first.cancel,true);assert.equal(h.calls.uploads.length,1);
+  assert.equal(h.calls.jobs[1].request.settings.glow.strength,2);
+  assert.equal(h.calls.outputs.length,1);
+  assert.equal(h.calls.native.some(call=>call.result?.image==='resultjob1'),false);
+});
+
+test('a first star catalog is canceled when its actual input or need changes',async()=>{
+  for(const change of ['layer','revision','glowEnabled','process_glow_adaptive','reset']) {
+    const h=processingHarness();h.cancelDelayed=true;await h.enableGlow();
+    const first=h.jobs.get('job1');first.cataloging=true;await h.tick(150);
+    h.emit('process_glow_strength_range','input',2);
+    assert.equal(first.cancel,undefined,change);
+    if(change==='layer') h.emit('processSource','change',13);
+    else if(change==='revision') {h.doc.activeHistoryState.id++;h.emit('processSource','change',11);}
+    else if(change==='reset') h.emit('processReset','click');
+    else {h.elements.get(change).checked=false;h.emit(change,'change');}
+    assert.equal(first.cancel,true,change);
+    h.finish('job1','canceled');await h.tick(150);
+    assert.deepEqual(h.calls.unsafeDeletes,[]);
+  }
 });
 
 test('a slider burst does not walk the layer tree, repopulate blend modes, or flood cancellation',async()=>{
