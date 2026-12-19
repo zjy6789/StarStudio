@@ -6,6 +6,7 @@
 | --- | --- |
 | info | --parameters 列出面板和后台共用的星点参数定义，含默认值、最小最大值、建议步长和单位 |
 | doctor | 报告 Python、虚拟环境、数值与读取库版本、可选引擎的发现状态。不会执行引擎或启动后台 |
+| separate TIFF --engine EXE --output NEW_DIR | 调用用户指定的 StarNet CLI。已显影 RGB16 照片分离出背景和星点，附带可直接运行的工作流 |
 | stack INPUT... --output NEW_DIR | 天空对齐堆栈。--landscape 排除固定对齐特征。--ground 可同时输出地景 |
 | ground INPUT... --output NEW_DIR | 地景独立多帧堆栈，默认不配准、不重采样 |
 | process TIFF --encoding black 或 gray --output NEW_DIR | RGB16 星点加工，--strength 0..1 默认 0.35，--split-glow 可拆分辉光 |
@@ -31,11 +32,25 @@
 - --format 可选 dng、tiff16、tiff32、fits16、fits32。RAW 默认 dng，TIFF 默认 tiff32。--dark、--flat、--bias、--darkflat 均接受文件或单层目录，平暗场需配平场。只有明确已线性显影且去除黑电平的 TIFF 才可用 --linear-tiff 声明并校准。
 - --dry-run 仅检查文件选择和参数。正式输出主文件 sky 或 ground、同名 .json 及 report.json。完整记录含本机路径，请勿原样分享。双层还保存 StarStudio_ground_PS.tif 和 32 位天空副本（主文件为 32 位 TIFF 时直接复用）。两层均为线性 ProPhoto RGB。只在几何上对齐各自的对象，需手动蒙版融合。failedIndex 和 referenceIndex 均从零计。
 
+## 从已显影照片开始
+
+准备自己的 [StarNet CLI](https://starnetastro.com/cli-tools/)，保留模型和运行库。只使用自己信任的本地程序。不要将 RAW 或未经拉伸的线性文件直接当作已显影照片。
+
+~~~powershell
+.\starstudio.cmd separate ".\显影.tif" --engine ".\StarNet\starnet2.exe" --output ".\分离" --dry-run --json
+.\starstudio.cmd separate ".\显影.tif" --engine ".\StarNet\starnet2.exe" --output ".\分离" --license-sha256 "用户已经确认的许可文件指纹" --json
+.\starstudio.cmd run ".\分离\workflow.json" --output ".\加工对照" --json
+~~~
+
+- 第一步不会启动引擎。新版先自行阅读 LICENSE.txt，确认接受的版本与 engine.licenseSha256 对应。干运行的 ok 只表示格式与路径检查通过，仍须检查 engine.licenseConfirmed 和 warnings。程序不读取 Photoshop 中的同意记录，许可发生变化后需要重新确认。旧版 CPU 引擎 starnet++.exe 可省略 --license-sha256。
+- --stride 可选 64、128、256（默认），新版也可用 384。--encoding black 使用黑底滤色。彩色残留严重时可试 --encoding gray，保留模型背景和灰底修正星点，合成用线性光。
+- 输出 starless.tif、stars.tif、report.json 与一份使用相对路径的 workflow.json，默认比较自然缩星和缩星加独立辉光。run 不会重新去星。对照图从左向右为原始合成、缩星、缩星加辉光。分离完成前可按 Ctrl+C 取消。
+
 ## 星点和无星底图参数
 
 读取 `info --parameters` 时，面板与 `process` 优先使用参数的 `initial`，没有该字段时取 `default`。旧版请求缺省值继续保留在 `default` 中。未传 `--glow` 时命令行关闭辉光。只有 `process`、`compare`、`benchmark` 各自帮助列出的选项可通过相应命令传入。
 
-process 和 enhance 使用单页未压缩、无透明度的 RGB16 TIFF。默认要求底图嵌入 RGB ICC，缺失时须显式传 --allow-untagged，无效 ICC 仍拒绝。enhance 只取参考图相对明暗，可接受参考图无 ICC。配准不可靠时返回 INPUT。dry-run 不验证像素配准。输出 enhanced.tif 沿用底图配置。
+separate、process 和 enhance 使用单页未压缩、无透明度的 RGB16 TIFF。默认要求底图嵌入 RGB ICC，缺失时须显式传 --allow-untagged，无效 ICC 仍拒绝。enhance 只取参考图相对明暗，可接受参考图无 ICC。配准不可靠时返回 INPUT。dry-run 不验证像素配准。输出 enhanced.tif 沿用底图配置。
 
 process 使用面板初值。--dim 默认 0.6，--bright 默认 0.75，控制暗星保留和亮星保护，均为 0..1。提供 --glow 后使用自适应筛选，--selection 0..1 默认 0.78，越大选中越少。--glow-color 0..2 默认 1，分别对应白光、原星色和增强星色。--split-glow 需要 --glow，输出 stars.tif 与 glow.tif，报告给出组内辉光混合模式 glowBlend。只做辉光用 --strength 0。compare 和 benchmark 保留旧版对照默认值，如需同样参数应显式传入上述选项并启用 --full 或使用 compare。
 

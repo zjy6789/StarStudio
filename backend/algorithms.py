@@ -91,7 +91,7 @@ def starnet(image, workdir, executable, stride=256, progress=lambda x: None, lic
         reader.start()
         try:
             result.wait(timeout=7200)
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
             result.kill()
             result.wait()
             raise

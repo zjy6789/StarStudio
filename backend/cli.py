@@ -1,4 +1,4 @@
-"""Offline Star Studio tools. No Photoshop, network or engine execution."""
+"""Offline Star Studio tools. Only separate launches an explicitly supplied engine."""
 import argparse
 from hashlib import sha256
 from importlib import metadata
@@ -20,6 +20,7 @@ COMMANDS = dict(info='查询可用能力和参数', doctor='只读检查本机�
                 inspect='读取单图或目录的 RAW / TIFF 元数据',
                 stack='天空对齐堆栈，可同时另存多帧地景',
                 ground='独立地景降噪，默认固定机位不插值',
+                separate='调用指定 StarNet CLI 分离已显影 RGB16 TIFF，生成星点、无星底图和工作流',
                 process='RGB16 星点 TIFF 自然缩星和亮星辉光，另存 stars.tif',
                 enhance='无星底图的银河、红色星云和气辉候选增强，或导入 Siril 明暗细节',
                 run='运行本地 JSON 工作流，批量输出星点、无星背景和合成对照',
@@ -51,8 +52,13 @@ def parser():
             p.add_argument('input', type=Path, help='UTF-8 工作流 JSON，素材路径相对该文件')
             p.add_argument('--output', type=Path, required=True, help='全新结果目录')
             p.add_argument('--reuse', type=Path, help='只读复用上次同版本、相同素材及参数的分支')
-        if cmd in ('inspect', 'process', 'compare', 'benchmark', 'enhance'):
+        if cmd in ('inspect', 'process', 'compare', 'benchmark', 'enhance', 'separate'):
             p.add_argument('input', type=Path, help='输入照片或星点文件，inspect 也可用目录')
+        if cmd == 'separate':
+            p.add_argument('--engine', type=Path, required=True, help='自己的 StarNet CLI 程序，starnet2.exe 或 starnet++.exe')
+            p.add_argument('--stride', type=int, choices=(64,128,256,384), default=256, help='默认 256，384 仅限新版')
+            p.add_argument('--encoding', choices=['black','gray'], default='black', help='默认黑底滤色。gray 保留模型背景，用灰底线性光修正')
+            p.add_argument('--license-sha256', help='新版需由用户先阅读并接受对应许可，再指定该版许可文件的 SHA-256')
         if cmd in ('process', 'compare', 'benchmark'):
             p.add_argument('--encoding', choices=['black', 'gray'] if cmd=='process' else ['black'], required=True,
                            help='black 黑底滤色星点，gray 灰底线性光星点' if cmd=='process' else '只接受黑底星点层')
@@ -66,9 +72,9 @@ def parser():
                 initial = spec.get('initial', spec['default']) if cmd == 'process' else spec['default']
                 default = '默认关闭' if name == 'glow' else f"默认 {initial}"
                 p.add_argument('--'+name, type=float, help=f"{spec['label']} {spec['min']}..{spec['max']}，{default}")
-        if cmd in ('compare', 'process', 'enhance'):
+        if cmd in ('compare', 'process', 'enhance', 'separate'):
             p.add_argument('--output', type=Path, required=True, help='全新目录，父目录必须存在')
-        if cmd in ('process', 'enhance'):
+        if cmd in ('process', 'enhance', 'separate'):
             p.add_argument('--allow-untagged', action='store_true', help='允许输入底图无 ICC，输出保留无配置状态')
         if cmd == 'enhance':
             p.add_argument('--mode', choices=ENHANCE_MODES, default='siril', help='默认为 siril，其他模式直接处理底图')
@@ -108,7 +114,7 @@ def doctor():
 def execute(args, result):
     def progress(done, total):
         if args.progress:
-            unit = 'percent' if args.command in ('enhance','stack','ground') else 'branches' if args.command == 'run' else 'rows'
+            unit = 'percent' if args.command in ('enhance','stack','ground','separate') else 'branches' if args.command == 'run' else 'rows'
             print(json.dumps(dict(requestId=result['requestId'], unit=unit, done=done, total=total)),
                   file=sys.stderr, flush=True)
 
@@ -122,6 +128,9 @@ def execute(args, result):
             result['stack'] = dict(modes=MODES, formats=FORMATS, defaultMode='mean',
                                    reference='middle', groundStart=dict(min=10,max=95,default=70,unit='%'))
             result['parameters'] = SPEC['tools']
+            result['separate'] = dict(format='developed RGB16 TIFF', engineRequired=True,
+                                      stride=[64,128,256,384], legacyMaxStride=256, defaultStride=256,
+                                      encodings=['black','gray'], defaultEncoding='black')
             result['enhance'] = dict(strength=dict(min=0, max=1, default=.35, unit='ratio'),
                                      autoAlign=True, format='RGB16 TIFF', source='starless',
                                      modes=ENHANCE_MODES, defaultMode='siril')
@@ -136,6 +145,9 @@ def execute(args, result):
     elif args.command in ('stack','ground'):
         from .cli_stack import run_stack
         run_stack(args, result, progress)
+    elif args.command == 'separate':
+        from .cli_separate import run_separate
+        run_separate(args, result, progress)
     elif args.command == 'enhance':
         from .cli_detail import run_detail
         run_detail(args, result, progress)

@@ -141,16 +141,17 @@ def test_legacy_rejects_384_before_start(tmp_path, monkeypatch):
         starnet(np.zeros((512, 512, 1), dtype=np.float32), tmp_path, exe, 384)
 
 
-def test_timeout_terminates_engine_and_drains_log(tmp_path, monkeypatch):
+@pytest.mark.parametrize('error', [subprocess.TimeoutExpired('StarNet', 7200), KeyboardInterrupt()])
+def test_timeout_or_user_interrupt_terminates_engine_and_drains_log(tmp_path, monkeypatch, error):
     exe = make_engine(tmp_path)
     process = FakeProcess(lines='engine timed out')
     def wait(timeout=None):
         if timeout:
-            raise subprocess.TimeoutExpired('StarNet', timeout)
+            raise error
         return -1
     process.wait = wait
     monkeypatch.setattr('backend.algorithms.subprocess.Popen', lambda *args, **kwargs: process)
-    with pytest.raises(subprocess.TimeoutExpired):
+    with pytest.raises(type(error)):
         starnet(np.zeros((512, 512, 1), dtype=np.float32), tmp_path, exe)
     assert process.killed and process.stdout.closed
     assert (tmp_path / 'starnet.log').read_text() == 'engine timed out'

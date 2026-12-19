@@ -65,7 +65,7 @@
 .\starstudio.cmd enhance ".\无星底图.tif" --mode nebula --strength 0.35 --output ".\红色候选" --json
 ```
 
-如需一次比较多组缩星、辉光和云气效果，请使用 [工作流样例说明](WORKFLOW_SCHEMA.md)。已计算过的相同分支可复用。
+只有已显影的 16 位 TIFF 时，可用 [命令行分离星点](CLI_REFERENCE.md#从已显影照片开始)，再用随结果生成的 workflow.json 比较缩星与辉光。更多组合见 [工作流样例说明](WORKFLOW_SCHEMA.md)。已计算过的相同分支可复用。
 
 ## 验证边界
 
