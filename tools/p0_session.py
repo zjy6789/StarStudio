@@ -57,7 +57,7 @@ def panel(folder, port, token):
     # if a future bootstrap change makes the isolated entry point ambiguous.
     main = (source/'main.js').read_text(encoding='utf8')
     begin = main.index('async function ensureService()')
-    end = main.index('function showPage(page)', begin)
+    end = main.index('async function showPage(page)', begin)
     startup = main.index('run(async()=>{\n  const userPath=await restoreModelSettings()', end)
     main = main[:begin]+'async function ensureService() { await connectService(); }\n'+main[end:startup]
     main = main.replace('return host.documentInfo(doc);',
