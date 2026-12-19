@@ -1847,6 +1847,48 @@ test('late cleanup after a tab closes cannot release the next session or force i
   assert.deepEqual([...h.images],['input2','resultjob2']);
 });
 
+test('returning from the cloud page needs no Photoshop redraw of a finished and unchanged star view',async()=>{
+  for(const change of ['none','cloud visibility','edited preview','original','pause','disabled']) {
+    let page='process',sky='texture on';
+    const h=processingHarness({currentPage:()=>page});
+    h.values.processBackground=12;h.host.skyVisibility=()=>sky;
+    if(change==='disabled'){h.start();await h.flush();}
+    else {await h.enableGlow();h.finish('job1');await h.tick(150);}
+    if(change==='original') {
+      h.elements.get('processOriginal').checked=true;await h.emit('processOriginal','change');await h.flush();
+    }
+    const draws=h.calls.native.length;
+    page='background';h.ui.pageChanged();
+    if(change==='cloud visibility') sky='texture off';
+    if(change==='edited preview') {
+      h.host.app.documents.at(-1).edited=true;
+      h.host.canvasStarPreview=async()=>{throw Object.assign(Error('预览已被编辑'),{previewEdited:true});};
+    }
+    if(change==='pause'){await h.ui.pause();h.ui.resume();}
+    page='process';h.ui.pageChanged();await h.flush();await h.tick(180);
+    if(change==='edited preview') assert.match(h.elements.get('processPreviewHint').textContent,/已被编辑/);
+    else assert.equal(h.calls.native.length,draws+Number(['cloud visibility','original'].includes(change)),change);
+    assert.equal(h.calls.uploads.length,change==='disabled'?0:1);
+    assert.equal(h.calls.jobs.length,change==='disabled'?0:1);
+    assert.equal(h.ui.previewDocumentID(),90);
+  }
+});
+
+test('returning to an intact warmed canvas preserves its fast layers and a later gesture still refines',async()=>{
+  let page='process';
+  const h=await reductionHarness({overrides:{currentPage:()=>page}});
+  const draws=h.calls.native.length;
+  page='background';h.ui.pageChanged();await h.ui.pause();h.ui.resume();
+  page='process';h.ui.pageChanged();await h.flush();await h.tick(180);
+  assert.equal(h.calls.native.length,draws);
+  assert.equal(h.calls.warm.length,1);assert.equal(h.calls.installed.length,1);
+  h.drag(.52);await h.flush();
+  assert.equal(h.calls.quick.at(-1).strength,.52);
+  await h.tick(180);await h.complete('job2');
+  assert.equal(h.calls.native.at(-1).result.image,'resultjob2');
+  assert.equal(h.calls.uploads.length,1);
+});
+
 test('closing a preview drops a late job even before the next document poll and only explicit confirmation reopens it',async()=>{
   for(const polled of [true,false]) {
     const h=processingHarness();await h.enableGlow();

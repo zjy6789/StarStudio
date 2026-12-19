@@ -347,6 +347,17 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
     try {backdrop=selected.selectionOnly?null:background();} catch(e) {invalidateSelection(e);return Promise.resolve();}
     const blend=selected.selectionOnly?'normal':value('processBlend'),key=JSON.stringify([selected.info.sourceKey,result?.image,backdrop?.layer.id,backdrop?.key,blend]);
     if(key===compositionKey) {previewHint();return nativeQueue;}
+    // Leaving a page cancels queued work, but not the exact picture already
+    // on the canvas. Only reuse the native state that finished that render.
+    if(!compositionKey && !compositionError && !previewErrorStatus && previewState && displayed?.composition===key && displayed.state===previewState &&
+       !modalBusy && !previewState.basis?.visible && !previewState.basis?.region) {
+      const tab=host.app.documents.find(d=>d.id===previewState.docID);
+      if(tab && host.ownsStarPreview(previewState,tab)) {
+        compositionKey=key;
+        if(result && last.key===selected.key) warm(selected,result);
+        previewHint();return nativeQueue;
+      }
+    }
     compositionKey=key;
     if(compositionError) {compositionError=null;updateActions();}
     const version=++compositionVersion;
@@ -363,7 +374,7 @@ function setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,
         previewSources.set(previewState.docID,selected.doc.id);
         if(version===compositionVersion && !paused) {
           if(result && last?.result.image===result.image) last.presented=true;
-          displayed={sourceKey:selected.info.sourceKey,key:shownKey,composition:key};previewLocation();previewHint();
+          displayed={sourceKey:selected.info.sourceKey,key:shownKey,composition:key,state:previewState};previewLocation();previewHint();
           previewRecovered(backdrop?'当前预览星点与背景合成。':'当前仅预览星点。');
           if(shownKey===desired?.key) warm(selected,result,exact);
         }
