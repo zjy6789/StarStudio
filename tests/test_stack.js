@@ -37,7 +37,7 @@ function panel() {
   vm.runInNewContext(fs.readFileSync('plugin/stack.js','utf8'),context);
   h.ui=context.module.exports.setup({
     run:async action=>{h.ui.updateActions(true);try{return await action();}finally{h.ui.updateActions(false);}},
-    api:async(...args)=>{calls.api.push(args);return {};},onSaved:(file,format)=>calls.saved.push({file,format}),
+    api:async(...args)=>{calls.api.push(args);return h.cancelReply || {};},onSaved:(file,format)=>calls.saved.push({file,format}),
     onLayeredOpened:doc=>{calls.opened.push(doc);},
     status:(message,error)=>calls.status.push({message,error}),
     job:async(request,started)=>{
@@ -295,6 +295,25 @@ test('active stack can be canceled, locks selection, and releases controls after
   assert.equal(h.calls.open.length,0);assert.equal(h.get('stackCancel').disabled,true);
   assert.equal(h.get('stackExecute').disabled,false);assert.equal(h.get('stackDarkFiles').disabled,false);
   h.failure=null;h.gate=null;await h.execute();assert.deepEqual(h.calls.jobs.at(-1).mask,[]);
+});
+
+for(const layered of [false,true])test('late cancel leaves the saved '+(layered?'layers':'stack')+' on disk without opening Photoshop',async()=>{
+  const h=panel();await h.select();const folder=layered?resultFolder(h):null;
+  let finish,reply;h.gate=new Promise(resolve=>{finish=resolve;});
+  h.cancelReply=new Promise(resolve=>{reply=resolve;});
+  const pending=h.execute();await new Promise(setImmediate);
+  h.emit('stackCancel');h.emit('stackCancel');
+  finish();await pending;
+  assert.equal(h.calls.open.length,0);assert.equal(h.calls.layered.length,0);
+  assert.equal(h.calls.api.length,1);assert.equal(h.calls.saved.length,1);
+  assert.match(h.calls.status.at(-1).message,/已保存.*未.*打开/);
+  assert.ok(h.calls.status.at(-1).message.includes(layered?folder.nativePath:h.saved.nativePath));
+  if(layered)assert.equal(folder.deleted,false);
+  assert.equal(h.get('stackExecute').disabled,false);
+  h.gate=null;await h.execute();
+  assert.equal(h.calls.open.length+h.calls.layered.length,1);
+  const last=h.calls.status.at(-1);reply({});await new Promise(setImmediate);
+  assert.equal(h.calls.status.at(-1),last);
 });
 
 test('save dialog cancellation and Photoshop open errors preserve a usable selection',async()=>{

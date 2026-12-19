@@ -67,7 +67,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   $('groundReset').addEventListener('click',()=>{groundSelection=null;showTarget();});
   function updateActions(busy=false) {
     $('stackExecute').disabled=busy || !selection;
-    $('stackCancel').disabled=!activeJob;
+    $('stackCancel').disabled=!activeJob || activeJob.canceled;
     $('stackCoverageSave').disabled=busy || !quality;
     const cropReady=quality?.crop && quality.sourceSHA256 && reportResult?.recordSHA256;
     $('stackCoverageView').disabled=busy || !reportResult?.compositionPreview;
@@ -129,7 +129,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     let result;
     try {
       result=await job({op:'stackCrop',source:reportResult.output,output:file.nativePath,confirmed:true,crop:quality.crop,
-        sourceSHA256:quality.sourceSHA256,recordSHA256:reportResult.recordSHA256},id=>{activeJob=id;updateActions(true);});
+        sourceSHA256:quality.sourceSHA256,recordSHA256:reportResult.recordSHA256},started);
     } finally {activeJob=null;updateActions(true);}
     onSaved(file,result.format);$('stackCropConfirmed').checked=false;
     $('stackCropSaved').textContent='已保存 '+result.shape[1]+' × '+result.shape[0]+' 裁剪副本：'+file.nativePath+'。完整母版和原报告保留。';
@@ -321,8 +321,14 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
   });
   document.addEventListener('mouseup',()=>{drawing=null;});
   $('stackMask').addEventListener('mouseleave',()=>{drawing=null;});
-  $('stackCancel').addEventListener('click',()=>{
-    if(activeJob) api('/jobs/'+activeJob,undefined,false,'DELETE').then(()=>status('正在取消，完成当前读写后停止…')).catch(e=>status(e.message,true));
+  function started(id) {activeJob={id,canceled:false};updateActions(true);}
+  $('stackCancel').addEventListener('click',async()=>{
+    const task=activeJob;
+    if(!task || task.canceled)return;
+    task.canceled=true;updateActions(true);
+    status('正在取消，完成当前读写后停止…');
+    try {await api('/jobs/'+task.id,undefined,false,'DELETE');}
+    catch(e) {if(task===activeJob)status('未能通知后台取消：'+e.message,true);}
   });
   $('stackExecute').addEventListener('click',()=>run(async()=>{
     if(!selection) throw new Error('请先选择照片。');
@@ -344,7 +350,7 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
     const fields=both?{target:'both',ground:{mode:modes[$('groundMode').selectedIndex],
       ...(groundSelection?{paths:groundSelection.paths}:{}),...alignment}}
       :terrain?{target:'ground',...alignment}:layered?{referenceGround:true}:{};
-    let folder,file,opening,reference,result;
+    let folder,file,opening,reference,result,canceled;
     try {
     if(layered) {
       status('选择结果文件夹，将创建独立子目录并保留主文件及32位分层素材。');
@@ -367,7 +373,9 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
         landscape:!terrain && $('stackScene').selectedIndex===1,mask:terrain?[]:strokes,format,output:file.nativePath,
         ...(siril?{siril:true}:{}),
         calibration:{...calibration,linearTiff:$('stackLinearTiff').checked},
-        photoshopOutput:opening.nativePath,...fields},id=>{activeJob=id;updateActions(true);});
+        photoshopOutput:opening.nativePath,...fields},started);
+      // The worker may have saved the result just before the final poll.
+      canceled=activeJob?.canceled;
     } catch(error) {
       if(error.failedFile && selection.paths.includes(error.failedFile)) {
         failedFile=error.failedFile;
@@ -392,6 +400,10 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
       :result.layers.referenceResampled!==false)))
       throw new Error('主文件可能已保存于 '+folder.nativePath+'；分层输出记录不完整，请重新打开面板并确认使用新版后台组件。');
     onSaved(layered?opening:file,layered?'tiff32':format);
+    if(canceled) {
+      status(sirilNote+'取消时堆栈已保存，未在 Photoshop 中打开：'+(layered?folder:file).nativePath);
+      return;
+    }
     status('堆栈已保存，正在 Photoshop 中打开…');
     if(layered) {
       let opened;
