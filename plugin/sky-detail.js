@@ -1,0 +1,196 @@
+const host=require('./host.js');
+const fs=require('uxp').storage.localFileSystem;
+const $=id=>document.getElementById(id);
+
+function setup({run,api,job,status,report,selectedLayer,isBusy,refresh}) {
+  const {app,constants}=host;
+  let preview=null,task=null,canceled=false,adjusting=null,revision=0;
+  const contains=id=>app.documents.some(d=>d.id===id);
+  const remove=key=>key?api('/images/'+key,undefined,false,'DELETE').catch(()=>{}):Promise.resolve();
+
+  function amount() {
+    const value=$('detailAmount').value;
+    if(value==='' || !Number.isFinite(Number(value)) || value<0 || value>100)
+      throw new Error('请输入 0 到 100 的增强强度。');
+    return Number(value);
+  }
+  function source() {
+    const {doc,layer}=selectedLayer('backgroundSource');
+    if(doc.mode!==constants.DocumentMode.RGB || doc.bitsPerChannel!==constants.BitsPerChannelType.SIXTEEN)
+      throw new Error('云气增强需要 16 位 RGB 无星底图。');
+    if(!layer.visible || layer.opacity!==100 || layer.fillOpacity!==100 ||
+       layer.blendMode!==constants.BlendMode.NORMAL || layer.isClippingMask)
+      throw new Error('请选择可见、正常混合、100% 不透明且未剪贴的无星底图。');
+    const index=doc.layers.findIndex(l=>l.id===layer.id);
+    if(index<0 || (index>0 && doc.layers[index-1].isClippingMask))
+      throw new Error('请选择位于文档顶层、上方没有剪贴调整的无星图层，以保护现有组和剪贴关系。');
+    return {doc,layer,history:doc.activeHistoryState.id};
+  }
+  function current(input) {
+    if(!contains(input.doc.id) || input.doc.activeHistoryState.id!==input.history) return false;
+    try {
+      const now=source();
+      return now.doc.id===input.doc.id && now.layer.id===input.layer.id;
+    } catch(_) {return false;}
+  }
+  function owned(p) {
+    return !!p && contains(p.tab.id) && !p.tab.path && p.tab.activeHistoryState.id===p.history &&
+      p.tab.layers.length===2 && p.tab.layers[0].id===p.effect.id && p.effect.visible && p.tab.layers[1].visible;
+  }
+  function validate(p) {
+    if(!owned(p) || !current(p.input) || ![p.input.doc.id,p.tab.id].includes(app.activeDocument?.id))
+      throw new Error('底图、文档或预览已变化。请回到原工程重新选择无星 TIFF。');
+  }
+  function updateActions(busy=isBusy()) {
+    if(preview && !contains(preview.tab.id)) preview=null;
+    let selected=false;
+    try {selected=!!selectedLayer('backgroundSource').layer;} catch(_) {}
+    $('detailChoose').disabled=busy || !selected;
+    $('detailApply').disabled=busy || !preview || !selected;
+    $('detailAuto').disabled=busy || !!preview;
+    $('detailCancel').disabled=!task && (busy || !preview);
+    $('detailBefore').disabled=busy || !preview;
+  }
+  async function discard() {
+    await adjusting;
+    const p=preview;
+    if(!p) return;
+    if(owned(p)) await host.core.executeAsModal(async()=>{
+      if(owned(p)) {
+        await p.tab.closeWithoutSaving();
+        if(contains(p.input.doc.id)) app.activeDocument=p.input.doc;
+      }
+    },{commandName:'关闭云气预览'});
+    preview=null;
+    $('detailBefore').checked=false;
+  }
+
+  async function create(input,meta,result) {
+    const {doc}=input;
+    const valid=()=>!canceled && app.activeDocument?.id===doc.id && current(input);
+    const bands=await host.readPackedResult(result,meta,api,valid);
+    return host.core.executeAsModal(async context=>{
+      if(!valid()) throw new Error('底图或当前文档已变化，已停止创建云气预览。');
+      const tab=await doc.duplicate('云气增强预览 · '+meta.name,true);
+      try {
+        const check=()=>{
+          if(canceled || context.isCancelled || doc.activeHistoryState.id!==input.history)
+            throw new Error('已停止创建云气预览。');
+        };
+        const copied=Array.from(tab.layers);
+        const base=await tab.createLayer({name:'原无星底图'});
+        await host.copyOpaquePixels(tab,base,meta,check);
+        for(const layer of copied) await layer.delete();
+        base.visible=true;base.opacity=100;base.blendMode=constants.BlendMode.NORMAL;
+        const effect=await host.write(tab,result.image,meta,'云气细节',api,report,context,null,bands);
+        check();
+        effect.move(base,constants.ElementPlacement.PLACEBEFORE);
+        effect.visible=true;effect.blendMode=constants.BlendMode.NORMAL;effect.opacity=amount();
+        app.activeDocument=tab;
+        return {tab,input,effect,history:tab.activeHistoryState.id,anchor:tab.activeHistoryState};
+      } catch(e) {
+        await tab.closeWithoutSaving();
+        if(contains(doc.id)) app.activeDocument=doc;
+        throw e;
+      }
+    },{commandName:'预览云气增强'});
+  }
+  async function choose() {
+    const input=source();
+    amount();
+    const file=await fs.getFileForOpening({types:['tif','tiff'],allowMultiple:false});
+    if(!file) return;
+    await discard();
+    if(!current(input) || app.activeDocument?.id!==input.doc.id)
+      throw new Error('请回到无星底图所在的原工程再选择 TIFF。');
+    let meta,result;
+    canceled=false;
+    try {
+      status('正在读取无星底图…');
+      meta=await host.upload(input.doc,input.layer,api,report,{history:input.history,
+        commandName:'读取无星底图',current:()=>current(input) && app.activeDocument?.id===input.doc.id});
+      result=await job({op:'enhance',image:meta.id,source:file.nativePath,strength:1,
+        autoAlign:$('detailAuto').checked},id=>{task=id;updateActions(true);});
+      task=null;
+      updateActions(true);
+      if(canceled) return;
+      const stats=result.alignment;
+      if(!stats || !result.packed16) throw new Error('请使用配套的云气增强后台。');
+      preview=await create(input,meta,result);
+      $('detailSummary').textContent=file.name+' · '+(stats.alignment==='verified'?'原位核对通过':'已自动配准')+
+        ' · '+stats.verifiedRegions+'/'+stats.totalRegions+' 区域 · 中位偏差 '+stats.medianResidualPx+
+        ' 像素。未确认区域保留底图。'+(stats.sourceICC?'':'参考图无 ICC，仅取明暗。');
+      status('云气预览已生成。调整强度后可在原工程创建独立图层。');
+    } finally {
+      task=null;
+      await remove(result?.image);await remove(meta?.id);
+    }
+  }
+
+  function adjust() {
+    ++revision;
+    if(!preview || isBusy() || adjusting) return adjusting;
+    const p=preview;
+    adjusting=(async()=>{
+      let applied;
+      do {
+        applied=revision;
+        validate(p);
+        await host.core.executeAsModal(async context=>{
+          validate(p);
+          if(context.isCancelled) throw new Error('已取消云气预览。');
+          if(p.history!==p.anchor.id) p.tab.activeHistoryState=p.anchor;
+          p.effect.opacity=$('detailBefore').checked?0:amount();
+          p.history=p.tab.activeHistoryState.id;
+        },{commandName:'调整云气强度'});
+      } while(applied!==revision && preview===p);
+    })().catch(e=>status(e.message,true)).finally(()=>{adjusting=null;});
+    return adjusting;
+  }
+
+  async function apply() {
+    await adjusting;
+    const p=preview;
+    validate(p);
+    const {doc,layer}=p.input,opacity=amount();
+    await host.transaction(doc,'云气增强',async context=>{
+      validate(p);
+      const output=await p.effect.duplicate(doc);
+      output.name=layer.name+'_云气增强';
+      output.blendMode=constants.BlendMode.NORMAL;output.opacity=opacity;output.visible=true;
+      output.move(layer,constants.ElementPlacement.PLACEBEFORE);
+      if(!layer.isBackgroundLayer) output.isClippingMask=true;
+      const index=doc.layers.findIndex(item=>item.id===output.id);
+      if(index<0 || doc.layers[index+1]?.id!==layer.id || !layer.isBackgroundLayer && !output.isClippingMask)
+        throw new Error('无法在无星底图上方保留原蒙版范围，已停止应用。');
+      if(context.isCancelled) throw new Error('已取消云气增强。');
+      app.activeDocument=doc;
+    });
+    await discard();
+    refresh();status('云气增强已应用，保留原无星底图。可调整新图层不透明度或一次撤销。');
+  }
+
+  $('detailOptions').addEventListener('click',()=>{
+    const opened=$('detailSettings').classList.toggle('expanded');
+    $('detailOptions').setAttribute('aria-expanded',String(opened));
+    $('detailOptions').textContent='云气增强 · Siril 无星图 '+(opened?'▴':'▾');
+  });
+  $('detailChoose').addEventListener('click',()=>run(choose));
+  $('detailRange').addEventListener('input',()=>{$('detailAmount').value=$('detailRange').value;return adjust();});
+  $('detailAmount').addEventListener('change',()=>{
+    try {$('detailRange').value=amount();return adjust();} catch(e) {status(e.message,true);}
+  });
+  $('detailBefore').addEventListener('change',adjust);
+  $('detailApply').addEventListener('click',()=>run(apply));
+  $('detailCancel').addEventListener('click',async()=>{
+    if(task) {
+      canceled=true;
+      try {await api('/jobs/'+task,undefined,false,'DELETE');} catch(e) {status(e.message,true);}
+    } else if(!isBusy()) {
+      try {await discard();updateActions();status('已退出云气预览，原工程未修改。');}
+      catch(e) {status(e.message,true);}
+    }
+  });
+  return {updateActions,previewDocumentID:()=>preview?.tab.id ?? null};
+}
+module.exports={setup};

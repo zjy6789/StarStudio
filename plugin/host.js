@@ -36,7 +36,7 @@ async function upload(doc, layer, api, report, snapshot=null) {
   function check(context) {
     if(context?.isCancelled) throw new Error('用户取消了操作。');
     if(snapshot && (!snapshot.current() || doc.activeHistoryState.id!==snapshot.history)) {
-      const error=new Error('来源已变化，已停止读取星点图层。');error.stale=true;throw error;
+      const error=new Error('来源已变化，已停止读取图层。');error.stale=true;throw error;
     }
   }
   try {
@@ -94,7 +94,7 @@ async function upload(doc, layer, api, report, snapshot=null) {
       } finally { pixels.imageData.dispose(); }
     }
     if(t>=b) data=packed?new Uint16Array(width*rows*components):new Float32Array(width*rows*components);
-    else if(snapshot) await core.executeAsModal(read,{commandName:'读取星点图层'});
+    else if(snapshot) await core.executeAsModal(read,{commandName:snapshot.commandName || '读取星点图层'});
     else await read();
     check();
     const format=packed?'&format=u16'+(opaque?'&opaque=1':''):'';
@@ -990,3 +990,5 @@ async function applyStarResult({doc,source,background,blend,result,meta,preview,
 }
 
 module.exports = {app, core, imaging, constants, layers, findLayer, archiveLayer, documentInfo, upload, write, starBlendModes, starEncoding, setStarBlendMode, canvasStarPreview, ownsStarPreview, readStarBasis, installStarBasis, showStarBasis, starView, showStarRegion, hideStarRegion, transaction, applyStarResult, uploadSelection, applySelection, uploadBackground, canvasBackgroundPreview, applyBackgroundResult, canvasFloatPreview:canvasBackgroundPreview, applyFloatResult:applyBackgroundResult, openStackLayers};
+module.exports.copyOpaquePixels=copyStarPixels;
+module.exports.readPackedResult=readStarResult;

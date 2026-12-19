@@ -1,0 +1,114 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const setup=require('./star_canvas_host.js');
+
+function harness() {
+  const h=setup(),nodes=new Map(),requests=[],deleted=[],messages=[];
+  h.source.mode='rgb';h.constants.DocumentMode={RGB:'rgb'};
+  h.original.visible=true;h.original.opacity=h.original.fillOpacity=100;
+  let selected=h.original,busy=false;
+  h.select=layer=>{selected=layer;};
+  h.file={nativePath:'D:/例子/starless_result.tif',name:'starless_result.tif'};
+  for(const tag of fs.readFileSync('plugin/index.html','utf8').matchAll(/<[^>]+id="(detail[^"]+)"[^>]*>/g)) {
+    const events={};
+    nodes.set(tag[1],{events,value:tag[0].match(/value="([^"]+)"/)?.[1]??'',checked:tag[0].includes(' checked'),
+      classList:{toggle(){}},setAttribute(){},addEventListener:(name,action)=>{events[name]=action;}});
+  }
+  const get=id=>nodes.get(id);
+  const context={module:{exports:{}},document:{getElementById:get},console,require:name=>name==='uxp'?
+    {storage:{localFileSystem:{getFileForOpening:async()=>h.file}}}:h.host};
+  vm.runInNewContext(fs.readFileSync('plugin/sky-detail.js','utf8'),context);
+  h.host.upload=async(doc,layer,api,report,snapshot)=>{
+    assert.ok(snapshot.current());return {...h.meta,id:'input'};
+  };
+  h.host.copyOpaquePixels=async(doc,layer,meta,check)=>check();
+  h.host.readPackedResult=async()=>null;
+  const ui=context.module.exports.setup({
+    run:async action=>{if(busy)return;busy=true;try{return await action();}finally{busy=false;ui.updateActions();}},
+    api:async(path,data,raw,method)=>{
+      if(method==='DELETE'){deleted.push(path);return;}
+      assert.match(path,/^\/images\/result\?/);
+      return new Float32Array(h.meta.width*h.meta.height*4).buffer;
+    },
+    job:async(request,started)=>{
+      requests.push(request);started('testing');if(h.wait)await h.wait;
+      if(h.error)throw h.error;
+      return {image:'result',packed16:true,alignment:{alignment:'registered',verifiedRegions:18,totalRegions:20,
+        medianResidualPx:.13,sourceICC:null}};
+    },
+    report(){},status:(message,error)=>messages.push({message,error}),refresh(){},
+    isBusy:()=>busy,selectedLayer:()=>({doc:h.source,layer:selected})
+  });
+  Object.assign(h,{ui,get,requests,deleted,messages,send:(id,event='click')=>get(id).events[event]()});
+  ui.updateActions();
+  return h;
+}
+
+test('Siril import uses an independent PS preview, changes only opacity, then commits one separate layer',async()=>{
+  const h=harness();
+  await h.send('detailChoose');
+  assert.equal(h.requests.length,1);
+  assert.equal(h.requests[0].op,'enhance');assert.equal(h.requests[0].source,h.file.nativePath);
+  assert.equal(h.requests[0].strength,1);assert.equal(h.requests[0].autoAlign,true);
+  const tab=h.app.activeDocument;
+  assert.notEqual(tab,h.source);assert.equal(tab.id,h.ui.previewDocumentID());
+  assert.equal(tab.layers.length,2);assert.equal(tab.layers[0].opacity,35);
+  assert.equal(h.source.layers.length,2);assert.ok(h.original.visible);
+  assert.deepEqual(h.deleted.sort(),['/images/input','/images/result']);
+  h.get('detailRange').value=46;await h.send('detailRange','input');
+  assert.equal(tab.layers[0].opacity,46);
+  h.get('detailBefore').checked=true;await h.send('detailBefore','change');
+  assert.equal(tab.layers[0].opacity,0);
+  assert.equal(h.requests.length,1);
+  await h.send('detailApply');
+  assert.equal(h.app.documents.length,1);assert.equal(h.app.activeDocument,h.source);
+  assert.equal(h.source.layers[1],h.original);assert.ok(h.original.visible);
+  assert.equal(h.source.layers[0].isClippingMask,true);
+  assert.equal(h.source.layers[0].opacity,46);assert.equal(h.source.layers[0].blendMode,'normal');
+  assert.equal(h.history.filter(x=>x.doc===h.source).length,1);
+  assert.equal(h.ui.previewDocumentID(),null);
+});
+
+test('Siril cannot overwrite a stale original, or discard a modified or saved preview',async()=>{
+  for(const edit of ['source','selection','preview','saved','switch']) {
+    const h=harness();await h.send('detailChoose');const tab=h.app.activeDocument;
+    if(edit==='source')h.source.activeHistoryState.id++;
+    if(edit==='selection')h.select(h.backdrop);
+    if(edit==='preview')tab.activeHistoryState.id++;
+    if(edit==='saved')tab.path='D:/my-docs';
+    if(edit==='switch')h.app.activeDocument=h.document('another');
+    await assert.rejects(h.send('detailApply'));
+    assert.equal(h.source.layers.length,2);
+    await h.send('detailCancel');
+    assert.equal(h.app.documents.includes(tab),edit==='preview'||edit==='saved');
+  }
+});
+
+test('Siril refuses incompatible inputs and releases bridge storage on processing failure',async()=>{
+  const h=harness();h.source.bitsPerChannel=32;
+  await assert.rejects(h.send('detailChoose'),/16/);
+  h.source.bitsPerChannel=16;h.original.visible=false;
+  await assert.rejects(h.send('detailChoose'),/可见/);
+  assert.equal(h.requests.length,0);h.original.visible=true;
+  h.error=new Error('无法配准');h.get('detailAuto').checked=false;
+  await assert.rejects(h.send('detailChoose'),/无法配准/);
+  assert.equal(h.requests[0].autoAlign,false);assert.deepEqual(h.deleted,['/images/input']);
+  assert.equal(h.source.layers.length,2);assert.equal(h.ui.previewDocumentID(),null);
+});
+
+test('Siril leaves an existing stack of clipped adjustments in place',async()=>{
+  const h=harness(),upper=h.layer(h.source,'局部曲线');
+  upper.isClippingMask=true;h.source.layers.unshift(upper);
+  await assert.rejects(h.send('detailChoose'),/剪贴/);
+  assert.equal(h.requests.length,0);
+  assert.equal(h.source.layers[0],upper);
+});
+
+test('cancellation during registration cannot publish its late result',async()=>{
+  const h=harness();let release;
+  h.wait=new Promise(done=>{release=done;});
+  const pending=h.send('detailChoose');await new Promise(setImmediate);
+  assert.equal(h.get('detailCancel').disabled,false);
+  await h.send('detailCancel');release();await pending;
+  assert.equal(h.app.documents.length,1);assert.equal(h.ui.previewDocumentID(),null);
+  assert.ok(h.deleted.includes('/jobs/testing') && h.deleted.includes('/images/result'));
+});

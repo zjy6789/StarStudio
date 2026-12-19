@@ -10,6 +10,7 @@ let stackUI=null, processUI=null, prepareUI=null, backgroundUI=null, stretchUI=n
 const pickerValues = {};
 let blendSourceKey=null;
 const photoStages=new Map();
+let detailUI=null;
 const stages=['unknown','developed','linear'];
 const layerPairs=new Map();
 
@@ -132,7 +133,7 @@ function workingDocument() {
   if(!doc) throw new Error('请打开源照片。');
   return host.documentInfo(doc);
 }
-function isPreview(id) { return id!=null && (id===processUI?.previewDocumentID() || id===backgroundUI?.previewDocumentID() || id===stretchUI?.previewDocumentID() || id===colorUI?.previewDocumentID() || id===denoiseUI?.previewDocumentID() || residualUI?.isPreview(id)); }
+function isPreview(id) { return id!=null && (id===processUI?.previewDocumentID() || id===detailUI?.previewDocumentID() || id===backgroundUI?.previewDocumentID() || id===stretchUI?.previewDocumentID() || id===colorUI?.previewDocumentID() || id===denoiseUI?.previewDocumentID() || residualUI?.isPreview(id)); }
 function refresh(followActive=false) {
   const doc=workingDocument();
   const previous=doc.id===docID;
@@ -194,6 +195,7 @@ function updateActions() {
   if(processUI) processUI.updateActions(busy);
   if(prepareUI) prepareUI.updateActions(busy);
   if(backgroundUI) backgroundUI.updateActions(busy);
+  if(detailUI) detailUI.updateActions(busy);
   if(stretchUI) stretchUI.updateActions(busy);
   if(maskUI) maskUI.updateActions(busy);
   if(colorUI) colorUI.updateActions(busy);
@@ -488,6 +490,7 @@ $('extract').addEventListener('click',()=>run(extract));
 stretchUI=require('./protected-stretch.js').setup({run,api,job,status,report,isBusy:()=>busy,onSource:doc=>{photoStages.set(doc.id,'linear');refresh();documentSnapshot=snapshot();},onApplied:(doc,nonlinear)=>{photoStages.set(doc.id,nonlinear?'developed':'linear');refresh();documentSnapshot=snapshot();}});
 prepareUI=require('./linear-preparation.js').setup({run,api,job,status,isBusy:()=>busy,onPrepared:file=>stretchUI.setLastPrepared(file),onOpened:doc=>{photoStages.set(doc.id,'linear');refresh();}});
 backgroundUI=require('./background.js').setup({run,api,job,status,report,selectedLayer,useActive,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,stage:doc=>photoStages.get(doc.id) || 'unknown',onApplied:doc=>{photoStages.set(doc.id,'developed');refresh();documentSnapshot=snapshot();}});
+detailUI=require('./sky-detail.js').setup({run,api,job,status,report,selectedLayer,isBusy:()=>busy,refresh});
 stackUI=require('./stack.js').setup({run,api,job,status,onSaved:(file,format)=>prepareUI.setLastMaster(file,format),onLayeredOpened:doc=>{photoStages.set(doc.id,'linear');refresh();documentSnapshot=snapshot();}});
 processUI=require('./star-processing.js').setup({run,api,job,status,report,selectedLayer,useActive,value,refresh,starEncoding:(doc,layer)=>starRelation(doc,layer).encoding,refreshBlendModes:()=>refreshBlendModes(workingDocument()),ensureService,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers,currentPage:()=>panelVisible?currentPage:null});
 maskUI=require('./protection-masks.js').setup({run,api,job,status,report,selectedLayer,workingDocument,starRelation,isBusy:()=>busy,isUpdatingPickers:()=>updatingPickers});
