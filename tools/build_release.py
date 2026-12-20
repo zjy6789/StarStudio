@@ -58,7 +58,7 @@ def freeze(build, entry, *, console=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--tag', default='v0.31.36-beta.1')
+    parser.add_argument('--tag', default='v0.31.37-beta.1')
     parser.add_argument('--skip-freeze', action='store_true', help='Reuse an existing frozen runtime')
     args = parser.parse_args()
     if sys.platform != 'win32':
