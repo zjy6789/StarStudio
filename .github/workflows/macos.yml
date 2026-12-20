@@ -1,0 +1,39 @@
+name: macOS compatibility
+on:
+  push:
+    branches: ['codex/macos-preview-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mac:
+    name: macOS 15 / ${{ matrix.arch }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: macos-15
+            arch: arm64
+          - image: macos-15-intel
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check architecture and install dependencies
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          python -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r requirements.txt
+          .venv/bin/python -m pip check
+      - name: Check native extensions and CLI
+        run: |
+          .venv/bin/python -c 'import rawpy, cv2, sep, astropy, numpy, scipy, skimage, tifffile, pywt, astroalign, ccdproc'
+          .venv/bin/python tools/starstudio.py doctor --json
+          .venv/bin/python tools/starstudio.py info --json
+      - name: Test image processing and bridge with synthetic fixtures
+        run: |
+          .venv/bin/python -m pytest -q --tb=short tests/test_cli*.py tests/test_workflow.py tests/test_server.py tests/test_sky_signal.py tests/test_star_natural.py tests/test_starnet_install.py tests/test_ground.py

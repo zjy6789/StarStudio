@@ -3,7 +3,9 @@ Pillow==12.3.0
 tifffile==2026.9.20
 pytest==9.1.1
 astroalign==2.6.2
-rawpy==0.27.1
+rawpy==0.27.1; sys_platform != "darwin" or platform_machine != "x86_64"
+# Last release with a CPython 3.12 wheel for Intel Macs.
+rawpy==0.25.1; sys_platform == "darwin" and platform_machine == "x86_64"
 opencv-python-headless==5.0.0.93
 sep==1.4.1
 scipy==1.18.1
