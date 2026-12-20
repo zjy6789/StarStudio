@@ -128,6 +128,24 @@ def test_cancel_generation_and_export_cleanup(tmp_path):
     assert target.read_bytes() == before
 
 
+@pytest.mark.parametrize('cancelled', [False, True])
+def test_mask_cancel_preserves_another_save_in_the_same_location(tmp_path, cancelled):
+    target = tmp_path/'mask.tif'
+    calls = []
+
+    def cancel():
+        calls.append(1)
+        if len(calls) == 2:
+            target.write_bytes(b'another save')
+            return cancelled
+        return False
+
+    with pytest.raises(InterruptedError if cancelled else ValueError):
+        save_mask(np.ones((8, 8, 1), dtype=np.float32), {}, target, cancel)
+    assert target.read_bytes() == b'another save'
+    assert list(tmp_path.iterdir()) == [target]
+
+
 def test_http_float_source_isolated_and_complete_mask_job(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.store, server.token = Store(tmp_path), "test"

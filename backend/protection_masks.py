@@ -3,11 +3,14 @@ import base64
 import io
 import json
 from pathlib import Path
+import tempfile
 
 import numpy as np
 from PIL import Image
 from scipy.ndimage import gaussian_filter, maximum_filter
 import tifffile
+
+from .linear_preparation import publish_copy
 
 
 def validate_source(image):
@@ -107,17 +110,12 @@ def save_mask(image, details, path, canceled=lambda: False):
         if canceled():
             raise InterruptedError("蒙版保存已取消")
     check()
-    created = False
-    try:
-        with output.open("xb") as stream:
-            created = True
-            metadata = {k: v for k, v in details.items() if k not in ("preview", "image")}
-            tifffile.imwrite(stream, image[..., 0], photometric="minisblack", metadata=None,
-                             compression=None, bigtiff=image.nbytes > 4_000_000_000,
-                             description=json.dumps(dict(kind="StarStudio-coverage-mask", **metadata)))
+    with tempfile.TemporaryDirectory(prefix=".starstudio-mask-", dir=output.parent) as folder:
+        staged = Path(folder)/"mask.tif"
+        metadata = {k: v for k, v in details.items() if k not in ("preview", "image")}
+        tifffile.imwrite(staged, image[..., 0], photometric="minisblack", metadata=None,
+                         compression=None, bigtiff=image.nbytes > 4_000_000_000,
+                         description=json.dumps(dict(kind="StarStudio-coverage-mask", **metadata)))
         check()
-    except Exception:
-        if created:
-            output.unlink()
-        raise
+        publish_copy(staged, output)
     return {"path": str(output.resolve()), "width": image.shape[1], "height": image.shape[0]}
