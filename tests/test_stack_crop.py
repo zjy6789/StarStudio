@@ -149,6 +149,22 @@ def test_cancel_and_commit_collision_clean_only_task_outputs(tmp_path, saved_sta
     assert not list(tmp_path.glob('.starstudio-crop-*'))
 
 
+def test_crop_rollback_preserves_an_external_edit(tmp_path, saved_stack, monkeypatch):
+    output = tmp_path/'crop.tif'
+    rename = Path.rename
+
+    def edit_then_fail(path, target):
+        if target == output.with_suffix('.tif.json'):
+            output.write_bytes(b'edited by another task')
+            raise OSError('report failed')
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, 'rename', edit_then_fail)
+    with pytest.raises(OSError, match='report failed'):
+        crop_stack(payload(saved_stack, output), lambda _: None)
+    assert output.read_bytes() == b'edited by another task'
+
+
 def test_late_cancel_and_source_change_do_not_commit_partial_crops(tmp_path, saved_stack, monkeypatch):
     from backend import stack_crop
     output = tmp_path/'late.tif'

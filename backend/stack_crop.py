@@ -11,6 +11,7 @@ from PIL import Image
 import tifffile
 
 from .stack_io import linear_profile
+from .stack_layers import publish_stack_files
 from .stack_quality import coverage_report, file_sha256
 
 
@@ -133,19 +134,7 @@ def crop_stack(request, progress, canceled=lambda: False):
         result['seconds'] = round(time.monotonic()-started,2)
         stage_record = stage.with_suffix(stage.suffix+'.json')
         stage_record.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
-        committed = []
-        try:
-            for staged,target in [(stage,output),(stage_record,destination_record)]:
-                check()
-                if target.exists() or target.is_symlink():
-                    raise ValueError('裁剪目标已存在，本次未覆盖。')
-                staged.rename(target)
-                committed.append(target)
-            check()
-        except BaseException:
-            for path in reversed(committed):
-                path.unlink()
-            raise
+        publish_stack_files({output:stage, destination_record:stage_record}, check)
     result['recordSHA256'] = file_sha256(destination_record)
     progress(1)
     return result

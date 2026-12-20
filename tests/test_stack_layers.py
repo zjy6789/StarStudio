@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import time
 
 import cv2
@@ -101,7 +102,7 @@ def test_existing_reference_output_is_rejected_before_processing(tmp_path, seque
     assert protected.read_bytes() == b'other user data' and not output.exists()
 
 
-@pytest.mark.parametrize('failure', ['write', 'cancel_write', 'cancel_commit', 'collision', 'rename'])
+@pytest.mark.parametrize('failure', ['write', 'cancel_write', 'cancel_commit', 'collision', 'rename', 'replaced', 'moved'])
 def test_layer_save_failure_preserves_other_files_and_removes_own_partial_outputs(tmp_path, monkeypatch, failure):
     from backend import stack_layers
     targets = stack_layers.layer_targets(tmp_path/'master.dng', 'dng')
@@ -126,6 +127,15 @@ def test_layer_save_failure_preserves_other_files_and_removes_own_partial_output
         if Path(destination) == targets['sky'] and failure == 'rename':
             raise OSError('rename failed')
         result = rename(path, destination)
+        if failure == 'replaced' and destination == targets['sky']:
+            replacement = tmp_path/'new.tif'
+            replacement.write_bytes(b'X'*targets['master'].stat().st_size)
+            shutil.copystat(targets['master'], replacement)
+            replacement.replace(targets['master'])
+            cancelled = True
+        if failure == 'moved' and destination == targets['sky']:
+            destination.replace(tmp_path/'moved.tif')
+            cancelled = True
         if failure == 'cancel_commit':
             cancelled = True
         return result
@@ -134,13 +144,17 @@ def test_layer_save_failure_preserves_other_files_and_removes_own_partial_output
             raise ValueError('已取消')
     monkeypatch.setattr(stack_layers, 'write_result', writing)
     monkeypatch.setattr(Path, 'rename', renaming)
-    with pytest.raises((ValueError, OSError)):
+    with pytest.raises((ValueError, OSError)) as error:
         stack_layers.save_layers(targets, image, image, {'space': 'prophoto'}, 'dng',
                                  {'calibration': None, 'reference': 'middle.raw'}, time.monotonic(), check)
+    if failure == 'moved':
+        assert '已取消' in str(error.value) and (tmp_path/'moved.tif').is_file()
     assert preserved.read_bytes() == b'keep'
     for path in set(targets.values()):
         if failure == 'collision' and path == targets['reference']:
             assert path.read_bytes() == b'new external file'
+        elif failure == 'replaced' and path == targets['master']:
+            assert path.read_bytes().startswith(b'XXXX')
         else:
             assert not path.exists()
     assert not list(tmp_path.glob('.starstudio-layers-*'))

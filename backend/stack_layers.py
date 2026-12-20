@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import time
 
+from .linear_preparation import fingerprint
 from .stack_io import write_result
 from .stack_quality import file_sha256
 
@@ -25,20 +26,26 @@ def layer_targets(output, format, multi=False):
     return targets
 
 
-def _publish(staged, check):
+def publish_stack_files(staged, check):
     committed = []
     try:
         for path, source in staged.items():
             check()
             if path.exists() or path.is_symlink():
                 raise ValueError(f'输出文件已存在：{path}；本次未覆盖。')
-            # Same-volume rename does not replace an existing file on Windows.
+            # Record our file before exposing its name to other applications.
+            revision = fingerprint(source)
             source.rename(path)
-            committed.append(path)
+            committed.append((path, revision))
         check()
     except BaseException:
-        for path in reversed(committed):
-            path.unlink()
+        for path, revision in reversed(committed):
+            try:
+                if not path.is_symlink() and fingerprint(path) == revision:
+                    path.unlink()
+            except OSError:
+                # A moved or unavailable file must not prevent cleanup of the others.
+                continue
         raise
 
 
@@ -74,7 +81,7 @@ def save_single(output, photoshop_output, image, meta, format, summary, started,
         summary.update(encoding=encoding, photoshopOutput=str(photoshop_output), seconds=round(time.monotonic()-started, 2))
         staged[record] = work/record.name
         staged[record].write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
-        _publish(staged, check)
+        publish_stack_files(staged, check)
 
 
 def save_layers(targets, image, reference, meta, format, summary, started, check, ground=None, *, siril=False):
@@ -105,5 +112,5 @@ def save_layers(targets, image, reference, meta, format, summary, started, check
             summary['layers'].update(referenceSource=ground['reference'], referenceFrames=ground['frames'],
                                      referenceResampled=ground['resampledFrames'] > 0)
         (work/targets['record'].name).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
-        _publish(staged, check)
+        publish_stack_files(staged, check)
     return summary
