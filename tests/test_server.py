@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 import socket
 import subprocess
@@ -1176,7 +1177,8 @@ def test_drag_can_release_a_deferred_frame_without_starting_a_second_job(tmp_pat
             if action in ('unavailable', 'early'):
                 assert not waits
             else:
-                assert len(waits) == 1 and 0 < waits[0] <= .245
+                # Adding .245 to the clock then subtracting it can round up by one clock ULP.
+                assert len(waits) == 1 and 0 < waits[0] <= .245 + math.ulp(time.monotonic())
             if action in ('delete', 'cancel'):
                 assert end['state'] == 'canceled' and not work
             else:
