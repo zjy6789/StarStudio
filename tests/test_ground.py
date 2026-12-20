@@ -30,6 +30,47 @@ def ground(tmp_path, paths, **options):
                       output=str(tmp_path/'地景.tif'), **options), tmp_path, lambda _: None, lambda _: None)
 
 
+def test_fixed_tripod_releases_each_input_before_the_next_decode(tmp_path, monkeypatch):
+    import weakref
+    from backend import stacking
+
+    paths = frames(tmp_path)
+    read = stacking.read_frame
+    previous = []
+
+    def track(path):
+        assert not previous or previous[-1]() is None
+        pixels, meta = read(path)
+        previous.append(weakref.ref(pixels))
+        return pixels, meta
+
+    monkeypatch.setattr(stacking, 'read_frame', track)
+    ground(tmp_path, paths)
+    assert len(previous) == len(paths)
+
+
+def test_save_does_not_hold_finished_accumulator_or_unused_reference(tmp_path, monkeypatch):
+    from backend import stacking
+
+    paths = frames(tmp_path)
+    save, allocate = stacking.save_single, np.lib.format.open_memmap
+    scratch = []
+
+    def track(path, *args, **kwargs):
+        array = allocate(path, *args, **kwargs)
+        if Path(path).name in ('reference.npy', 'accumulator.npy'):
+            scratch.append(array._mmap)
+        return array
+
+    def verify(*args, **kwargs):
+        assert all(mapping.closed for mapping in scratch)
+        return save(*args, **kwargs)
+
+    monkeypatch.setattr(np.lib.format, 'open_memmap', track)
+    monkeypatch.setattr(stacking, 'save_single', verify)
+    ground(tmp_path, paths)
+
+
 def test_ground_combines_mixed_storage_orientations_in_display_coordinates(tmp_path):
     view = np.arange(80*52*3,dtype='f4').reshape(80,52,3)/8192
     paths = [tmp_path/'one.tif', tmp_path/'two.tif']

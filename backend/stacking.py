@@ -293,9 +293,11 @@ def _stack_one(request, scratch, progress, message, cancelled, *, photoshop=True
         targets = [] if ground else moving_points(catalogs[reference_index],fixed)
         if not ground and len(targets) < 6:
             raise FrameAlignmentError(files[reference_index],'基准帧有效星点不足，请调整蒙版或检查照片。',records)
-        reference_map = np.lib.format.open_memmap(work/'reference.npy',mode='w+',dtype='<f4',shape=shape)
-        reference_map[:] = reference
+        # Map the reference for reading only. A writable full-frame mapping
+        # would stay resident while decoding the frames before the midpoint.
+        np.save(work/'reference.npy',reference,allow_pickle=False)
         del reference
+        reference_map = np.load(work/'reference.npy',mmap_mode='r')
         accumulator = None
         if mode not in {'median','sigma'}:
             accumulator = np.lib.format.open_memmap(work/'accumulator.npy',mode='w+',dtype='<f8' if mode == 'mean' else '<f4',shape=shape)
@@ -345,11 +347,16 @@ def _stack_one(request, scratch, progress, message, cancelled, *, photoshop=True
                         operation = np.maximum if mode == 'maximum' else np.minimum
                         destination = accumulator[y:y+len(block)]
                         operation(destination,block,out=destination,where=valid[...,None])
+                        del destination
                     progress(.15+.65*(i+(y+len(block))/h)/len(files))
+                    del block, valid  # An identity transform returns a view of the whole frame.
                 if aligned is not None:
                     aligned.flush()
                     aligned._mmap.close()
                 del image
+                if i == reference_index and (not layered or paired is not None):
+                    reference_map._mmap.close()
+                    reference_map = None
             result = np.lib.format.open_memmap(work/'result.npy',mode='w+',dtype='<f4',shape=shape)
             try:
                 message('生成浮点堆栈结果…')
@@ -369,11 +376,15 @@ def _stack_one(request, scratch, progress, message, cancelled, *, photoshop=True
                         with warnings.catch_warnings():
                             warnings.simplefilter('ignore',RuntimeWarning)
                             result[y:y+rows] = reduce_tile(data,mode)
+                        del data
                     elif mode == 'mean':
                         result[y:y+rows] = accumulator[y:y+rows]/count[y:y+rows,...,None]
                     else:
                         result[y:y+rows] = accumulator[y:y+rows]
                     progress(.8+.1*(y+rows)/h)
+                if accumulator is not None:
+                    accumulator._mmap.close()
+                    accumulator = None
                 message('保存堆栈结果…')
                 check()
                 if any(fingerprint(p) != version for p,version in versions.items()):
