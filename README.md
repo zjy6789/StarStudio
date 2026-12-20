@@ -4,7 +4,7 @@
 
 在 Photoshop 原生画布上处理星野照片。从多帧 RAW 堆栈到星点加工，再到银河、发射星云和气辉增强，每一步都可以单独使用。照片在本机处理，也可以通过命令行和 Agent 批量生成候选结果。
 
-**[下载 Windows x64 版 0.31.38](https://github.com/zjy6789/StarStudio/releases/download/v0.31.38-beta.1/StarStudio-0.31.38-RC52-Windows-x64.zip)** · [可选的 Agent 技能](https://github.com/zjy6789/StarStudio/releases/download/v0.31.38-beta.1/StarStudio-Agent-Skill-dd2f11c.zip) · [发布说明与 SHA-256](https://github.com/zjy6789/StarStudio/releases/tag/v0.31.38-beta.1) · [报告问题](https://github.com/zjy6789/StarStudio/issues)
+**[下载 Windows 1.0.0 正式版安装器](https://github.com/zjy6789/StarStudio/releases/download/v1.0.0/StarStudio-1.0.0-Windows-x64-Setup.exe)** · [Windows x64 便携包](https://github.com/zjy6789/StarStudio/releases/download/v1.0.0/StarStudio-1.0.0-Windows-x64.zip) · [Agent 技能](https://github.com/zjy6789/StarStudio/releases/download/v1.0.0/StarStudio-1.0.0-Agent-Skill.zip) · [发布说明与 SHA-256](https://github.com/zjy6789/StarStudio/releases/tag/v1.0.0) · [报告问题](https://github.com/zjy6789/StarStudio/issues)
 
 **[下载 macOS 源码预览版](https://github.com/zjy6789/StarStudio/releases/download/v0.31.38-macos-preview.1/StarStudio-0.31.38-macOS-source-preview.1.zip)** · [Mac 准备步骤](docs/MACOS.md) · [Mac 发布说明与 SHA-256](https://github.com/zjy6789/StarStudio/releases/tag/v0.31.38-macos-preview.1)
 
@@ -12,14 +12,13 @@ Mac 需 Python 3.12。在解压目录中运行 `/bin/sh setup-macos.sh`。Apple 
 
 ## 在 Windows 版 Photoshop 中开始
 
-本次 Beta 保留 RC52 的独立面板和后台。适用于 Windows 10 / 11 x64、Photoshop 2024（25.0）或更高版本。安装面板需要 Adobe Creative Cloud 桌面应用，请先启动过一次 Photoshop。无需自行安装 Python。大批量 RAW 建议 32 GB 内存并预留 SSD 缓存空间。
+适用于 Windows 10 / 11 x64、Photoshop 2024（25.0）或更高版本。安装需要 Adobe Creative Cloud 桌面应用，请先启动过一次 Photoshop。无需自行安装 Python。大批量 RAW 建议 32 GB 内存并预留 SSD 缓存空间。
 
-1. 升级试用版时，先完成工作，关闭旧试用面板，等约两分钟让后台退出。试用版共用本机端口 18765，可与旧日用版分开使用。
-2. 下载上方 **Windows x64 ZIP**，整个解压到固定、可写的新文件夹。请一直保留这个目录，面板从这里启动后台。GitHub 自动附带的 Source code 不含运行环境。
-3. 双击 `安装试用面板.cmd`，核对版本与路径后输入 `Y` 确认。只生成本机 CCX 可用 `准备面板.cmd`。连接信息在本机生成，请勿分享生成的 CCX 或 `bridge.json`。
-4. 在 **增效工具 → Star Studio 试用版** 打开面板。首次启动按 Adobe 提示确认本机启动器。顶栏应显示 **面板与后台 0.31.38**。如果还是旧版，先保存工作再正常重启 Photoshop。
+1. 保存工作并退出 Photoshop，等旧后台空闲退出。正式版沿用 **Star Studio** 日用入口，会升级 0.5.1 等旧版。试用面板使用独立身份。
+2. 下载上方安装器，在发布页核对 SHA-256。安装器未签名。双击后确认安装到 `%LOCALAPPDATA%\StarStudio\1.0.0`。请保留此目录。
+3. 在 **增效工具 → Star Studio** 打开面板。首次启动按 Adobe 提示核对本机启动器。连接后顶栏应显示 **面板与后台 1.0.0**。后台随面板按需启动，空闲后退出。
 
-后台随面板按需启动，空闲后退出。请先在照片副本上试用，确认结果后自行保存工程。详见 [试用、排障与命令行说明](docs/CANDIDATE.md)。
+也可下载便携包，完整解压到固定目录，运行 `安装面板.cmd`。两种安装方式选一种。仅使用 CLI 或 Agent 可以直接运行便携包。请勿分享本机生成的 CCX 和 `bridge.json`。详见[安装、升级和使用指南](docs/WINDOWS.md)。
 
 ## 一张星野照片的处理顺序
 
@@ -41,7 +40,7 @@ Mac 需 Python 3.12。在解压目录中运行 `/bin/sh setup-macos.sh`。Apple 
 
 ## 用命令行或 Agent 处理
 
-只做文件处理可以跳过面板安装。打开解压目录中的 PowerShell，先查询能力，再对自己的输入运行预检。
+只做文件处理可以跳过面板安装。在安装目录或解压目录打开 PowerShell，先查询能力，再对自己的输入运行预检。
 
 ```powershell
 .\starstudio.cmd info --parameters --json
@@ -67,7 +66,7 @@ py -3.12 -m venv .venv
 $tests = Get-ChildItem tests -Filter 'test_*.js' -File | ForEach-Object { $_.FullName }
 node --test $tests
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt "Cython>=3,<4" setuptools
-.\.venv\Scripts\python.exe -m tools.build_candidate --number 52 --optimized-sep
+.\.venv\Scripts\python.exe -m tools.build_release --tag v1.0.0
 ```
 
 构建输出到 `dist/`，不会自动安装到 Photoshop。面板、后台与独立 CLI 共享算法。版本变更见 [更新记录](CHANGELOG.md)。

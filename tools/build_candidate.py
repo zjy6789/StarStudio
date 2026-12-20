@@ -1,4 +1,4 @@
-"""Build a portable, side-by-side candidate. Does not contact or install into PS."""
+"""Build a portable stable or isolated Windows package. Never installs into PS."""
 import argparse
 import base64
 from hashlib import sha256
@@ -17,7 +17,9 @@ from tools.build_release import (ROOT, BUILD, DIST, archive, compile_cs, freeze,
 from tools.candidate_entry import PANEL_ID, PANEL_NAME, PORT, panel_digest
 
 
-def panel(dest, qa=None):
+def panel(dest, qa=None, *, stable=False):
+    if stable and qa is not None:
+        raise ValueError('正式版不能共用测试版身份。')
     dest.mkdir()
     tracked = subprocess.check_output(['git', 'ls-files', 'plugin'], cwd=ROOT, text=True).splitlines()
     for file in tracked:
@@ -25,6 +27,10 @@ def panel(dest, qa=None):
             shutil.copy2(ROOT/file, dest/Path(file).name)
     manifest = dest/'manifest.json'
     spec = json.loads(manifest.read_text(encoding='utf8'))
+    if stable:
+        if spec['id'] != 'local.astro.starlayers' or spec['name'] != 'Star Studio':
+            raise ValueError('正式版插件身份不匹配。')
+        return spec['version']
     spec.update(id=f'local.astro.starstudioqa{qa}' if qa else PANEL_ID,
                 name=f'Star Studio QA {qa}' if qa else PANEL_NAME)
     spec['entrypoints'][0].update(id=f'starStudioQA{qa}' if qa else 'starStudioCandidate', label={'default': spec['name']})
@@ -90,13 +96,17 @@ def optimized_sep(stage):
     index.write_text(json.dumps(components, indent=2), encoding='utf8')
 
 
-def build_runtime(build, plugin, reuse, qa=None):
+def build_runtime(build, plugin, reuse, qa=None, *, stable=False):
     entry = build/'candidate_entry.py'
     template = (ROOT/'tools/candidate_entry.py').read_text(encoding='utf8')
     stamp = "EXPECTED_PANEL = ''"
     if template.count(stamp) != 1:
         raise ValueError('请核对试用后台的面板检查。')
     source = template.replace(stamp, "EXPECTED_PANEL = '"+panel_digest(plugin)+"'")
+    if stable:
+        if qa is not None or source.count('STABLE = False') != 1:
+            raise ValueError('请核对正式版身份。')
+        source = source.replace('STABLE = False', 'STABLE = True')
     if qa:
         if source.count('QA_NUMBER = None') != 1:
             raise ValueError('请核对独立验收版身份。')
@@ -117,27 +127,32 @@ def build_runtime(build, plugin, reuse, qa=None):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--number', type=int, required=True)
+    channel = p.add_mutually_exclusive_group(required=True)
+    channel.add_argument('--number', type=int)
+    channel.add_argument('--stable', action='store_true', help='Build the daily Star Studio panel on port 8765')
     p.add_argument('--qa', action='store_true', help='Build a uniquely named QA panel on port 18766')
     p.add_argument('--skip-freeze', action='store_true')
     p.add_argument('--optimized-sep', action='store_true', help='Build SEP with bounded allocation growth (MSVC and Cython)')
     p.add_argument('--sources', type=Path, help='Reuse a matching third-party source archive')
     args = p.parse_args()
-    if sys.platform != 'win32' or sys.prefix == sys.base_prefix or args.number < 1:
-        p.error('请在项目独立 Windows 环境指定正数候选序号。')
+    if sys.platform != 'win32' or sys.prefix == sys.base_prefix:
+        p.error('请在项目独立 Windows 环境中打包。')
+    if (args.stable and args.qa) or (args.number is not None and args.number < 1):
+        p.error('正式版、候选版和 QA 版须分开构建，候选序号须为正数。')
     qa = args.number if args.qa else None
-    build = BUILD/('candidate-qa' if qa else 'candidate')
+    build = BUILD/('stable' if args.stable else 'candidate-qa' if qa else 'candidate')
     build.mkdir(parents=True, exist_ok=True)
     DIST.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=build) as temp:
         stage = Path(temp)
-        version = panel(stage/'plugin', qa)
-        name = f'StarStudio-{version}-{"QA" if qa else "RC"}{args.number}-Windows-x64'
+        version = panel(stage/'plugin', qa, stable=args.stable)
+        label = '' if args.stable else f'-{"QA" if qa else "RC"}{args.number}'
+        name = f'StarStudio-{version}{label}-Windows-x64'
         dest = DIST/name
         packed = DIST/(name+'.zip')
         if dest.exists() or packed.exists():
-            raise FileExistsError('请使用新的候选序号。')
-        build_runtime(build, stage/'plugin', args.skip_freeze, qa)
+            raise FileExistsError('同名版本已经存在，请先核对输出目录。')
+        build_runtime(build, stage/'plugin', args.skip_freeze, qa, stable=args.stable)
         for folder in ('tools', 'artifacts', 'licenses', 'backend'):
             (stage/folder).mkdir()
         for file in ('LICENSE', 'THIRD_PARTY.md', 'backend/star_processing.py',
@@ -150,7 +165,10 @@ def main():
         licenses(stage, args.sources)
         if args.optimized_sep:
             optimized_sep(stage)
-        (stage/'使用说明.md').write_text(candidate_guide(version, qa), encoding='utf8')
+        if args.stable:
+            shutil.copy2(ROOT/'docs/WINDOWS.md', stage/'使用说明.md')
+        else:
+            (stage/'使用说明.md').write_text(candidate_guide(version, qa), encoding='utf8')
         for guide in ('AGENT_GUIDE.md', 'CLI_REFERENCE.md', 'WORKFLOW_SCHEMA.md'):
             shutil.copy2(ROOT/'docs'/guide, stage/guide)
         (stage/'examples/workflows').mkdir(parents=True)
@@ -160,7 +178,8 @@ def main():
             '@echo off\nchcp 65001 >nul\nif "%~1"=="" (\n"%~dp0runtime\\StarStudioBridge.exe" --help\n) else (\n'
             '"%~dp0runtime\\StarStudioBridge.exe" %*\n)\nexit /b %errorlevel%\n', encoding='ascii')
         (stage/'准备面板.cmd').write_text(cli+'--prepare\npause\n', encoding='ascii')
-        (stage/'安装试用面板.cmd').write_text(
+        installer = '安装面板.cmd' if args.stable else '安装试用面板.cmd'
+        (stage/installer).write_text(
             cli+'--setup-panel\nset "rc=%errorlevel%"\npause\nexit /b %rc%\n', encoding='ascii')
         head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
         (stage/'BUILD.txt').write_text(name+'\n'+head+'\n', encoding='ascii')

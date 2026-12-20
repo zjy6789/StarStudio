@@ -1,6 +1,6 @@
 # Star Studio · macOS 源码预览版
 
-**适合想在 Mac 上先用命令行处理照片，或协助验证 Photoshop 面板的用户。** 本版复用 Windows 0.31.38 的图像算法和 UXP 界面。下载内容为源码，首次准备需联网下载 Python 依赖。未包含已公证的 Mac 安装器、StarNet 模型或 Photoshop。
+**适合想在 Mac 上先用命令行处理照片，或协助验证 Photoshop 面板的用户。** 已发布的 Mac 源码预览版基于 0.31.38。Windows 1.0.0 使用相同的图像算法。直接从主分支构建时，面板版本跟随源码清单，Mac 仍按预览版验证。下载内容为源码，首次准备需联网下载 Python 依赖。未包含已公证的 Mac 安装器、StarNet 模型或 Photoshop。
 
 ## 准备
 

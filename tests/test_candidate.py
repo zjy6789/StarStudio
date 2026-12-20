@@ -20,6 +20,53 @@ def test_guide_identifies_the_expected_live_version_before_a_trial_upgrade(qa, n
     assert '两个版本是否一致' not in text
 
 
+def test_stable_installs_as_daily_panel_and_refuses_trial_identity(tmp_path, monkeypatch):
+    daily = tmp_path/'plugin'
+    version = panel(daily, stable=True)
+    guide = (build_candidate.ROOT/'docs/WINDOWS.md').read_text(encoding='utf8')
+    assert f'面板与后台 {version}' in guide
+    assert f'StarStudio-{version}-Windows-x64-Setup.exe' in guide
+    manifest = json.loads((daily/'manifest.json').read_bytes())
+    assert manifest['id'] == 'local.astro.starlayers'
+    assert manifest['name'] == manifest['entrypoints'][0]['label']['default'] == 'Star Studio'
+    assert manifest['entrypoints'][0]['id'] == 'starLayers'
+    assert not (daily/'bridge.json').exists()
+    frozen = {}
+    def freeze(folder, entry, console):
+        assert console
+        exec(compile(entry.read_text(encoding='utf8'), str(entry), 'exec'), frozen)
+    monkeypatch.setattr(build_candidate, 'freeze', freeze)
+    build_candidate.build_runtime(tmp_path, daily, False, stable=True)
+    assert frozen['PANEL_ID'] == manifest['id'] != PANEL_ID
+    assert frozen['PANEL_NAME'] == 'Star Studio'
+    assert frozen['URL'] == 'http://127.0.0.1:8765' != URL
+    assert frozen['MUTEX'] == 'Local\\AstroStarLayersBridge'
+    assert frozen['CCX'] == 'StarStudio.ccx'
+    assert frozen['INSTALLER'] == '安装面板.cmd'
+    assert frozen['panel_version'](tmp_path) == version
+    with pytest.raises(ValueError, match='身份'):
+        prepare(tmp_path)
+    with pytest.raises(ValueError, match='正式版'):
+        panel(tmp_path/'mixed', qa=33, stable=True)
+    with pytest.raises(ValueError, match='--skip-freeze'):
+        build_candidate.build_runtime(tmp_path, daily, True)
+    for path in ('tools/StarStudioLauncher.exe', 'runtime/StarStudioBridge.exe'):
+        file = tmp_path/path
+        file.parent.mkdir()
+        file.touch()
+    frozen['prepare'](tmp_path)
+    with zipfile.ZipFile(tmp_path/frozen['CCX']) as z:
+        assert json.loads(z.read('manifest.json')) == manifest
+        config = json.loads(z.read('bridge.json'))
+        assert config['url'] == frozen['URL'] and len(config['token']) == 64
+        assert frozen['URL'] in z.read('main.js').decode()
+        assert all(z.read(p.name) == p.read_bytes() for p in daily.iterdir())
+    assert not (tmp_path/CCX).exists()
+    (daily/'main.js').write_bytes(b'wrong panel')
+    with pytest.raises(ValueError, match='不匹配'):
+        frozen['prepare'](tmp_path)
+
+
 def test_prepare_is_side_by_side_and_does_not_emit_a_daily_config(tmp_path):
     directory = tmp_path/'plugin'
     version = panel(directory)

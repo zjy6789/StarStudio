@@ -1,12 +1,12 @@
 # Star Studio 离线调用指南
 
-面向 Windows 项目源码和独立试用包。可用能力以当前版本的 info 为准。离线处理不需要打开 Photoshop、登录、令牌或启动后台。
+面向 Windows 项目源码和独立 Windows 包。可用能力以当前版本的 info 为准。离线处理不需要打开 Photoshop、登录、令牌或启动后台。
 
-**只给素材位置和风格要求时**，可用源码目录 `skills/starstudio-sky/SKILL.md` 或另发的 Star Studio Agent 技能包。它复用此处的 CLI，并提供 PSD 图层检查、分层候选和 Photoshop 副本操作示例。独立试用包里的命令不依赖技能。先保留一份未调冷、未去绿的中性显影给气辉，检查 `signal.coverage` 和左右天空的实际差分。没有信号时先排查底图和保护蒙版。
+**只给素材位置和风格要求时**，可用源码目录 `skills/starstudio-sky/SKILL.md` 或另发的 Star Studio Agent 技能包。它复用此处的 CLI，并提供 PSD 图层检查、分层候选和 Photoshop 副本操作示例。独立 Windows 包里的命令不依赖技能。先保留一份未调冷、未去绿的中性显影给气辉，检查 `signal.coverage` 和左右天空的实际差分。没有信号时先排查底图和保护蒙版。
 
 ## 首次使用
 
-**独立试用包**直接在解压根目录使用 `.\starstudio.cmd`，无需 Python。**仅源码开发**使用项目独立的 Python 3.12 x64 环境。已有 .venv 时先运行 doctor，缺少环境才按源码根目录 README.md 创建。
+**独立 Windows 包**直接在安装目录或解压根目录使用 `.\starstudio.cmd`，无需 Python。**仅源码开发**使用项目独立的 Python 3.12 x64 环境。已有 .venv 时先运行 doctor，缺少环境才按源码根目录 README.md 创建。
 
 ~~~powershell
 .\starstudio.cmd info --parameters --json
@@ -72,7 +72,7 @@ version-comparison.tif 上排是基准、下排是新结果，每列同一强度
 ## 自动化边界
 
 - stdout 只解析 --json 的单个对象。进度在 stderr。PowerShell 的 $LASTEXITCODE 非零或 ok 为 false 时停止下游操作。详见 [命令、参数与错误](CLI_REFERENCE.md)。
-- 试用包使用 starstudio.cmd。仅在源码目录可用 .venv\Scripts\python.exe 和 tools\starstudio.py。将路径作为独立参数传递，避免把用户文件名拼入可执行的命令文本。
+- Windows 包使用 starstudio.cmd。仅在源码目录可用 .venv\Scripts\python.exe 和 tools\starstudio.py。将路径作为独立参数传递，避免把用户文件名拼入可执行的命令文本。
 - 不请求外部服务，不覆盖输入，不开启 Photoshop，不发送按键。执行中可用 Ctrl+C。中断、参数错误或空间不足后先检查报告和输出目录，再决定是否重试。强行结束进程后可能残留临时目录，先确认来源和没有运行中的任务。
 - 只有已显影的 RGB16 照片时，先用 separate 和用户指定的 [StarNet CLI](https://starnetastro.com/cli-tools/) 做 --dry-run。核对版本与许可后再运行。新版需要用户已确认的许可文件指纹，不可替用户同意。用输出目录中的 workflow.json 接续 run，保留原始分离文件。
 - 当前没有 ps 指令、工程写回、常驻任务、远程取消或中途断点续跑。需要 Photoshop 验证的画布性能、混合与撤销独立记录在源码的 docs/P0_NATIVE_PREVIEW.md。

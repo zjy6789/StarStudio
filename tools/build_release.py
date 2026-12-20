@@ -27,7 +27,7 @@ def compiler():
 
 
 def compile_cs(source, output, extra=()):
-    subprocess.run([str(compiler()), '/nologo', '/target:winexe', f'/out:{output}',
+    subprocess.run([str(compiler()), '/nologo', '/codepage:65001', '/target:winexe', f'/out:{output}',
                     *extra, str(ROOT / 'tools' / source)], check=True)
 
 
@@ -58,41 +58,37 @@ def freeze(build, entry, *, console=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--tag', default='v0.31.38-beta.1')
-    parser.add_argument('--skip-freeze', action='store_true', help='Reuse an existing frozen runtime')
+    version = json.loads((ROOT / 'plugin/manifest.json').read_bytes())['version']
+    parser.add_argument('--tag', default='v'+version)
+    parser.add_argument('--skip-freeze', action='store_true')
+    parser.add_argument('--sources', type=Path, help='Use a previously verified third-party source archive')
     args = parser.parse_args()
-    if sys.platform != 'win32':
-        parser.error('Build the Windows release on Windows x64 with Python 3.12.')
-    version = json.loads((ROOT / 'plugin/manifest.json').read_text(encoding='utf-8'))['version']
-    if not args.tag.startswith('v' + version):
-        parser.error('Release tag must match plugin manifest version.')
-    DIST.mkdir(exist_ok=True)
-    BUILD.mkdir(exist_ok=True)
-    if not args.skip_freeze:
-        freeze(BUILD, 'bridge_entry.py')
-    stage = BUILD / ('StarStudio-' + args.tag[1:])
-    if stage.exists():
-        # The only recursive removal is this known staging directory under build/.
-        if stage.resolve().parent != BUILD.resolve():
-            raise ValueError('Unsafe staging path')
-        shutil.rmtree(stage)
-    stage.mkdir()
-    shutil.copytree(BUILD / 'frozen/StarStudioBridge', stage / 'runtime')
-    shutil.copytree(ROOT / 'plugin', stage / 'plugin', ignore=shutil.ignore_patterns('bridge.json'))
-    for folder in ('tools', 'artifacts', 'engines', 'licenses', 'vendor'):
-        (stage / folder).mkdir(parents=True, exist_ok=True)
-    (stage / 'artifacts/README.txt').write_text('Local logs and temporary image data. No autostart.\n')
-    shutil.copytree(ROOT / 'docs', stage / 'docs')
-    for name in ('LICENSE', 'README.md', 'THIRD_PARTY.md', 'VALIDATION.md', 'CHANGELOG.md'):
-        shutil.copy2(ROOT / name, stage / name)
-    shutil.copy2(ROOT / 'engines/README.md', stage / 'engines/README.md')
-    for name in ('KINOBLOOM-LICENSE.txt', 'COLOUR-DEMOSAICING-LICENSE.txt', 'siril-ght.c', 'stack-camera-calibrations.json'):
-        shutil.copy2(ROOT / 'vendor' / name, stage / 'vendor' / name)
-    compile_cs('BridgeLauncher.cs', stage / 'tools/StarStudioLauncher.exe')
-    components = runtime_licenses(stage)
-    sources = DIST / ('StarStudio-' + args.tag[1:] + '-third-party-sources.zip')
-    source_index = third_party_sources(sources)
-    finish_release(stage, args, components, sources, source_index)
+    if args.tag != 'v'+version or sys.platform != 'win32' or sys.prefix == sys.base_prefix:
+        parser.error('Build the matching stable version in a Windows x64 virtual environment.')
+    command = [sys.executable, '-m', 'tools.build_candidate', '--stable', '--optimized-sep']
+    if args.sources:
+        command.extend(['--sources', str(args.sources.resolve())])
+    if args.skip_freeze:
+        command.append('--skip-freeze')
+    name = f'StarStudio-{version}-Windows-x64'
+    setup = DIST/(name+'-Setup.exe')
+    if setup.exists():
+        raise FileExistsError(setup)
+    subprocess.run(command, cwd=ROOT, check=True)
+    # Embed the exact same tested ZIP, including CLI entry, pinned panel, source
+    # notices, metadata and optimized SEP. No local bridge.json is distributable.
+    payload = DIST/(name+'.zip')
+    with zipfile.ZipFile(payload) as package:
+        manifest = json.loads(package.read('plugin/manifest.json'))
+        if (manifest['id'] != 'local.astro.starlayers' or manifest['version'] != version or
+                any(f.endswith(('bridge.json', '.ccx')) for f in package.namelist())):
+            raise ValueError('Unexpected Windows payload')
+        sources = DIST/f'StarStudio-{version}-third-party-sources.zip'
+        sources.write_bytes(package.read('licenses/third-party-sources.zip'))
+    compile_cs('Setup.cs', setup, ['/reference:System.IO.Compression.dll',
+               '/reference:System.IO.Compression.FileSystem.dll', '/reference:System.Web.Extensions.dll',
+               '/reference:System.Windows.Forms.dll', f'/resource:{payload},payload.zip'])
+    print(f'Built {setup.name} and {payload.name} for {args.tag}.')
 
 
 def runtime_licenses(stage):
@@ -156,27 +152,6 @@ def third_party_sources(sources):
         source_index.append({'file': f'LibRaw-{libraw_version}.tar.gz', 'url': url, 'sha256': hashlib.sha256(data).hexdigest()})
         z.writestr('sources.json', json.dumps(source_index, indent=2))
     return source_index
-
-
-def finish_release(stage, args, components, sources, source_index):
-    (stage / 'licenses/components.json').write_text(json.dumps(components, indent=2), encoding='utf-8')
-    (stage / 'licenses/sources.json').write_text(json.dumps(source_index, indent=2), encoding='utf-8')
-    (stage / 'licenses/README.txt').write_text(
-        'Star Studio source and build scripts: https://github.com/zjy6789/StarStudio\n'
-        'Corresponding LGPL sources: the third-party-sources.zip asset on the same release.\n'
-        'rawpy/LibRaw and SEP can be modified/rebuilt; use the documented source setup\n'
-        'or rebuild this runtime. No license prevents debugging these modifications.\n'
-        'Other dependency versions and upstream download pages: components.json.\n', encoding='utf-8')
-    payload = BUILD / 'payload.zip'
-    archive(stage, payload)
-    setup = DIST / ('StarStudio-' + args.tag[1:] + '-Windows-x64-Setup.exe')
-    compile_cs('Setup.cs', setup, ['/reference:System.IO.Compression.dll',
-               '/reference:System.IO.Compression.FileSystem.dll', '/reference:System.Web.Extensions.dll',
-               '/reference:System.Windows.Forms.dll', f'/resource:{payload},payload.zip'])
-    checksums = DIST / 'SHA256SUMS.txt'
-    assets = [setup, sources]
-    checksums.write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + '\n' for p in assets), encoding='utf-8')
-    print(json.dumps({'tag': args.tag, 'assets': [{'name': p.name, 'bytes': p.stat().st_size} for p in assets]}, indent=2))
 
 
 if __name__ == '__main__':

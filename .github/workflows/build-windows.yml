@@ -1,9 +1,13 @@
-name: Build portable Windows package
+name: Build Windows package
 on:
   workflow_dispatch:
     inputs:
+      stable:
+        description: Build the daily Windows installer and portable package
+        type: boolean
+        default: true
       candidate:
-        description: Numeric candidate identifier, e.g. 52
+        description: Candidate number when stable is unchecked
         required: true
         type: number
         default: 52
@@ -21,7 +25,11 @@ jobs:
         run: |
           python -m venv .venv
           .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt "Cython>=3,<4" setuptools
+      - name: Build stable packages without installing them
+        if: inputs.stable
+        run: .\.venv\Scripts\python.exe -m tools.build_release
       - name: Build isolated panel and CLI without launching Photoshop
+        if: ${{ !inputs.stable }}
         env:
           RC_NUMBER: ${{ inputs.candidate }}
         run: .\.venv\Scripts\python.exe -m tools.build_candidate --number "$env:RC_NUMBER" --optimized-sep
@@ -31,5 +39,7 @@ jobs:
           path: |
             dist/StarStudio-*-Windows-x64.zip
             dist/StarStudio-*-Windows-x64.sha256
+            dist/StarStudio-*-Windows-x64-Setup.exe
+            dist/StarStudio-*-third-party-sources.zip
           if-no-files-found: error
           retention-days: 14

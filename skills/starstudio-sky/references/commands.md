@@ -1,6 +1,6 @@
 # 从素材到可编辑工程
 
-命令用于 Windows PowerShell。路径作为独立参数传入。示例按 RC52 的文件接口编写。不同版本先读本机同包的 `AGENT_GUIDE.md`、`CLI_REFERENCE.md` 和 `WORKFLOW_SCHEMA.md`。每步检查退出码、`ok`、`warnings`、实际输出和画面，失败时停在该步骤。不要把示例路径直接当成当前照片。
+命令用于 Windows PowerShell。路径作为独立参数传入。示例使用 Windows 1.0.0 的文件接口。不同版本先读本机同包的 `AGENT_GUIDE.md`、`CLI_REFERENCE.md` 和 `WORKFLOW_SCHEMA.md`。每步检查退出码、`ok`、`warnings`、实际输出和画面，失败时停在该步骤。不要把示例路径直接当成当前照片。
 
 ## 选择入口
 
@@ -8,9 +8,15 @@
 # 定位到本技能实际目录。项目内副本可用项目下的 skills\starstudio-sky。
 $codex = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
 $skill = Join-Path $codex 'skills\starstudio-sky'
-$cfg = Get-Content -LiteralPath (Join-Path $skill 'local.json') -Raw -Encoding utf8 | ConvertFrom-Json
-$cli = $cfg.cli
-$py = $cfg.python
+$local = Join-Path $skill 'local.json'
+$cli = Join-Path $env:LOCALAPPDATA 'StarStudio\1.0.0\starstudio.cmd'
+$py = $null
+if (Test-Path -LiteralPath $local -PathType Leaf) {
+    $cfg = Get-Content -LiteralPath $local -Raw -Encoding utf8 | ConvertFrom-Json
+    if ($cfg.cli) { $cli = $cfg.cli }
+    $py = $cfg.python
+}
+if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) { throw '请先核对正式版或便携包的 CLI 目录。' }
 $tool = Join-Path $skill 'scripts\layers.py'
 $hostTool = Join-Path $skill 'scripts\photoshop.ps1'
 $env:PYTHONUTF8 = '1'
@@ -20,7 +26,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 & $cli doctor --json
 ~~~
 
-无本机配置时手动把 `$cli` 指向已核实试用包的 `starstudio.cmd`。若输入路径含命令解释器元字符，可直接以该包 `runtime\StarStudioBridge.exe` 为 `$cli` 调用同样的子命令，不要拼脚本字符串。运行打包 CLI 无需安装面板或启动 PS。`$py` 只用于可选的 PSD 和校样工具，优先使用项目自己的 Python 3.12 x64 虚拟环境。缺失时在独立目录运行 `py -3.12 -m venv .venv`，再用 `.\.venv\Scripts\python.exe -m pip install -r "$skill\requirements.txt"`，避免改变日用环境。可选本机配置只需要 `{"cli":".../starstudio.cmd","python":".../.venv/Scripts/python.exe"}`，不要记录令牌。
+若使用便携包，请将 `$cli` 指向已核实包的 `starstudio.cmd`。若输入路径含命令解释器元字符，可直接以该包 `runtime\StarStudioBridge.exe` 为 `$cli` 调用同样的子命令，不要拼脚本字符串。运行打包 CLI 无需安装面板或启动 PS。`$py` 只用于可选的 PSD 和校样工具，优先使用项目自己的 Python 3.12 x64 虚拟环境。缺失时在独立目录运行 `py -3.12 -m venv .venv`，再用 `.\.venv\Scripts\python.exe -m pip install -r "$skill\requirements.txt"`，避免改变日用环境。可选本机配置只需要 `{"cli":".../starstudio.cmd","python":".../.venv/Scripts/python.exe"}`，不要记录令牌。
 
 ## 先读后选
 
