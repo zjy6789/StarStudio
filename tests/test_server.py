@@ -1696,8 +1696,10 @@ def test_component_stays_alive_for_panel_then_exits_without_client(tmp_path):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     bootstrap = "import sys; from pathlib import Path; import backend.paths as paths; paths.ROOT=Path(sys.argv.pop(1)); from backend.server import main; main()"
+    # Report the blocked import or system call if a runner stalls before the first health check.
+    bootstrap = "import faulthandler;faulthandler.dump_traceback_later(6); " + bootstrap
     process = subprocess.Popen([sys.executable, "-c", bootstrap, str(tmp_path), "--port", str(port), "--idle-seconds", "2"],
-                               cwd=root, stdout=subprocess.DEVNULL)
+                               cwd=root)
     request = urllib.request.Request(f"http://127.0.0.1:{port}/health", headers={"X-Star-Token": config["token"]})
     try:
         last_error = None

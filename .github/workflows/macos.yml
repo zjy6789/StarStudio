@@ -34,6 +34,9 @@ jobs:
           .venv/bin/python -c 'import rawpy, cv2, sep, astropy, numpy, scipy, skimage, tifffile, pywt, astroalign, ccdproc'
           .venv/bin/python tools/starstudio.py doctor --json
           .venv/bin/python tools/starstudio.py info --json
+      - name: Check loopback and time the Python runtime
+        run: |
+          .venv/bin/python -c "import socket, time; t=time.monotonic(); print(socket.getfqdn('127.0.0.1'), time.monotonic()-t); import backend.server; print('bridge imports', time.monotonic()-t)"
       - name: Check standalone service startup before the main tests
         run: .venv/bin/python -m pytest -q -s --tb=short tests/test_server.py::test_component_stays_alive_for_panel_then_exits_without_client
       - name: Test image processing and bridge with synthetic fixtures
