@@ -290,6 +290,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
         throw new Error('请使用配套的云气增强后台。');
       preview=await create(input,meta,result);
       const alignment=external?(stats.alignment==='verified'?'原位核对通过':'已自动配准')+
+        (stats.starSuppressed?'（仅配准时抑制星点）':'')+
         ' · '+stats.verifiedRegions+'/'+stats.totalRegions+' 区域 · 中位偏差 '+stats.medianResidualPx+
         ' 像素。'+(stats.sourceICC?'':'参考图无 ICC，')+(luminance?'仅取明暗。':'仅参考局部色差。'):'';
       $('detailSummary').textContent=alignment+(result.signal?'作用范围约 '+(100*result.signal.coverage).toFixed(1)+
@@ -373,7 +374,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     const external=useReference();
     $('detailAutoRow').classList.toggle('collapsed',!external);
     $('detailReference').classList.toggle('collapsed',!external || !reference);
-    $('detailReferenceName').textContent=external && reference?reference.name:'';
+    $('detailReferenceName').textContent=external && reference?reference.nativePath.split(/[\\/]/).slice(-2).join(' / '):'';
     $('detailWeightsRow').classList.toggle('collapsed',external && mode()==='milkyway');
     $('detailChoose').textContent=external && !reference?'选择无星 TIFF 并预览':'生成增强预览';
     $('detailSummary').textContent=instructions();

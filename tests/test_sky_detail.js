@@ -43,7 +43,7 @@ function harness(external=true) {
       const layers=h.legacy?undefined:roles.map((role,i)=>({role,image:i?role:'result'}));
       const result={image:'result',packed16:true,layers};
       if(request.source && !h.noAlignment)result.alignment={alignment:'registered',verifiedRegions:18,totalRegions:20,
-        medianResidualPx:.13,sourceICC:null};
+        medianResidualPx:.13,sourceICC:null,starSuppressed:h.retry};
       if(!request.source || request.mode!=='milkyway')Object.assign(result,{weightImage:'weights',
         signal:{mode:request.mode,coverage:.08}});
       return result;
@@ -121,6 +121,24 @@ test('a reference color result without alignment never opens a preview',async()=
   h.get('detailMode').selectedIndex=1;await h.send('detailMode','change');
   await assert.rejects(h.send('detailChoose'),/配套/);
   assert.equal(h.ui.previewDocumentID(),null);assert.equal(h.history.length,0);
+});
+
+test('Siril distinguishes same-name files and explains a star-suppressed retry without changing the source',async()=>{
+  const h=harness();
+  h.file={name:'starless_result.tif',nativePath:'D:\\photos\\猎户座方向\\starless_result.tif'};
+  h.retry=true;
+  await h.send('detailChoose');
+  assert.equal(h.get('detailReferenceName').textContent,'猎户座方向 / starless_result.tif');
+  assert.match(h.get('detailSummary').textContent,/仅配准时抑制星点/);
+  assert.equal(h.requests[0].source,h.file.nativePath);
+  await h.send('detailCancel');
+  h.file={name:'starless_result.tif',nativePath:'D:/photos/北极星方向/starless_result.tif'};
+  await h.send('detailReplace');
+  assert.equal(h.get('detailReferenceName').textContent,'北极星方向 / starless_result.tif');
+  h.retry=false;
+  await h.send('detailChoose');
+  assert.doesNotMatch(h.get('detailSummary').textContent,/抑制星点/);
+  assert.equal(h.requests[1].source,h.file.nativePath);
 });
 
 test('a reopened legacy Siril detail group counts as Milky Way regardless of the chosen input',async()=>{
