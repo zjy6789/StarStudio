@@ -426,6 +426,23 @@ test('independent ground skips star mask and never requests the legacy reference
   assert.equal(h.calls.open.length,1);
 });
 
+test('paired cache hint follows the independent ground mode, selection and return to a shared set',async()=>{
+  const h=panel();await h.select();h.get('stackTarget').selectedIndex=2;h.emit('stackTarget','change');
+  const hint=()=>h.get('stackCache').textContent;
+  assert.match(hint(),/逐张累积/);
+  h.get('groundMode').selectedIndex=1;h.emit('groundMode','change');
+  assert.match(hint(),/地景.*2 GB/);assert.doesNotMatch(hint(),/无需保存/);
+  h.inspected.cacheGB=27.38;h.files=[file('g1.nef'),file('g2.nef')];await h.emit('groundFiles');
+  assert.match(hint(),/地景.*27\.38 GB/);assert.doesNotMatch(hint(),/天空.*2 GB/);
+  h.emit('stackRejectIntent');
+  assert.match(hint(),/天空.*2 GB.*地景.*27\.38 GB/);assert.doesNotMatch(hint(),/29\.38/);
+  h.emit('groundReset');assert.doesNotMatch(hint(),/27\.38/);
+  h.get('groundMode').selectedIndex=2;h.emit('groundMode','change');h.emit('stackMeanIntent');
+  assert.match(hint(),/地景.*2 GB/);
+  h.get('stackTarget').selectedIndex=0;h.emit('stackTarget','change');
+  assert.match(hint(),/逐张累积/);assert.doesNotMatch(hint(),/地景/);
+});
+
 test('two independent sets use distinct modes, clear the ground files on a fresh sky, and require paired metadata',async()=>{
   const h=panel();await h.select();h.get('stackTarget').selectedIndex=2;h.emit('stackTarget','change');
   h.files=[file('terrain1.nef'),file('terrain2.nef'),file('other.txt')];await h.emit('groundFiles');

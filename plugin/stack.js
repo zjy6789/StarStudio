@@ -227,9 +227,16 @@ function setup({run,api,job,status,onSaved=()=>{},onLayeredOpened=()=>{}}) {
       : '可选保留中间单帧供PS蒙版融合；参考地景没有多帧降噪，也不会自动融合地平线。';
   });
   function cacheHint() {
-    const disk=$('stackMode').selectedIndex===1 || $('stackMode').selectedIndex===2;
-    $('stackCache').textContent=selection?(disk?'此模式需要约 '+selection.cacheGB+' GB 磁盘缓存；内存按块使用。':'逐张累积；无需保存全部对齐帧。'):'';
+    const hint=$('stackCache');
+    if(!selection){hint.textContent='';return;}
+    const caches=id=>[1,2].includes($(id).selectedIndex);
+    const groups=[];
+    if(caches('stackMode')) groups.push((target()==='ground'?'地景':'天空')+'约 '+selection.cacheGB+' GB');
+    if(target()==='both' && caches('groundMode')) groups.push('地景约 '+(groundSelection || selection).cacheGB+' GB');
+    hint.textContent=groups.length?'逐帧缓存：'+groups.join('、')+'。'+(groups.length>1?'两组先后使用。':'')+'另需工作空间。'
+      :'逐张累积，无需保存全部对齐帧。';
   }
+  $('groundMode').addEventListener('change',cacheHint);
   function modeHint() {
     const selected=$('stackMode').selectedIndex;
     for(const [id,index] of intents){$(id).classList.toggle('selected',selected===index);$(id).setAttribute('aria-pressed',String(selected===index));}
