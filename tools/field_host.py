@@ -10,6 +10,7 @@ from backend.cli import parser
 from backend.cli_stars import scan_settings
 from backend.paths import ROOT
 from backend.star_processing import process_stars, encode16
+from backend.sky_detail import linear_light_bands
 from backend.sky_signal import local_enhance
 
 
@@ -50,19 +51,25 @@ def generate(fixtures, output):
     gray,_=process_stars(values,settings,output,encoding='gray',glow_output=halo)
     rgba('grayStars',gray)
     encode16(halo).tofile(output/'grayHalo.bin')
-    enhanced,weight,_=local_enhance(sky[box].astype('f4')/65535,'milkyway',1)
-    rgba('enhanced',enhanced)
     original=sky[box].astype('f4')/65535
-    airglow,_,_=local_enhance(original,'airglow-red',1)
-    rgba('addition',.5+(airglow-original)*.5)
-    encode16(np.repeat(weight[...,None],3,axis=2)).tofile(output/'weights.bin')
+    for mode in ('milkyway','airglow-red'):
+        layers={}
+        enhanced,weight,_=local_enhance(original,mode,1,layers=layers)
+        if mode=='milkyway':
+            rgba('enhanced',enhanced)
+        for role,field in layers.items():
+            with (output/(role+'.bin')).open('wb') as stream:
+                for _,band in linear_light_bands(original,role,field):
+                    band.tofile(stream)
+        encode16(np.repeat(weight[...,None],3,axis=2)).tofile(output/(mode+'-weights.bin'))
     source=(ROOT/'tools/field_host.psjs').read_text(encoding='utf8')
     for name in ('host','framing','sky-detail'):
         source=source.replace('/* '+name+' */',(ROOT/'plugin'/(name+'.js')).read_text(encoding='utf8'))
     panel=(ROOT/'plugin/main.js').read_text(encoding='utf8')
+    format_of=panel[panel.index('function formatOf('):panel.index('function visibleSky(')]
     start=panel.index('async function extract(')
     end=panel.index("\nfor (const id of ['decomposition','stride'])", start)
-    source=source.replace('/* extract */', panel[start:end])
+    source=source.replace('/* extract */', format_of+panel[start:end])
     source=source.replace('/* root */null',json.dumps('file:/'+output.resolve().as_posix(),ensure_ascii=False))
     (output/'field.psjs').write_text(source,encoding='utf8')
 

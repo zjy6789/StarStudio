@@ -71,6 +71,16 @@ async function separation(doc,layer,read) {
   await extract();
   return layerPairs.get(doc.id)[0];
 }
+function cloudResult({mode,layers}) {
+  check(layers && ['milkyway','airglow-red'].includes(mode),'cloud layer request');
+  const roles=mode==='milkyway'?['structure','texture']:[mode];
+  return {image:roles[0],layers:roles.map(role=>({role,image:role})),packed16:true,
+    weightImage:mode+'-weights',signal:{mode,coverage:.2}};
+}
+function cloudGroup(layer,count) {
+  return layer?.blendMode===constants.BlendMode.PASSTHROUGH && layer.layers?.length===count &&
+    layer.layers.every(l=>l.blendMode===constants.BlendMode.LINEARLIGHT && !l.isClippingMask);
+}
 async function main(){
   check(!app.documents.length,'empty workspace');
   await step('input');
@@ -79,7 +89,8 @@ async function main(){
   check(doc.bitsPerChannel===constants.BitsPerChannelType.SIXTEEN,'RGB16');
   const meta={docID:doc.id,width:doc.width,height:doc.height,components:4,size:16,colorSpace:'RGB',starEncoding:'black',sourceKey:'field'};
   const disk={};
-  for(const key of ['input','effect','separate','halo','gray','grayEffect','grayStars','grayHalo','enhanced','addition','weights'])
+  const rgb=['halo','grayHalo','structure','texture','airglow-red','milkyway-weights','airglow-red-weights'];
+  for(const key of ['input','effect','separate','gray','grayEffect','grayStars','enhanced',...rgb])
     disk[key]=await (await fs.getEntryWithUrl(root+'/'+key+'.bin')).read({format:storage.formats.binary});
   async function api(url,body,binary,method) {
     if(method==='DELETE')return {};
@@ -87,7 +98,7 @@ async function main(){
     if(body){report.uploadBytes=body.byteLength;return {};}
     const key=url.split('?')[0].split('/')[2];
     const y=Number(/[?&]y=(\d+)/.exec(url)[1]),rows=Number(/rows=(\d+)/.exec(url)[1]);
-    const stride=meta.width*(['halo','grayHalo','weights'].includes(key)?3:4)*2;
+    const stride=meta.width*(rgb.includes(key)?3:4)*2;
     return disk[key].slice(y*stride,(y+rows)*stride);
   }
   const sky=doc.layers[0],original=await capture(doc,sky.id);
@@ -236,8 +247,7 @@ async function main(){
   const initial=doc.activeHistoryState;
   const ui=detail.exports.setup({run:fn=>fn(),api,status:msg=>{report.detailStatus=msg;},report:noop,
     selectedLayer:()=>({doc,layer:background}),isBusy:()=>false,refresh:noop,ensureService:async()=>{},
-    job:async request=>({image:request.difference?'addition':'enhanced',difference:request.difference,
-      weightImage:'weights',packed16:true,signal:{mode:request.mode,coverage:.2}})});
+    job:cloudResult});
   control('detailMode').selectedIndex=1;
   control('detailMode').change();
   await control('detailChoose').click();
@@ -259,8 +269,8 @@ async function main(){
   check(!diff(await capture(doc),original),'sky undo');
   await step('airglow over Milky Way');
   doc.activeHistoryState=cloudState;
-  const detailLayer=doc.layers.find(item=>item.isClippingMask);
-  check(!!detailLayer && !diff(await capture(doc),after),'sky redo');
+  const detailLayer=host.skyLayers(doc,background)[0];
+  check(cloudGroup(detailLayer,2) && !diff(await capture(doc),after),'sky redo');
   control('detailMode').selectedIndex=4;control('detailMode').change();
   control('detailAmount').value=25;
   await control('detailChoose').click();
@@ -276,7 +286,7 @@ async function main(){
   await control('detailApply').click();
   const airLayer=host.skyLayers(doc,background)[0];
   report.airApplyDelta=diff(await capture(doc),both);
-  check(report.airApplyDelta===0 && airLayer.blendMode===constants.BlendMode.LINEARLIGHT &&
+  check(report.airApplyDelta===0 && cloudGroup(airLayer,1) &&
     host.skyLayers(doc,background).length===3,'two independent sky effects');
   const airState=doc.activeHistoryState;
   airLayer.opacity=0;
@@ -312,9 +322,9 @@ async function main(){
   const out=await host.applyStarResult({doc,source:chosen,background,blend:'screen',history:anchor.id,
     result,meta:skyMeta,preview:paired},api,noop);
   report.appliedSkyWithStarsDelta=diff(updated,await capture(doc));
-  check(report.appliedSkyWithStarsDelta===0 && detailLayer.isClippingMask,'star apply keeps cloud layer and preview');
+  check(report.appliedSkyWithStarsDelta===0 && cloudGroup(detailLayer,2),'star apply keeps cloud layer and preview');
   const cloudCopy=out.root.layers[1];
-  check(cloudCopy.layers.length===3 && cloudCopy.layers[0].isClippingMask && cloudCopy.layers[1].isClippingMask &&
+  check(cloudCopy.layers.length===3 && cloudGroup(cloudCopy.layers[0],1) && cloudGroup(cloudCopy.layers[1],2) &&
     cloudCopy.layers[0].opacity===airLayer.opacity && cloudCopy.layers[1].opacity===detailLayer.opacity &&
     cloudCopy.layers[2].id!==background.id,'cloud remains editable');
   const prev=doc.activeHistoryState;
@@ -329,7 +339,7 @@ async function main(){
   doc.activeHistoryState=prev;
   check(!diff(await capture(doc),updated),'undo second apply');
   doc.activeHistoryState=anchor;
-  check(!diff(starSky,await capture(doc)) && detailLayer.isClippingMask,'star undo keeps cloud');
+  check(!diff(starSky,await capture(doc)) && cloudGroup(detailLayer,2),'star undo keeps cloud');
   await combined.closeWithoutSaving();owned.delete(paired.docID);
   await step('glow over enhanced sky');
   for(const gray of [false,true]) {
@@ -341,14 +351,13 @@ async function main(){
     const expected=await capture(tab);
     const backdrop=tab.layers[1].layers;
     check(tab.layers[0].id===preview.effectID && backdrop.length===3 &&
-      backdrop[0].blendMode===constants.BlendMode.LINEARLIGHT && backdrop[0].isClippingMask &&
-      backdrop[1].isClippingMask && !backdrop[2].isClippingMask,'stars outside cloud group');
+      cloudGroup(backdrop[0],1) && cloudGroup(backdrop[1],2) && !backdrop[2].isClippingMask,'stars outside cloud group');
     app.activeDocument=doc;
     const split={...full,image:gray?'grayStars':'separate',glowImage:gray?'grayHalo':'halo'};
     const edit=await host.applyStarResult({doc,source:src,background,blend,history:anchor.id,
       result:split,meta:info,preview},api,noop);
     const output=edit.root.layers;
-    check(output.length===(gray?2:3) && output[output.length-1].layers[0].isClippingMask,'glow above cloud group');
+    check(output.length===(gray?2:3) && cloudGroup(output[output.length-1].layers[0],1),'glow above cloud group');
     check(diff(expected,await capture(doc))<=12,(gray?'gray':'screen')+' glow over enhanced sky');
     doc.activeHistoryState=anchor;
     check(!diff(starSky,await capture(doc)),'undo glow over enhanced sky');
