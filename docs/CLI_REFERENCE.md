@@ -10,10 +10,10 @@
 | stack INPUT... --output NEW_DIR | 天空对齐堆栈。--landscape 排除固定对齐特征。--ground 可同时输出地景 |
 | ground INPUT... --output NEW_DIR | 地景独立多帧堆栈，默认不配准、不重采样 |
 | process TIFF --encoding black 或 gray --output NEW_DIR | RGB16 星点加工，--strength 0..1 默认 0.35，--split-glow 可拆分辉光 |
-| enhance TIFF --source TIFF --output NEW_DIR | RGB16 无星底图 + 外部无星参考图。--strength 0..1 默认 0.35，--aligned-only 只检查原位置 |
-| enhance TIFF --mode MODE --output NEW_DIR | 直接增强 milkyway 银河、nebula 红色星云候选、airglow-green 绿色气辉候选、airglow-red 红色气辉候选。强度同上。同时输出灰度作用图 weights.tif |
-| enhance … --layers | 另存全强度 RGB16 线性光层。按 report.json 中 layers.bottomToTop 的顺序放进穿透组，组不透明度设为 layers.opacity × 100%。银河和 Siril 输出 structure.tif、texture.tif，其余模式输出与模式同名的 TIFF。只在原底图上叠加，enhanced.tif 已含增强效果 |
-| enhance … --protect-mask MASK.tif | 保护地景、灯光等。与底图同尺寸、正向、单页单通道灰度 TIFF，建议未压缩。8/16 位整数或 0 到 1 的 32 位浮点。白色完全保护，黑色允许处理，灰色按比例保护。protection.coverage 为全图平均保护权重，0 到 1。直接增强请检查 weights.tif，亮色是候选效果，和保护蒙版的含义不同 |
+| enhance TIFF --mode MODE --output NEW_DIR | 选择 milkyway 银河（默认）、nebula 发射星云、airglow-green 绿气辉或 airglow-red 红气辉。--strength 为 0..1，默认 0.35。默认分析当前底图 |
+| enhance TIFF --mode MODE --source REF.tif --output NEW_DIR | 四种内容都可加 Siril 无星参考图。默认自动配准，--aligned-only 只核对原位置。旧 --mode siril 仍要求 --source，等同于 milkyway 加参考。除使用参考图的银河外，均输出作用范围 weights.tif |
+| enhance … --layers | 另存全强度 RGB16 线性光层。按 report.json 中 layers.bottomToTop 的顺序放进穿透组，组不透明度设为 layers.opacity × 100%。银河输出 structure.tif、texture.tif，其余模式输出与模式同名的 TIFF。只在原底图上叠加，enhanced.tif 已含增强效果 |
+| enhance … --protect-mask MASK.tif | 保护地景、灯光等。与底图同尺寸、正向、单页单通道灰度 TIFF，建议未压缩。8/16 位整数或 0 到 1 的 32 位浮点。白色完全保护，黑色允许处理，灰色按比例保护。protection.coverage 为全图平均保护权重，0 到 1。如有 weights.tif 请检查，亮色是候选效果，和保护蒙版的含义不同 |
 | run JSON --output NEW_DIR | [离线工作流 v1](WORKFLOW_SCHEMA.md)。--reuse OLD_DIR 复用已有星点或背景计算结果 |
 | inspect PATH | 单个 RAW、TIFF 或一层目录，自然排序。返回文件名、几何、位深、曝光、拍摄时间、ICC 信息和不兼容项。线性 DNG 的 format 保持 RAW，另标 linearDng=true。bits 和 dtype 表示主图实际存储精度，whiteLevel 按文件标签返回，通道不同时为数组。缺失元数据为 null。目录只列支持的扩展名 |
 | benchmark TIFF --encoding black | 默认中央原像素裁切。--crop X Y W H 和 --full 二选一。--second TIFF 可指定不同内容、相同几何及 ICC 的第二图 |
@@ -54,7 +54,7 @@
 
 读取 `info --parameters` 时，面板与 `process` 优先使用参数的 `initial`，没有该字段时取 `default`。旧版请求缺省值继续保留在 `default` 中。未传 `--glow` 时命令行关闭辉光。只有 `process`、`compare`、`benchmark` 各自帮助列出的选项可通过相应命令传入。
 
-separate、process 和 enhance 使用单页未压缩、无透明度的 RGB16 TIFF。默认要求底图嵌入 RGB ICC，缺失时须显式传 --allow-untagged，无效 ICC 仍拒绝。enhance 只取参考图相对明暗，可接受参考图无 ICC。配准不可靠时返回 INPUT。dry-run 不验证像素配准。输出 enhanced.tif 沿用底图配置。
+separate、process 和 enhance 使用单页未压缩、无透明度的 RGB16 TIFF。默认要求底图嵌入 RGB ICC，缺失时须显式传 --allow-untagged，无效 ICC 仍拒绝。参考图可无 ICC。银河只用相对明暗，发射星云与气辉参考局部色差，彩色信号的 signal.source 为 reference。配准不可靠时返回 INPUT。dry-run 不验证像素配准。输出 enhanced.tif 沿用底图配置。
 
 process 使用面板初值。--dim 默认 0.6，--bright 默认 0.75，控制暗星保留和亮星保护，均为 0..1。提供 --glow 后使用自适应筛选，--selection 0..1 默认 0.78，越大选中越少。--glow-color 0..2 默认 1，分别对应白光、原星色和增强星色。--split-glow 需要 --glow，输出 stars.tif 与 glow.tif，报告给出组内辉光混合模式 glowBlend。只做辉光用 --strength 0。compare 和 benchmark 保留旧版对照默认值，如需同样参数应显式传入上述选项并启用 --full 或使用 compare。
 

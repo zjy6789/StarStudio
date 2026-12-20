@@ -33,12 +33,14 @@
 
 ~~~powershell
 .\starstudio.cmd process ".\星点.tif" --encoding black --strength .35 --glow 1 --glow-radius 12 --selection .78 --glow-color 1.2 --output ".\星点结果" --json
-.\starstudio.cmd enhance ".\无星底图.tif" --source ".\starless_result.tif" --strength .35 --output ".\云气结果" --json
+.\starstudio.cmd enhance ".\无星底图.tif" --mode nebula --source ".\starless_result.tif" --strength .35 --layers --output ".\云气结果" --json
 ~~~
 
 灰底线性光星点要用 --encoding gray。--split-glow 会将辉光单独输出。按报告 glowBlend 在星点上方合成，再按编码把整组叠回无星底图。增强报告中的 alignment 记录可靠区域数和像素残差，不能只看进程是否成功。请核对原像素局部，遇到不确定的配准不要继续混合。
 
-含地景时，先检查直接增强的 weights.tif，避免把灯光当成星云或低空气辉。可在 Photoshop 选中地景作为保护选区，或给 enhance 增加 `--protect-mask ".\地景保护.tif" --layers`。白色保护，黑色允许处理。蒙版应与无星底图像素对齐。用 protection.coverage 核对覆盖率，并在 100% 下检查边缘。不要将 weights.tif 当作地景保护图。
+用 --mode 选择 milkyway、nebula、airglow-green 或 airglow-red。四种都能加 --source 借用同一片天空的 Siril 无星 TIFF。银河使用参考明暗，星云和气辉使用局部色差。省略 --source 时使用底图。气辉若已在 Siril 被背景提取压掉，先试不带参考图的版本。
+
+含地景的照片请检查候选范围，避免把灯光当成星云或低空气辉。有 weights.tif 时查看亮区。可在 Photoshop 选中地景作为保护选区，或给 enhance 增加 `--protect-mask ".\地景保护.tif" --layers`。白色保护，黑色允许处理。蒙版应与无星底图像素对齐。用 protection.coverage 核对覆盖率，并在 100% 下检查边缘。不要将 weights.tif 当作地景保护图。
 
 为避免沿地平线产生假轮廓，带地景保护时会复核无蒙版下的信号，限制各层及其合成的增量。羽化只应用一次，地景附近的增强可能减弱。需要精确控制单层时，可在 Photoshop 中调整组内的独立图层。
 
