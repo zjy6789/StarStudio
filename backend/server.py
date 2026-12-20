@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import io
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from pathlib import Path
 import secrets
 import threading
@@ -1008,6 +1009,14 @@ def stretch_curve_list(p):
     return stretch_curve(np.linspace(0, 1, 256), p).tolist()
 
 
+class LoopbackServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer normally calls getfqdn(), which can block for tens of seconds
+        # on offline Macs. Our client always connects to this numeric loopback IP.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
@@ -1015,7 +1024,7 @@ def main():
     args = parser.parse_args()
     config = json.loads((ROOT / "plugin/bridge.json").read_text(encoding="utf-8"))
     folder = ROOT / "artifacts/jobs" / time.strftime("%Y%m%d-%H%M%S")
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server = LoopbackServer(("127.0.0.1", args.port), Handler)
     # server_close must wait for any last image read/upload before unmapping.
     server.daemon_threads = False
     Handler.timeout = max(10, args.idle_seconds)

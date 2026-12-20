@@ -7,13 +7,12 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 import threading
 
 import numpy as np
 import pytest
 
-from backend.server import Store, Handler
+from backend.server import Store, Handler, LoopbackServer
 from backend.algorithms import combine
 
 
@@ -68,7 +67,7 @@ def test_canvas_preview_reuses_storage_and_replaces_changed_size(tmp_path):
 
 
 def test_signed_star_upload_preserves_values_and_isolates_ordinary_jobs(tmp_path):
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = LoopbackServer(('127.0.0.1', 0), Handler)
     server.token, server.store = 'test', Store(tmp_path)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -103,7 +102,7 @@ def test_signed_star_upload_preserves_values_and_isolates_ordinary_jobs(tmp_path
 
 @pytest.mark.parametrize('channel,value', [(0, -1.01), (2, 1.01), (0, float('nan')), (1, float('inf')), (3, -.01), (3, 1.01)])
 def test_signed_star_upload_rejects_invalid_block_without_advancing(tmp_path, channel, value):
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = LoopbackServer(('127.0.0.1', 0), Handler)
     server.token, server.store = 'test', Store(tmp_path)
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -305,7 +304,7 @@ def test_gray_star_endpoints_and_additive_glow_preserve_negative_corrections(tmp
 
 def test_native_ps16_upload_roundtrips_every_code_and_rejects_malformed_stripes(tmp_path, monkeypatch):
     from backend import star_processing
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = LoopbackServer(('127.0.0.1', 0), Handler)
     server.token, server.store = 'test', Store(tmp_path)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -408,7 +407,7 @@ def test_release_cannot_unmap_an_upload_while_converting_its_pixels(tmp_path, mo
         return divide(*args, **kwargs)
 
     monkeypatch.setattr(np, 'divide', pause)
-    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server, ThreadPoolExecutor(2) as pool:
+    with LoopbackServer(('127.0.0.1', 0), Handler) as server, ThreadPoolExecutor(2) as pool:
         server.store, server.token = store, 'test'
         server.timeout = 5
         listener = pool.submit(server.handle_request)
@@ -582,7 +581,7 @@ def test_failed_jobs_finish_and_do_not_block_valid_work(tmp_path):
 
 
 def test_settled_job_release_is_idempotent_and_never_cancels_or_deletes_pixels(tmp_path):
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = LoopbackServer(('127.0.0.1', 0), Handler)
     server.token, server.store = 'test', Store(tmp_path)
     store = server.store
     image = store.save(np.ones((3,4,3), dtype='f4'))
@@ -611,7 +610,7 @@ def test_settled_job_release_is_idempotent_and_never_cancels_or_deletes_pixels(t
 
 
 def test_jobs_http_rejects_bad_bodies_and_recovers(tmp_path):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = LoopbackServer(("127.0.0.1", 0), Handler)
     server.token = "test-token"
     server.store = Store(tmp_path)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -654,7 +653,7 @@ def test_starnet_http_endpoints_authenticate_before_inspecting_paths(tmp_path, m
         return {'executable': None}
     monkeypatch.setattr('backend.server.starnet_info', inspect)
     monkeypatch.setattr('backend.starnet_install.discover_starnet', discover)
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = LoopbackServer(('127.0.0.1', 0), Handler)
     server.token = 'test-token'
     server.store = Store(tmp_path)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -686,7 +685,7 @@ def test_starnet_http_endpoints_authenticate_before_inspecting_paths(tmp_path, m
 
 
 def test_ordinary_upload_distinguishes_nonfinite_and_finite_hdr_without_accepting_or_clipping(tmp_path):
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = LoopbackServer(('127.0.0.1', 0), Handler)
     server.token = 'test-token'
     server.store = Store(tmp_path)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -731,7 +730,7 @@ def test_starnet_http_reports_incomplete_installation_and_preserves_current_cpu(
     current.write_bytes(b'test executable')
     (cpu / 'starnet2_weights.pb').write_bytes(b'test weights')
     monkeypatch.setattr('backend.starnet_install.known_locations', lambda: [exe])
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = LoopbackServer(('127.0.0.1', 0), Handler)
     server.token = 'test-token'
     server.store = Store(tmp_path / 'jobs')
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -913,7 +912,7 @@ def test_reduction_basis_is_opaque_rgb16_with_the_last_exact_halo(tmp_path, glow
     key = result['image']
     np.testing.assert_array_equal(store.get(key), exact)
     assert len(store.images) == 2
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = LoopbackServer(('127.0.0.1', 0), Handler)
     server.store, server.token = store, 'p0-test'
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1068,7 +1067,7 @@ def test_star_wait_returns_the_patch_then_the_terminal_state_without_holding_the
 
     monkeypatch.setattr(stars, 'preview_region', pause)
     monkeypatch.setattr(stars, 'process_stars', hold)
-    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server, ThreadPoolExecutor(max_workers=2) as pool:
+    with LoopbackServer(('127.0.0.1', 0), Handler) as server, ThreadPoolExecutor(max_workers=2) as pool:
         server.store, server.token = store, 'test-wait'
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -1145,7 +1144,7 @@ def test_drag_can_release_a_deferred_frame_without_starting_a_second_job(tmp_pat
     monkeypatch.setattr(stars, 'process_stars', render)
     monkeypatch.setattr(stars, 'preview_region', preview)
     monkeypatch.setattr(store.changed, 'wait_for', wait_for)
-    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+    with LoopbackServer(('127.0.0.1', 0), Handler) as server:
         server.store, server.token = store, 'test-hold'
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .02}, daemon=True)
         thread.start()
@@ -1210,7 +1209,7 @@ def test_region_is_private_to_the_running_job_and_never_its_result(tmp_path, mon
             assert release.wait(10)
         return process(image, *args, **kwargs)
     monkeypatch.setattr(star_processing, 'process_stars', pause)
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = LoopbackServer(('127.0.0.1', 0), Handler)
     server.store, server.token = store, 'preview-test'
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1683,6 +1682,13 @@ def test_exit_keeps_live_work_and_releases_only_owned_files(tmp_path):
     assert not store.images and not store.path.exists() and not store.resident_bytes
 
 
+def test_loopback_service_does_not_require_reverse_dns(monkeypatch):
+    monkeypatch.setattr(socket, 'getfqdn', lambda *_: pytest.fail('unexpected reverse lookup'))
+    with LoopbackServer(("127.0.0.1", 0), Handler) as server:
+        assert server.server_name == "127.0.0.1"
+        assert server.server_port == server.socket.getsockname()[1]
+
+
 def test_component_stays_alive_for_panel_then_exits_without_client(tmp_path):
     root = Path(__file__).resolve().parents[1]
     config = {"token": "lifecycle-test-token"}
@@ -1696,8 +1702,6 @@ def test_component_stays_alive_for_panel_then_exits_without_client(tmp_path):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     bootstrap = "import sys; from pathlib import Path; import backend.paths as paths; paths.ROOT=Path(sys.argv.pop(1)); from backend.server import main; main()"
-    # Report the blocked import or system call if a runner stalls before the first health check.
-    bootstrap = "import faulthandler;faulthandler.dump_traceback_later(6); " + bootstrap
     process = subprocess.Popen([sys.executable, "-c", bootstrap, str(tmp_path), "--port", str(port), "--idle-seconds", "2"],
                                cwd=root)
     request = urllib.request.Request(f"http://127.0.0.1:{port}/health", headers={"X-Star-Token": config["token"]})
@@ -1745,7 +1749,7 @@ def test_component_stays_alive_for_panel_then_exits_without_client(tmp_path):
 
 
 def test_preview_http_keeps_float_pixels_for_photoshop_canvas(tmp_path):
-    server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    server=LoopbackServer(("127.0.0.1",0),Handler)
     server.token="test-token"
     server.store=Store(tmp_path)
     thread=threading.Thread(target=server.serve_forever,daemon=True)
