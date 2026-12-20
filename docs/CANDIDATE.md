@@ -114,11 +114,12 @@ $upia = Join-Path $env:CommonProgramFiles 'Adobe\Adobe Desktop Common\RemoteComp
 
 灰底线性光星点改用 `--encoding gray`。无嵌入 ICC 的文件需显式加 `--allow-untagged`，不会猜测或指定配置。如需将辉光从 `stars.tif` 拆出，添加 `--split-glow`。把 `glow.tif` 放到正常模式的星点上方，黑底用滤色叠加并对整组设滤色，灰底用线性减淡（添加）叠加并对整组设线性光。两层均用 100% 不透明度即可重现加工效果。
 
-云气增强示例如下。输出 `enhanced.tif` 和 `report.json`。可加 `--aligned-only` 禁止自动配准。仅在确定底图没有 ICC 时使用 `--allow-untagged`。参考图无 ICC 时只读相对明暗。
+云气增强会输出 `enhanced.tif` 和 `report.json`。可加 `--aligned-only` 禁止自动配准。仅在确定底图没有 ICC 时使用 `--allow-untagged`。银河取相对明暗，发射星云和气辉取局部色差。参考图无 ICC 时请特别核对作用范围。借用参考图时，未通过核对的区域保留原图，靠近无效像素或配准边缘的效果会减弱。
 
 ```powershell
 .\starstudio.cmd enhance ".\无星底图.tif" --source ".\starless_result.tif" --strength 0.35 --output ".\云气结果" --json
 .\starstudio.cmd enhance ".\无星底图.tif" --mode nebula --strength 0.35 --output ".\红色候选" --json
+.\starstudio.cmd enhance ".\无星底图.tif" --mode nebula --source ".\starless_result.tif" --layers --strength 0.40 --output ".\红色候选_Siril" --json
 ```
 
 只有已显影的 16 位 TIFF 时，可用 [命令行分离星点](CLI_REFERENCE.md#从已显影照片开始)，再用随结果生成的 workflow.json 比较缩星与辉光。更多组合见 [工作流样例说明](WORKFLOW_SCHEMA.md)。已计算过的相同分支可复用。
