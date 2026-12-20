@@ -16,7 +16,11 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
   $('detailMode').selectedIndex=0;
   const mode=()=>modes[$('detailMode').selectedIndex];
   const useReference=()=>$('detailSiril').checked;
-  const instructions=()=>useReference()?hint:mode()==='milkyway'?'只提取局部明暗。可选中地景或亮星加以保护。':
+  const airglow=()=>mode().startsWith('airglow-');
+  let airReference=false,deepReference=false;
+  const instructions=()=>airglow()?(useReference()?'参考图若已做背景提取，建议取消勾选，改用当前底图。':
+    '从当前底图提取气辉。可选中灯光和地景加以保护。'):
+    useReference()?hint:mode()==='milkyway'?'只提取局部明暗。可选中地景或亮星加以保护。':
     '按局部颜色筛选，不能区分所有灯光与真实信号。可选中地景或灯光加以保护。';
   let preview=null,task=null,canceled=false,adjusting=null,revision=0,reference=null;
   const contains=id=>app.documents.some(d=>d.id===id);
@@ -32,7 +36,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     let strength;
     try {strength=amount();} catch(_) {strength=Number($('detailRange').value);}
     return {mode:$('detailMode').selectedIndex,amount:strength,
-      siril:useReference(),reference,auto:$('detailAuto').checked,protect:$('detailProtect').checked};
+      siril:useReference(),airReference,deepReference,reference,auto:$('detailAuto').checked,protect:$('detailProtect').checked};
   }
   const defaults=photoSettings();
   let photoID;
@@ -48,6 +52,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     photoID=id ?? null;
     const p=activePreview();
     $('detailMode').selectedIndex=p?.mode ?? saved.mode;
+    airReference=saved.airReference;deepReference=saved.deepReference;
     $('detailSiril').checked=saved.siril;reference=saved.reference;
     $('detailAmount').value=saved.amount;$('detailRange').value=saved.amount;
     $('detailAuto').checked=saved.auto;$('detailProtect').checked=saved.protect;
@@ -380,8 +385,14 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     $('detailSummary').textContent=instructions();
   }
   showMode();
-  $('detailMode').addEventListener('change',()=>{showMode();updateActions();});
-  $('detailSiril').addEventListener('change',()=>{showMode();updateActions();});
+  $('detailMode').addEventListener('change',()=>{
+    $('detailSiril').checked=airglow()?airReference:deepReference;
+    showMode();updateActions();
+  });
+  $('detailSiril').addEventListener('change',()=>{
+    if(airglow()) airReference=useReference(); else deepReference=useReference();
+    showMode();updateActions();
+  });
   $('detailReplace').addEventListener('click',()=>run(pickReference,false,true));
   $('detailWeights').addEventListener('change',()=>{
     if($('detailWeights').checked) $('detailBefore').checked=false;

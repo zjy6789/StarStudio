@@ -67,10 +67,24 @@ test('cloud page starts with local Milky Way processing without a TIFF picker',a
   assert.equal(h.requests[0].mode,'milkyway');assert.ok(!h.opened);
 });
 
+test('switching to airglow defaults to the current photo and keeps the Siril file for returning',async()=>{
+  const h=harness();
+  await h.send('detailChoose');await h.send('detailCancel');
+  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
+  assert.equal(h.get('detailSiril').checked,false);
+  assert.match(h.get('detailSummary').textContent,/当前底图/);
+  await h.send('detailChoose');assert.equal(h.requests.at(-1).source,undefined);
+  await h.send('detailCancel');
+  h.get('detailMode').selectedIndex=0;await h.send('detailMode','change');
+  assert.equal(h.get('detailSiril').checked,true);
+  assert.match(h.get('detailReferenceName').textContent,/tif/i);
+});
+
 test('all four subjects accept the same optional TIFF and scope cannot be applied',async()=>{
   const h=harness();
   for(const [i,mode] of ['milkyway','nebula','airglow-green','airglow-red'].entries()) {
     h.get('detailMode').selectedIndex=i;await h.send('detailMode','change');
+    if(i===2) {h.get('detailSiril').checked=true;await h.send('detailSiril','change');}
     h.opened=false;
     await h.send('detailChoose');
     assert.equal(h.opened,i===0);
