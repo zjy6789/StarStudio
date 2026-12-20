@@ -90,3 +90,19 @@ def test_ambiguous_layers_and_outside_crops_are_refused(tmp_path,monkeypatch,cap
     assert not image.exists()
     proof = run(monkeypatch,capsys,'proof',out,'--crop',5,4,10,9,'--output',image)
     assert proof['size']==[10,9] and not proof['tagged']
+
+
+def test_zero_opacity_archive_is_not_a_live_candidate(tmp_path, monkeypatch, capsys):
+    file = tmp_path/'归档与当前.psd'
+    doc = psd.PSDImage.new('RGB',(20,18),depth=16)
+    for opacity in (0, 133):
+        group = doc.create_group(opacity=opacity)
+        group.name = '归档' if not opacity else '当前合成'
+        child = group.create_group()
+        child.name = '背景副本'
+        pixel = child.create_pixel_layer_from_array(np.full((18,20,3),32768,'u2'))
+        pixel.name = '底图'
+    doc.save(file)
+    rows = run(monkeypatch,capsys,'list',file)['layers']
+    assert [l['visible'] for l in rows] == [True]*6
+    assert [l['effective'] for l in rows] == [False]*3 + [True]*3

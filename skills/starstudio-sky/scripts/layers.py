@@ -49,8 +49,14 @@ def entries(group, prefix='', path=()):
 
 def layer_info(entry):
     key, names, layer = entry
+    # is_visible() follows eye icons only. Studio archives can have visible eyes at 0%.
+    current = layer
+    effective = layer.is_visible()
+    while effective and current.parent is not None:
+        effective = current.opacity > 0
+        current = current.parent
     return dict(key=key, path=names, kind=layer.kind, id=layer.layer_id,
-                visible=layer.visible, effective=layer.is_visible(), opacity=layer.opacity,
+                visible=layer.visible, effective=effective, opacity=layer.opacity,
                 blend=layer.blend_mode.name, bounds=list(layer.bbox),
                 mask=layer.has_mask() or layer.has_vector_mask(), clipped=layer.clipping,
                 effects=layer.has_effects(), fill=layer.fill_opacity)
