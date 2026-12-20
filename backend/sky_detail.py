@@ -12,7 +12,7 @@ from .background import mask_data
 from .star_processing import encode16, smooth
 
 
-ALIGN_ERROR = '无法可靠确认无星图配准。请检查素材、裁切和畸变，或在 Photoshop 中先对齐后另存 TIFF。'
+ALIGN_ERROR = '无法可靠确认无星图配准。请优先选可见的无星底图（如 _starless），核对参考图是否为同一天区及裁切范围。'
 
 
 def linear_light_bands(base, role, field):
@@ -44,10 +44,10 @@ def _features(mono, scale):
     return np.array([k.pt for k in keys])/scale, desc
 
 
-def _estimate(base, signal, check):
+def _estimate(base, signal, check, max_side):
     # Keep a power-of-two sampling grid and bound descriptor memory.
     side = max(*base.shape, *signal.shape)
-    scale = .5**max(0, int(np.ceil(np.log2(side/1536))))
+    scale = .5**max(0, int(np.ceil(np.log2(side/max_side))))
     a, left = _features(base, scale)
     check()
     b, right = _features(signal, scale)
@@ -145,7 +145,25 @@ def _register(base, signal, auto, check):
         raise InvalidInput('无星图尺寸不同。请先配准，或启用自动配准。')
     if max(*base.shape, *signal.shape) >= 32767:
         raise InvalidInput('自动配准要求两边尺寸小于 32767 像素。请先在外部对齐。')
-    matrix = _estimate(base, signal, check)
+    try:
+        return _fit(base, signal, check, 1536)
+    except InvalidInput:
+        check()
+    # Bright stars on a composite can dominate both SIFT and local correlation
+    # when the Siril image is starless. Clip positive outliers only on a scratch
+    # luminance plane. Fit coarser features but keep both full-size checks.
+    for _ in range(2):
+        ceiling = cv2.GaussianBlur(base, (0, 0), 6.)
+        ceiling += .005
+        np.minimum(base, ceiling, out=ceiling)
+        base = ceiling
+        check()
+    aligned, mask, stats = _fit(base, signal, check, 768)
+    return aligned, mask, dict(stats, starSuppressed=True)
+
+
+def _fit(base, signal, check, max_side):
+    matrix = _estimate(base, signal, check, max_side)
     check()
     aligned = _warp(signal, matrix, base.shape)
     samples, _ = _regions(base, aligned, check)
@@ -161,6 +179,7 @@ def _register(base, signal, auto, check):
     aligned = _warp(signal, matrix, base.shape)
     mask, stats = _verify(base, aligned, check)
     return aligned, mask, dict(stats, alignment='registered', targetToReference=matrix.tolist())
+
 
 def _smooth(image, sigma, valid):
     """Normalized blur at reduced scale so cropped black borders cannot darken a halo."""

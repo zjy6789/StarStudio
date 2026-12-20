@@ -243,6 +243,32 @@ def test_mismatch_fails_closed_but_robust_alignment_can_recover_a_crop():
                        (registered-base)[80:-80, 80:-80, 1].ravel())[0, 1] > .95
 
 
+def test_starred_target_recovers_known_shift_only_in_auto_mode():
+    # Like the Orion composite, the target has bright stars missing from the TIFF.
+    shape = (768, 1024)
+    base, ref = field(shape=shape)
+    rng = np.random.default_rng(66)
+    stars = np.zeros(shape, 'f4')
+    xy = rng.integers([0, 0], shape, (3500, 2))
+    stars[tuple(xy.T)] = rng.lognormal(-1, 1, len(xy))
+    base = np.clip(base+6*cv2.GaussianBlur(stars, (0, 0), 1.65)[..., None], 0, 1)
+    moved = cv2.warpAffine(ref, np.array([[1., 0, 11.], [0, 1., -6.]]), shape[::-1])
+    original = base.copy()
+    with pytest.raises(InvalidInput, match='配准'):
+        enhance(base, moved, .35, auto_align=False)
+    result, info = enhance(base, moved, .35, auto_align=True)
+    assert info['alignment'] == 'registered' and info['starSuppressed']
+    assert info['medianResidualPx'] < .45
+    points = np.array([[[100, 100], [500, 400], [900, 600]]], 'f4')
+    mapped = cv2.perspectiveTransform(points, np.array(info['targetToReference']))
+    np.testing.assert_allclose(mapped, points+[11, -6], atol=.5)
+    np.testing.assert_array_equal(base, original)
+    np.testing.assert_array_equal(result[:, -8:], original[:, -8:])
+    assert np.std(result-base) > .001
+    with pytest.raises(InvalidInput, match='配准'):
+        enhance(base, field(7, shape=shape)[1], .35, auto_align=True)
+
+
 @pytest.mark.parametrize('problem', ['unrelated', 'flat', 'shifted_half', 'noisy', 'stripe'])
 def test_bad_references_refused(problem):
     base, signal = field()
