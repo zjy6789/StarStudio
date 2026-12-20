@@ -1,11 +1,12 @@
-name: Build Windows installer
+name: Build portable Windows package
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: Release tag matching the manifest version
+      candidate:
+        description: Numeric candidate identifier, e.g. 52
         required: true
-        default: v0.23.0-beta.1
+        type: number
+        default: 52
 permissions:
   contents: read
 jobs:
@@ -17,12 +18,18 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install build dependencies
-        run: python -m pip install -r requirements-build.txt
-      - name: Build without launching Photoshop
-        run: python tools/build_release.py --tag "${{ inputs.tag }}"
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt "Cython>=3,<4" setuptools
+      - name: Build isolated panel and CLI without launching Photoshop
+        env:
+          RC_NUMBER: ${{ inputs.candidate }}
+        run: .\.venv\Scripts\python.exe -m tools.build_candidate --number "$env:RC_NUMBER" --optimized-sep
       - uses: actions/upload-artifact@v4
         with:
           name: StarStudio-Windows-x64
-          path: dist/*
+          path: |
+            dist/StarStudio-*-Windows-x64.zip
+            dist/StarStudio-*-Windows-x64.sha256
           if-no-files-found: error
           retention-days: 14
