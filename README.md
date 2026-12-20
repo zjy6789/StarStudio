@@ -4,7 +4,7 @@
 
 在 Photoshop 原生画布上处理星野照片。从多帧 RAW 堆栈到星点加工，再到银河、发射星云和气辉增强，每一步都可以单独使用。照片在本机处理，也可以通过命令行和 Agent 批量生成候选结果。
 
-**[下载 Windows 1.0.0 正式版安装器](https://github.com/zjy6789/StarStudio/releases/download/v1.0.0/StarStudio-1.0.0-Windows-x64-Setup.exe)** · [Windows x64 便携包](https://github.com/zjy6789/StarStudio/releases/download/v1.0.0/StarStudio-1.0.0-Windows-x64.zip) · [Agent 技能](https://github.com/zjy6789/StarStudio/releases/download/v1.0.0/StarStudio-1.0.0-Agent-Skill.zip) · [发布说明与 SHA-256](https://github.com/zjy6789/StarStudio/releases/tag/v1.0.0) · [报告问题](https://github.com/zjy6789/StarStudio/issues)
+**[下载 Windows 1.0.0 正式版安装器](https://github.com/zjy6789/StarStudio/releases/download/v1.0.0/StarStudio-1.0.0-Windows-x64-Setup.exe)** · [便携用法](#portable) · [Agent 技能](https://github.com/zjy6789/StarStudio/releases/download/v1.0.0/StarStudio-1.0.0-Agent-Skill.zip) · [发布说明与 SHA-256](https://github.com/zjy6789/StarStudio/releases/tag/v1.0.0) · [报告问题](https://github.com/zjy6789/StarStudio/issues)
 
 **[下载 macOS 源码预览版](https://github.com/zjy6789/StarStudio/releases/download/v0.31.38-macos-preview.1/StarStudio-0.31.38-macOS-source-preview.1.zip)** · [Mac 准备步骤](docs/MACOS.md) · [Mac 发布说明与 SHA-256](https://github.com/zjy6789/StarStudio/releases/tag/v0.31.38-macos-preview.1)
 
@@ -18,7 +18,15 @@ Mac 需 Python 3.12。在解压目录中运行 `/bin/sh setup-macos.sh`。Apple 
 2. 下载上方安装器，在发布页核对 SHA-256。安装器未签名。双击后确认安装到 `%LOCALAPPDATA%\StarStudio\1.0.0`。请保留此目录。
 3. 在 **增效工具 → Star Studio** 打开面板。首次启动按 Adobe 提示核对本机启动器。连接后顶栏应显示 **面板与后台 1.0.0**。后台随面板按需启动，空闲后退出。
 
-也可下载便携包，完整解压到固定目录，运行 `安装面板.cmd`。两种安装方式选一种。仅使用 CLI 或 Agent 可以直接运行便携包。请勿分享本机生成的 CCX 和 `bridge.json`。详见[安装、升级和使用指南](docs/WINDOWS.md)。
+<a id="portable"></a>
+
+**便携用法**。同一安装器内置完整便携包。在下载目录打开 PowerShell，运行下列命令即可解压，不会安装面板。目标目录须尚未存在。
+
+```powershell
+.\StarStudio-1.0.0-Windows-x64-Setup.exe --extract-only "$HOME\StarStudio-1.0.0"
+```
+
+解压后可直接运行 `starstudio.cmd`。后续如需 Photoshop，请保留这个目录并运行 `安装面板.cmd`。请勿分享本机生成的 CCX 和 `bridge.json`。详见[安装、升级和使用指南](docs/WINDOWS.md)。
 
 ## 一张星野照片的处理顺序
 
