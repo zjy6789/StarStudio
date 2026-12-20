@@ -11,8 +11,8 @@ import tifffile
 from backend.cli import main
 from backend.cli_files import InvalidInput
 from backend.server import Store
-from backend.sky_detail import enhance
-from backend.sky_signal import reference_enhance
+from backend.sky_detail import enhance, reference_support
+from backend.sky_signal import _reference_color, reference_enhance
 
 
 def field(seed=4, shape=(480, 720)):
@@ -92,6 +92,42 @@ def test_color_reference_rejects_misregistration_and_keeps_invalid_tiles_neutral
     result, weights, stats = reference_enhance(base,ref,'nebula',.5)
     assert not weights[:100,:100].any()
     np.testing.assert_array_equal(result[:100,:100],base[:100,:100])
+
+
+def test_registered_clipping_fades_inward_without_cutting_a_square_hole():
+    # QA-024: a single clipped pixel used to jump from zero to 67% weight
+    # in one pixel, even inside a correctly registered patch.
+    mono = np.full((320,480), .25, 'f4')
+    mono[160,200] = -.006
+    mono[160,300] = .99
+    verified = np.ones((4,6), 'f4')
+    verified[0,0] = 0
+    valid, opacity = reference_support(mono,verified)
+    assert not opacity[:80,:80].any() and not opacity[valid==0].any()
+    for x in (200,300):
+        assert not opacity[154:167,x-6:x+7].any()
+        ray = opacity[160,x:x+35]
+        assert ray[-1] == 1 and np.all(np.diff(ray)>=0)
+        assert np.max(np.diff(ray)) < .1
+        assert abs(opacity[160,x+15]-opacity[169,x+12]) < .04
+    assert opacity[240,260] == 1
+
+
+def test_reference_color_rolls_off_at_mapped_source_border_only():
+    # Position the top of the reference 80 px inside the target. A narrow
+    # chromatic edge in the stretched TIFF must not become a bright stripe.
+    ref = np.full((800,960,3), 16000, 'u2')
+    ref[9:19,:,0] += 3000
+    ref[330:340,:,0] += 3000
+    valid = np.ones(ref.shape[:2], 'f4')
+    direct = _reference_color(ref,'nebula',{},valid,None,lambda:None)
+    report = {'targetToReference': [[1.,0.,0.],[0.,1.,-80.],[0.,0.,1.]]}
+    valid[:80] = 0
+    shifted = _reference_color(ref,'nebula',report,valid,None,lambda:None)
+    assert direct[14,450] > .01
+    assert shifted[94,450] < .1*direct[14,450]
+    assert shifted[414,450] == pytest.approx(direct[334,450],abs=.0001)
+    assert not shifted[:80].any()
 
 
 def test_detail_respects_base_color_levels_strength_and_hidden_source():

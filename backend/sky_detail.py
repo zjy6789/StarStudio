@@ -237,8 +237,13 @@ def reference_support(signal, mask):
     if mask.min() < 1:
         coverage = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST).astype('u1')
         valid *= coverage
-    margin = cv2.erode(valid, np.ones((13, 13), 'u1'))
-    margin *= cv2.GaussianBlur(margin, (0, 0), 5.)
+    # Keep the former six-pixel safety margin even on the diagonal. A
+    # blurred hard erosion still jumped to >60% next to isolated black pixels.
+    margin = cv2.distanceTransform(valid.astype('u1'), cv2.DIST_L2, 5)
+    margin -= 8.5
+    margin /= 18
+    np.clip(margin, 0, 1, out=margin)
+    margin *= margin*(3-2*margin)
     # No contribution across a clipped or out-of-frame edge. Fade unreliable
     # areas, and downweight the finest scale near the local noise floor.
     if coverage is not None:

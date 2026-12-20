@@ -92,8 +92,21 @@ def _reference_color(source, mode, report, valid, protection, check):
     scale = min(1., 3072/max(h, w), max(.5, 640/min(h, w)))
     size = max(1, round(w*scale)), max(1, round(h*scale))
     side = min(size)
+    edge = None
     if 'targetToReference' in report:
-        source = _warp(source, np.asarray(report['targetToReference']), (h, w))
+        matrix = np.asarray(report['targetToReference'])
+        # A stretched TIFF can contain a colored stacking rim. Fade only
+        # where its actual footprint ends inside the target, not at every
+        # dark pixel, user selection or edge of an already aligned crop.
+        footprint = cv2.warpPerspective(np.ones(source.shape[:2],'u1'),
+            matrix @ np.diag([w/size[0], h/size[1], 1.]), size,
+            flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP)
+        if not footprint.all():
+            distance = cv2.distanceTransform(footprint, cv2.DIST_L2, 5)
+            edge = smooth((distance/side-.01)/.05)
+            del distance
+        del footprint
+        source = _warp(source, matrix, (h, w))
     check()
     low = cv2.resize(source, size, interpolation=cv2.INTER_AREA).astype('f4')/65535
     r, g, b = cv2.split(low)
@@ -129,6 +142,8 @@ def _reference_color(source, mode, report, valid, protection, check):
         excluded = cv2.resize((protection==1).astype('f4'), size, interpolation=cv2.INTER_AREA)
         valid[excluded>0] = 0
         np.minimum(field, estimate(valid), out=field)
+    if edge is not None:
+        field *= edge
     return cv2.resize(field, (w,h), interpolation=cv2.INTER_LINEAR)
 
 
