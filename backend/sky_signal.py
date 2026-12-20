@@ -5,7 +5,7 @@ import numpy as np
 from .background import mask_data
 from .cli_files import InvalidInput, LOCAL_MODES
 from .sky_detail import (_limit_protected, _smooth, _warp, align_reference, enhance,
-                         protect_cores, reference_support, validate_base)
+                         protect_cores, reference_support, terrain_distance, validate_base)
 from .star_processing import smooth
 
 
@@ -50,9 +50,33 @@ def _bands(base, mode, check, protect):
             return cap*np.tanh(field/(np.maximum(.17, fine)*cap*1.35))
         return {'structure': limit(wide, medium, large, .125, 1.),
                 'texture': limit(fine-middle, small, medium, .045, .52)}, valid
+    if mode == 'airglow-green':
+        # Broad airglow can be weaker than the blue continuum and wider than
+        # a local background filter. Estimate only the common upper-sky cast.
+        distance = terrain_distance(luma)
+        if distance is not None:
+            valid *= smooth((distance-.007)/.033)
+        _exclude_flashes(g-np.maximum(r,b), valid, side, off)
+        clean = np.minimum(low[:,:,:3], cv2.GaussianBlur(low[:,:,:3], (0,0), side*.004)+4/255)
+        check()
+        color = clean[...,1]-(clean[...,0]+clean[...,2])*.5
+        top = len(color)//3
+        ratio = color[:top]/np.maximum(.08,clean[:top,:,1])
+        samples = ratio[valid[:top]>.5]
+        cast = max(0.,float(np.median(samples))) if samples.size else 0.
+        color -= cast*clean[...,1]
+        excess = _smooth(color,side*.014,valid)
+        delta = np.clip(excess-.35/255,0,10/255)
+        height = np.arange(len(color),dtype='f4')[:,None]/len(color)
+        delta *= smooth(delta/(3/255))*smooth((height-.24)/.315)
+        # Retain distinct high-altitude patches, but don't amplify a very
+        # broad green cast at the zenith merely because low sky is greener.
+        contrast = excess-_smooth(excess,side*.09,valid)
+        patch = np.clip(contrast-.016,0,10/255)*smooth((excess-.008)/.012)
+        return {mode: np.maximum(delta,patch)}, valid
     # Local color excess must be present against BOTH other channels.
     # Ratios suppress achromatic structures under an overall color cast.
-    target, a, b = (g, r, b) if mode == 'airglow-green' else (r, g, b)
+    target, a = r, g
     narrow, wide = ((.005, .069) if mode == 'nebula' else (.018, .14))
     _exclude_flashes(target-np.maximum(a,b), valid, side, off)
     def contrast(other):
@@ -200,6 +224,12 @@ def reference_enhance(base, source, mode, strength, *, auto_align=False, protect
     protect_cores(base, margin)
     field *= margin
     del margin
+    result, field, signal = _apply_color(base, field, mode, strength, protect, layers, check, progress)
+    signal['source'] = 'reference'
+    return result, field, dict(alignment=stats, signal=signal)
+
+
+def _apply_color(base, field, mode, strength, protect, layers, check, progress):
     # Independent, full-strength Linear Light corrections. Preserve channel
     # ratios at highlights by bounding the common amount before splitting.
     tint = np.array({'nebula': (.53,.08,.15), 'airglow-green': (-.43,2.05,.11),
@@ -230,9 +260,9 @@ def reference_enhance(base, source, mode, strength, *, auto_align=False, protect
     if layers is not None:
         layers[mode] = layer
     signal = dict(mode=mode, coverage=round(float(np.mean(field>.05)),6),
-                  protected=protect is not None, spectralIdentification=False, source='reference')
+                  protected=protect is not None, spectralIdentification=False)
     check()
-    return result, field, dict(alignment=stats, signal=signal)
+    return result, field, signal
 
 
 def local_enhance(base, mode, strength, *, protection=None, layers=None, canceled=lambda: False, progress=lambda x: None):
@@ -258,9 +288,15 @@ def local_enhance(base, mode, strength, *, protection=None, layers=None, cancele
     if protect is not None and protect.max() == 1 and protect.min() < 1:
         _limit_protected(fields, estimate(None), check)
     progress(.55)
+    if mode == 'airglow-green':
+        # Use the same RGB tint as reference mode. The original low-sky
+        # edit encoded its full correction at 76% layer opacity.
+        amount = fields[mode]
+        amount /= .76
+        protect_cores(base, amount)
+        return _apply_color(base, amount, mode, strength, protect, layers, check, progress)
     mask = np.empty((h, w), 'f4')
     out = base.copy()
-    channel = 1 if mode == 'airglow-green' else 0
     for y in range(0, h, 128):
         check()
         rows = slice(y, y+128)
@@ -276,8 +312,8 @@ def local_enhance(base, mode, strength, *, protection=None, layers=None, cancele
             rgb *= (1+(fields['structure'][rows]+fields['texture'][rows])*strength)[..., None]
         else:
             # A bounded boost proportional to recorded light, never a fixed tint.
-            fields[mode][rows] *= np.minimum(rgb[..., channel], 1-peak)
-            rgb[..., channel] += strength*fields[mode][rows]
+            fields[mode][rows] *= np.minimum(rgb[..., 0], 1-peak)
+            rgb[..., 0] += strength*fields[mode][rows]
         progress(.55+.45*min(1, (y+128)/h))
     check()
     if layers is not None:

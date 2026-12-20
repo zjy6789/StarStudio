@@ -34,6 +34,25 @@ def test_local_chroma_rejects_global_cast_and_unrelated_hue(mode, channel):
         assert not np.any(weights[:, 210:290]) and np.array_equal(out[:, 210:290], opposite[:, 210:290])
 
 
+def test_green_airglow_recovers_broad_low_sky_on_both_sides_without_coloring_land():
+    y, x = np.indices((400,640), dtype='f4')
+    rgb = np.full((400,640,3), .34, 'f4')
+    # A blue sky with a green excess over the mean, even when blue is strongest.
+    rgb[...,0] -= .06
+    rgb[...,2] += .06
+    rgb[...,1] += .025*np.clip((y-115)/125,0,1)*np.clip((abs(x-320)-85)/85,0,1)
+    rgb[(x>440) & (y>350-.25*(x-440))] = [.055,.18,.06]
+    out, mask, _ = local_enhance(rgb,'airglow-green',.25)
+    delta = out-rgb
+    for area in (np.s_[275:355,30:130], np.s_[256:286,502:601]):
+        assert delta[area][...,1].mean() > .009
+        assert mask[area].mean() > .65
+    for area in (np.s_[:80], np.s_[260:,280:360], np.s_[365:,490:]):
+        assert not mask[area].any() and not delta[area].any()
+    np.testing.assert_array_equal(local_enhance(np.full_like(rgb,[.215,.35,.24]),'airglow-green',.5)[0],
+                                  np.full_like(rgb,[.215,.35,.24]))
+
+
 def test_candidate_map_is_soft_preserves_alpha_and_respects_protected_pixels():
     img = np.dstack([field(0), np.ones((384, 640), 'f4')])
     protect = np.zeros((384, 640, 1), 'f4')
@@ -164,7 +183,7 @@ def test_moving_feather_across_gradient_cannot_invent_a_signal(mode):
         bands = {}
         out, scope, _ = local_enhance(base, mode, .4, protection=protect[...,None], layers=bands)
         for name, signal in bands.items():
-            limit = reference[name]*(1-protect)
+            limit = reference[name]*(1-protect[...,None] if signal.ndim==3 else 1-protect)
             assert np.all(signal >= np.minimum(0, limit)-1e-7)
             assert np.all(signal <= np.maximum(0, limit)+1e-7)
         limit = (full-base)*(1-protect[...,None])
