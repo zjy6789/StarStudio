@@ -764,7 +764,7 @@ test('live star and sky pages recall different processing choices without a prev
     await check('glowEnabled',second);await check('processSplitGlow',second);
     await h.emit('backgroundTab');await pick('backgroundSource',second?3:4);
     await pick('detailMode',second?0:2);await amount('detailAmount',second?'35':'52');
-    await check('detailProtect',!second);
+    await check('detailProtect',!second);await check('detailSiril',second);
   }
   for(const second of [false,true,false]){
     h.host.app.activeDocument=second?b:h.doc;await h.tick(800);
@@ -774,6 +774,7 @@ test('live star and sky pages recall different processing choices without a prev
     assert.equal(Number(h.get('detailRange').value),second?35:52);
     assert.equal(h.get('detailMode').selectedIndex,second?0:2);
     assert.equal(h.get('detailProtect').checked,!second);
+    assert.equal(h.get('detailSiril').checked,second);
     await h.emit('processTab');
     assert.equal(value('processSource'),second?11:12);
     assert.equal(value('processBackground'),second?14:13);

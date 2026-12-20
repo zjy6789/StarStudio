@@ -248,7 +248,7 @@ async function main(){
   const ui=detail.exports.setup({run:fn=>fn(),api,status:msg=>{report.detailStatus=msg;},report:noop,
     selectedLayer:()=>({doc,layer:background}),isBusy:()=>false,refresh:noop,ensureService:async()=>{},
     job:cloudResult});
-  control('detailMode').selectedIndex=1;
+  control('detailMode').selectedIndex=0;
   control('detailMode').change();
   await control('detailChoose').click();
   const detailID=ui.previewDocumentID();owned.add(detailID);
@@ -271,7 +271,7 @@ async function main(){
   doc.activeHistoryState=cloudState;
   const detailLayer=host.skyLayers(doc,background)[0];
   check(cloudGroup(detailLayer,2) && !diff(await capture(doc),after),'sky redo');
-  control('detailMode').selectedIndex=4;control('detailMode').change();
+  control('detailMode').selectedIndex=3;control('detailMode').change();
   control('detailAmount').value=25;
   await control('detailChoose').click();
   const airID=ui.previewDocumentID();owned.add(airID);

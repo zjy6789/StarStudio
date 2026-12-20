@@ -30,7 +30,7 @@ async function check() {
   assert.equal(doc.layers[1].id,pair.backgroundID);
   const ui=detail.exports.setup({run:fn=>fn(),api,status:noop,report:noop,refresh:noop,
     selectedLayer:()=>({doc,layer}),isBusy:()=>false,ensureService:noop,job:cloudResult});
-  for(const [mode,n] of [[1,2],[4,1]]) {
+  for(const [mode,n] of [[0,2],[3,1]]) {
     control('detailMode').selectedIndex=mode;
     control('detailMode').change();
     await control('detailChoose').click();

@@ -5,19 +5,20 @@ const $=id=>document.getElementById(id);
 function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureService,isStarPreview,onApplied=()=>{}}) {
   const {app,constants}=host;
   const hint=$('detailSummary').textContent;
-  const modes=['siril','milkyway','nebula','airglow-green','airglow-red'];
-  const names=['Siril 细节','银河细节','发射星云候选','绿色气辉候选','红色气辉候选'];
+  const modes=['milkyway','nebula','airglow-green','airglow-red'];
+  const names=['银河细节','发射星云候选','绿色气辉候选','红色气辉候选'];
   const labels={structure:'银河明暗与暗带',texture:'云气细纹理',nebula:'红色星云候选',
     'airglow-green':'绿色气辉候选','airglow-red':'红色气辉候选'};
   const groupName=()=> '云气增强 · '+names[$('detailMode').selectedIndex];
   const applied=new Map();
   const detached=new Set();
   const duplicateMessage='此底图已有同类增强。请调整对应增强层的不透明度，或选择其他模式。';
-  $('detailMode').selectedIndex=1;
+  $('detailMode').selectedIndex=0;
   const mode=()=>modes[$('detailMode').selectedIndex];
-  const instructions=()=>mode()==='siril'?hint:mode()==='milkyway'?'只提取局部明暗。可选中地景或亮星加以保护。':
+  const useReference=()=>$('detailSiril').checked;
+  const instructions=()=>useReference()?hint:mode()==='milkyway'?'只提取局部明暗。可选中地景或亮星加以保护。':
     '按局部颜色筛选，不能区分所有灯光与真实信号。可选中地景或灯光加以保护。';
-  let preview=null,task=null,canceled=false,adjusting=null,revision=0;
+  let preview=null,task=null,canceled=false,adjusting=null,revision=0,reference=null;
   const contains=id=>app.documents.some(d=>d.id===id);
   const remove=key=>key?api('/images/'+key,undefined,false,'DELETE').catch(()=>{}):Promise.resolve();
 
@@ -31,7 +32,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     let strength;
     try {strength=amount();} catch(_) {strength=Number($('detailRange').value);}
     return {mode:$('detailMode').selectedIndex,amount:strength,
-      auto:$('detailAuto').checked,protect:$('detailProtect').checked};
+      siril:useReference(),reference,auto:$('detailAuto').checked,protect:$('detailProtect').checked};
   }
   const defaults=photoSettings();
   let photoID;
@@ -47,6 +48,7 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     photoID=id ?? null;
     const p=activePreview();
     $('detailMode').selectedIndex=p?.mode ?? saved.mode;
+    $('detailSiril').checked=saved.siril;reference=saved.reference;
     $('detailAmount').value=saved.amount;$('detailRange').value=saved.amount;
     $('detailAuto').checked=saved.auto;$('detailProtect').checked=saved.protect;
     $('detailBefore').checked=!!p?.before;$('detailWeights').checked=!!p?.scope;
@@ -81,7 +83,8 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
       }
       if(prior && prior.base!==layer.id) throw new Error('此增强组来自其他底图，请核对图层顺序。');
       // Older PSDs retained Photoshop's localized suffix on a duplicated sky.
-      if(prior?prior.mode===mode():item.name.replace(/(?: (?:拷贝|copy)(?: \d+)?)+$/i,'')===groupName())
+      const name=item.name.replace(/(?: (?:拷贝|copy)(?: \d+)?)+$/i,'');
+      if(prior?prior.mode===mode():name===groupName() || mode()==='milkyway' && name==='云气增强 · Siril 细节')
         throw new Error(duplicateMessage);
     }
     return {doc,docID:doc.id,layer,parents:parents.join('/'),history:doc.activeHistoryState.id,top:stack[0],sky:host.skyVisibility(doc,layer)};
@@ -123,10 +126,12 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     try {selected=!!selectedLayer('backgroundSource').layer;} catch(_) {}
     $('detailChoose').disabled=busy || !selected;
     $('detailMode').disabled=busy || !!p;
+    $('detailSiril').disabled=busy || !!p;
+    $('detailReplace').disabled=busy || !!p;
     const scope=$('detailWeights').checked;
     let reason=!selected?'请先选择无星底图。':!p?'请先生成增强预览。':scope?'关闭「查看作用范围」后可应用。':'';
     if(!busy && !reason) {
-      try {validate(preview);} catch(_) {reason='文档或预览已变化，请取消后回到源照片重新生成预览。';}
+      try {validate(preview);} catch(_) {reason='文档或预览已变化，请取消后重新生成。可在应用后的增强组上画蒙版。';}
       if(!reason) try {checkedStrength(preview);} catch(e) {reason=e.message;}
     }
     const applyButton=$('detailApply');
@@ -224,6 +229,16 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
       }
     },{commandName:'预览云气增强'});
   }
+  async function pickReference() {
+    const owner=photoID;
+    const file=await fs.getFileForOpening({types:['tif','tiff'],allowMultiple:false});
+    if(!file) return null;
+    if(owner!==photoID) throw Error('照片已切换，请重新选择参考图。');
+    if(!file.nativePath) throw Error('请从本地选择 Siril 无星 TIFF。');
+    reference={name:file.name,nativePath:file.nativePath};
+    showMode();
+    return reference;
+  }
   async function choose() {
     if(activePreview() && contains(preview.tabID) && !owned(preview))
       throw Error('云气预览已改动或另存。请先取消，保留修改后回到源照片。');
@@ -234,8 +249,8 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
       throw Error('请回到无星底图所在的原工程再生成预览。');
     amount();
     await host.checkCloudBase(input.doc,input.layer);
-    const external=mode()==='siril';
-    const file=external?await fs.getFileForOpening({types:['tif','tiff'],allowMultiple:false}):null;
+    const external=useReference();
+    const file=external?(reference || await pickReference()):null;
     if(external && !file) return;
     const samePhoto=preview?.input.docID===input.docID;
     if(await discard() && samePhoto) throw Error('已保留改动的预览，请回到源照片重新生成。');
@@ -265,17 +280,20 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
       updateActions(true);
       if(canceled) return;
       const stats=result.alignment;
-      const roles=external || mode()==='milkyway'?['structure','texture']:[mode()];
+      const luminance=mode()==='milkyway';
+      const roles=luminance?['structure','texture']:[mode()];
+      const scope=!external || !luminance;
       if(!result.packed16 || !Array.isArray(result.layers) || result.layers.length!==roles.length ||
          result.layers.some((l,i)=>l.role!==roles[i] || !l.image) || result.layers[0].image!==result.image ||
-         (external?!stats:!result.weightImage || result.signal?.mode!==mode()))
+         external!==!!stats || (external && !['verified','registered'].includes(stats.alignment)) ||
+         scope!==!!result.weightImage || (scope && result.signal?.mode!==mode()))
         throw new Error('请使用配套的云气增强后台。');
       preview=await create(input,meta,result);
-      $('detailSummary').textContent=external?file.name+' · '+(stats.alignment==='verified'?'原位核对通过':'已自动配准')+
+      const alignment=external?(stats.alignment==='verified'?'原位核对通过':'已自动配准')+
         ' · '+stats.verifiedRegions+'/'+stats.totalRegions+' 区域 · 中位偏差 '+stats.medianResidualPx+
-        ' 像素。未确认区域保留底图。'+(stats.sourceICC?'':'参考图无 ICC，仅取明暗。'):
-        '作用范围约 '+(100*result.signal.coverage).toFixed(1)+'%'+(protection?' · 已保护选区。':'。')+
-        '请检查灯光、地景和残星。取消预览后可切换模式。';
+        ' 像素。'+(stats.sourceICC?'':'参考图无 ICC，')+(luminance?'仅取明暗。':'仅参考局部色差。'):'';
+      $('detailSummary').textContent=alignment+(result.signal?'作用范围约 '+(100*result.signal.coverage).toFixed(1)+
+        '%。请检查地景和灯光。':'')+(protection?'已保护选区。':'');
       status('云气预览已生成。应用后可调整整组强度，单独开关或复制线性光层。');
     } finally {
       task=null;
@@ -352,14 +370,18 @@ function setup({run,api,job,status,report,selectedLayer,isBusy,refresh,ensureSer
     $('detailOptions').textContent='云气增强 '+(opened?'▴':'▾');
   });
   function showMode() {
-    const external=mode()==='siril';
+    const external=useReference();
     $('detailAutoRow').classList.toggle('collapsed',!external);
-    $('detailWeightsRow').classList.toggle('collapsed',external);
-    $('detailChoose').textContent=external?'选择无星 TIFF 并预览':'生成增强预览';
+    $('detailReference').classList.toggle('collapsed',!external || !reference);
+    $('detailReferenceName').textContent=external && reference?reference.name:'';
+    $('detailWeightsRow').classList.toggle('collapsed',external && mode()==='milkyway');
+    $('detailChoose').textContent=external && !reference?'选择无星 TIFF 并预览':'生成增强预览';
     $('detailSummary').textContent=instructions();
   }
   showMode();
   $('detailMode').addEventListener('change',()=>{showMode();updateActions();});
+  $('detailSiril').addEventListener('change',()=>{showMode();updateActions();});
+  $('detailReplace').addEventListener('click',()=>run(pickReference,false,true));
   $('detailWeights').addEventListener('change',()=>{
     if($('detailWeights').checked) $('detailBefore').checked=false;
     updateActions();return adjust();

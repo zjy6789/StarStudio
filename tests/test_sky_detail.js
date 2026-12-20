@@ -39,12 +39,14 @@ function harness(external=true) {
     job:async(request,started)=>{
       requests.push(request);started('testing');if(h.wait)await h.wait;
       if(h.error)throw h.error;
-      const roles=['siril','milkyway'].includes(request.mode)?['structure','texture']:[request.mode];
+      const roles=request.mode==='milkyway'?['structure','texture']:[request.mode];
       const layers=h.legacy?undefined:roles.map((role,i)=>({role,image:i?role:'result'}));
-      if(request.mode!=='siril')return {image:'result',packed16:true,layers,weightImage:'weights',
-        signal:{mode:request.mode,coverage:.08}};
-      return {image:'result',packed16:true,layers,alignment:{alignment:'registered',verifiedRegions:18,totalRegions:20,
-        medianResidualPx:.13,sourceICC:null}};
+      const result={image:'result',packed16:true,layers};
+      if(request.source && !h.noAlignment)result.alignment={alignment:'registered',verifiedRegions:18,totalRegions:20,
+        medianResidualPx:.13,sourceICC:null};
+      if(!request.source || request.mode!=='milkyway')Object.assign(result,{weightImage:'weights',
+        signal:{mode:request.mode,coverage:.08}});
+      return result;
     },
     report(){},status:(message,error)=>{messages.push({message,error});get('status').textContent=message;},refresh(){},
     onApplied:(doc,layer)=>{h.applied={doc,layer};},
@@ -53,7 +55,7 @@ function harness(external=true) {
     isBusy:()=>busy,selectedLayer:()=>({doc:h.source,layer:selected})
   });
   Object.assign(h,{ui,get,requests,deleted,messages,send:(id,event='click')=>get(id).events[event]()});
-  if(external){get('detailMode').selectedIndex=0;get('detailMode').events.change();}
+  if(external){get('detailSiril').checked=true;get('detailSiril').events.change();}
   ui.updateActions();
   return h;
 }
@@ -63,6 +65,78 @@ test('cloud page starts with local Milky Way processing without a TIFF picker',a
   assert.equal(h.get('detailChoose').textContent,'生成增强预览');
   await h.send('detailChoose');
   assert.equal(h.requests[0].mode,'milkyway');assert.ok(!h.opened);
+});
+
+test('all four subjects accept the same optional TIFF and scope cannot be applied',async()=>{
+  const h=harness();
+  for(const [i,mode] of ['milkyway','nebula','airglow-green','airglow-red'].entries()) {
+    h.get('detailMode').selectedIndex=i;await h.send('detailMode','change');
+    h.opened=false;
+    await h.send('detailChoose');
+    assert.equal(h.opened,i===0);
+    assert.equal(h.requests[i].mode,mode);
+    assert.equal(h.requests[i].source,h.file.nativePath);
+    assert.equal(h.get('detailSiril').disabled,true);
+    assert.equal(h.get('detailReplace').disabled,true);
+    assert.match(h.get('detailSummary').textContent,/18\/20/);
+    if(i) {
+      assert.match(h.get('detailSummary').textContent,/色差/);
+      assert.doesNotMatch(h.get('detailSummary').textContent,/仅取明暗/);
+      h.get('detailWeights').checked=true;await h.send('detailWeights','change');
+      await assert.rejects(h.send('detailApply'),/作用范围/);
+      h.get('detailWeights').checked=false;await h.send('detailWeights','change');
+    }
+    await h.send('detailApply');
+    assert.equal(h.get('detailSiril').disabled,false);
+    assert.equal(h.source.layers[0].layers.length,i?1:2);
+    assert.equal(h.source.layers.at(-2),h.original);
+  }
+  assert.equal(h.history.length,4);
+});
+
+test('reference reuse stays in its document, opt out skips the file and cancellation keeps the previous choice',async()=>{
+  const h=harness(),file=h.file;
+  h.ui.changePhoto(h.source.id,h.ui.photoSettings());
+  h.file=null;await h.send('detailChoose');
+  assert.equal(h.requests.length,0);
+  h.file=file;await h.send('detailChoose');await h.send('detailCancel');
+  const saved=h.ui.photoSettings();
+  h.ui.changePhoto(88);assert.equal(h.get('detailSiril').checked,false);
+  assert.doesNotMatch(h.get('detailReferenceName').textContent,/starless/);
+  h.ui.changePhoto(h.source.id,saved);
+  assert.match(h.get('detailReferenceName').textContent,/starless_result/);
+  h.file=null;await h.send('detailReplace');
+  await h.send('detailChoose');assert.equal(h.requests.at(-1).source,file.nativePath);
+  await h.send('detailCancel');
+  h.file={name:'新.tif',nativePath:'G:/新.tif'};await h.send('detailReplace');
+  await h.send('detailChoose');assert.equal(h.requests.at(-1).source,h.file.nativePath);
+  await h.send('detailCancel');
+  h.get('detailSiril').checked=false;await h.send('detailSiril','change');
+  h.opened=false;await h.send('detailChoose');
+  assert.equal(h.opened,false);assert.equal(h.requests.at(-1).source,undefined);
+});
+
+test('a reference color result without alignment never opens a preview',async()=>{
+  const h=harness();h.noAlignment=true;
+  h.get('detailMode').selectedIndex=1;await h.send('detailMode','change');
+  await assert.rejects(h.send('detailChoose'),/配套/);
+  assert.equal(h.ui.previewDocumentID(),null);assert.equal(h.history.length,0);
+});
+
+test('a reopened legacy Siril detail group counts as Milky Way regardless of the chosen input',async()=>{
+  const h=harness(false),doc=h.source;
+  const layer=h.layer(doc,'银河明暗与暗带');
+  layer.blendMode='linearLight';
+  const group=h.layer(doc,'云气增强 · Siril 细节 拷贝');
+  Object.assign(group,{layers:[layer],visible:true,opacity:40,blendMode:'passThrough'});
+  doc.layers.unshift(group);
+  await assert.rejects(h.send('detailChoose'),/同类增强/);
+  h.get('detailSiril').checked=true;await h.send('detailSiril','change');
+  await assert.rejects(h.send('detailChoose'),/同类增强/);
+  assert.equal(h.requests.length,0);assert.ok(!h.opened);
+  h.get('detailMode').selectedIndex=1;await h.send('detailMode','change');
+  await h.send('detailChoose');assert.equal(h.requests[0].mode,'nebula');
+  assert.equal(h.requests[0].source,h.file.nativePath);
 });
 
 test('the cloud apply button states how to proceed when disabled and tracks scope, cancel and manual edits',async()=>{
@@ -88,13 +162,13 @@ test('a repeated cloud correction only labels the matching mode and layer, prese
   await h.send('detailChoose');await h.send('detailApply');
   await assert.rejects(h.send('detailChoose'),/同类增强/);
   assert.match(label.textContent,/同类增强/);
-  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
+  h.get('detailMode').selectedIndex=1;await h.send('detailMode','change');
   assert.doesNotMatch(label.textContent,/同类增强|撤销/);
   assert.match(label.textContent,/发射星云/);
-  h.get('detailMode').selectedIndex=1;await h.send('detailMode','change');
+  h.get('detailMode').selectedIndex=0;await h.send('detailMode','change');
   await assert.rejects(h.send('detailChoose'),/同类增强/);
   h.select(h.backdrop);h.ui.updateActions();assert.doesNotMatch(label.textContent,/同类增强/);
-  label.textContent='其他错误';h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
+  label.textContent='其他错误';h.get('detailMode').selectedIndex=1;await h.send('detailMode','change');
   assert.equal(label.textContent,'其他错误');
   assert.equal(h.requests.length,1);assert.equal(h.source.layers.length,3);
 });
@@ -105,21 +179,23 @@ test('switching photos restores mode, strength, auto alignment and protection wi
   h.get('detailAmount').value='52';await h.send('detailAmount','change');
   const first=h.ui.photoSettings();
   h.ui.changePhoto(81);h.ui.updateActions();
-  assert.equal(h.get('detailMode').selectedIndex,1);
+  assert.equal(h.get('detailMode').selectedIndex,0);
+  assert.equal(h.get('detailSiril').checked,false);
   assert.equal(h.get('detailAuto').checked,true);
   assert.equal(h.get('detailProtect').checked,false);
   assert.equal(Number(h.get('detailAmount').value),35);
-  h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
   h.get('detailRange').value=0;await h.send('detailRange','input');
   const second=h.ui.photoSettings();
   h.ui.changePhoto(h.source.id,first);
   assert.equal(h.get('detailMode').selectedIndex,0);
+  assert.equal(h.get('detailSiril').checked,true);
   assert.equal(h.get('detailAuto').checked,false);
   assert.equal(h.get('detailProtect').checked,true);
   assert.equal(Number(h.get('detailRange').value),52);
   assert.match(h.get('detailChoose').textContent,/TIFF/);
   h.ui.changePhoto(81,second);
-  assert.equal(h.get('detailMode').selectedIndex,3);
+  assert.equal(h.get('detailMode').selectedIndex,2);
   assert.equal(Number(h.get('detailAmount').value),0);
   assert.equal(h.requests.length,0);assert.ok(!h.opened);
 });
@@ -127,7 +203,7 @@ test('switching photos restores mode, strength, auto alignment and protection wi
 test('an open cloud preview stays attached to its owner while another photo changes mode and strength',async()=>{
   const h=harness(false);
   h.ui.changePhoto(h.source.id);
-  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
+  h.get('detailMode').selectedIndex=1;await h.send('detailMode','change');
   await h.send('detailChoose');
   const tab=h.app.activeDocument,summary=h.get('detailSummary').textContent;
   h.get('detailWeights').checked=true;await h.send('detailWeights','change');
@@ -137,12 +213,12 @@ test('an open cloud preview stays attached to its owner while another photo chan
   assert.equal(h.ui.previewSourceID(),h.source.id);
   assert.equal(h.get('detailApply').disabled,true);assert.equal(h.get('detailCancel').disabled,true);
   assert.equal(h.get('detailMode').disabled,false);assert.equal(h.get('detailWeights').checked,false);
-  h.get('detailMode').selectedIndex=4;await h.send('detailMode','change');
+  h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
   h.get('detailAmount').value=76;await h.send('detailAmount','change');
   assert.equal(tab.layers[1].opacity,35);assert.equal(tab.layers[0].opacity,100);
   assert.equal(h.messages.at(-1).error,undefined);
   h.app.activeDocument=tab;h.ui.changePhoto(h.source.id,saved);h.ui.updateActions();
-  assert.equal(h.get('detailMode').selectedIndex,2);
+  assert.equal(h.get('detailMode').selectedIndex,1);
   assert.equal(h.get('detailWeights').checked,true);
   assert.equal(h.get('detailSummary').textContent,summary);
   assert.equal(h.get('detailApply').disabled,true);
@@ -162,7 +238,7 @@ for(const edit of ['none','saved','edited']) test('creating a preview for a seco
   next.mode='rgb';sky.visible=true;sky.opacity=sky.fillOpacity=100;
   next.layers=[sky];h.source=next;h.select(sky);
   h.app.activeDocument=next;h.ui.changePhoto(next.id);h.ui.updateActions();
-  h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
   h.get('detailRange').value=47;await h.send('detailRange','input');
   await h.send('detailCancel');
   assert.ok(h.app.documents.includes(previous));
@@ -263,7 +339,7 @@ test('cloud Apply while Photoshop is busy waits for the final slider value and n
 
 test('direct modes reuse the original sky, protect the selection and never apply the weight view',async()=>{
   for(const [index,mode] of ['milkyway','nebula','airglow-green','airglow-red'].entries()) {
-    const h=harness();h.get('detailMode').selectedIndex=index+1;await h.send('detailMode','change');
+    const h=harness(false);h.get('detailMode').selectedIndex=index;await h.send('detailMode','change');
     h.get('detailProtect').checked=true;
     await h.send('detailChoose');
     assert.equal(h.requests[0].mode,mode);assert.equal(h.requests[0].protection,'protection');
@@ -580,7 +656,7 @@ test('a Photoshop copy suffix on the output sky does not allow duplicate enhance
   assert.equal(sky.layers[0].name,name);
   assert.equal(group.name,name);
   assert.equal(h.requests.length,1);
-  h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
   await h.send('detailChoose');
   assert.equal(h.requests.length,2);
 });
@@ -596,7 +672,7 @@ test('reopened cloud groups with an old Photoshop copy suffix still block only t
     doc.layers.unshift(group);
     await assert.rejects(h.send('detailChoose'),/同类增强/);
     assert.equal(h.requests.length,0);
-    h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
+    h.get('detailMode').selectedIndex=1;await h.send('detailMode','change');
     await h.send('detailChoose');
     assert.equal(h.requests.length,1);
     assert.equal(group.name,'云气增强 · 银河细节'+suffix);
@@ -628,7 +704,7 @@ test('a true Background can keep separate nebula and Siril groups without being 
   const h=harness();
   h.original.isBackgroundLayer=true;
   await h.send('detailChoose');await h.send('detailApply');
-  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
+  h.get('detailMode').selectedIndex=1;await h.send('detailMode','change');
   await h.send('detailChoose');await h.send('detailApply');
   assert.ok(h.original.isBackgroundLayer);
   assert.deepEqual(h.source.layers.slice(0,2).map(x=>x.layers.length),[1,2]);
@@ -640,7 +716,7 @@ test('airglow adds its own change above existing Milky Way detail, retaining bot
   h.get('detailAmount').value=40;
   await h.send('detailChoose');await h.send('detailApply');
   const first=h.source.layers[0];
-  h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
   h.get('detailAmount').value=25;
   await h.send('detailChoose');
   assert.equal(h.requests.at(-1).layers,true);
@@ -661,7 +737,7 @@ test('a second enhancement stops if the first group was detached or a full image
   for(const reason of ['detached','modified','oldBridge']) {
     const h=harness();
     await h.send('detailChoose');await h.send('detailApply');
-    h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+    h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
     if(reason==='detached') h.source.layers.push(h.source.layers.shift());
     if(reason==='modified') h.source.layers[0].blendMode='normal';
     h.legacy=reason==='oldBridge';
@@ -675,7 +751,7 @@ test('a second enhancement stops if the first group was detached or a full image
 test('a changed prior layer in an additional preview prevents writeback and closing user work',async()=>{
   const h=harness();
   await h.send('detailChoose');await h.send('detailApply');
-  h.get('detailMode').selectedIndex=3;await h.send('detailMode','change');
+  h.get('detailMode').selectedIndex=2;await h.send('detailMode','change');
   await h.send('detailChoose');
   const tab=h.app.activeDocument;
   tab.layers[2].layers[0].visible=false;
