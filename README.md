@@ -6,7 +6,11 @@
 
 **[下载 Windows x64 版 0.31.38](https://github.com/zjy6789/StarStudio/releases/download/v0.31.38-beta.1/StarStudio-0.31.38-RC52-Windows-x64.zip)** · [可选的 Agent 技能](https://github.com/zjy6789/StarStudio/releases/download/v0.31.38-beta.1/StarStudio-Agent-Skill-dd2f11c.zip) · [发布说明与 SHA-256](https://github.com/zjy6789/StarStudio/releases/tag/v0.31.38-beta.1) · [报告问题](https://github.com/zjy6789/StarStudio/issues)
 
-## 在 Photoshop 中开始
+**[下载 macOS 源码预览版](https://github.com/zjy6789/StarStudio/releases/download/v0.31.38-macos-preview.1/StarStudio-0.31.38-macOS-source-preview.1.zip)** · [Mac 准备步骤](docs/MACOS.md) · [Mac 发布说明与 SHA-256](https://github.com/zjy6789/StarStudio/releases/tag/v0.31.38-macos-preview.1)
+
+Mac 需 Python 3.12。在解压目录中运行 `/bin/sh setup-macos.sh`。Apple 芯片和 Intel 均已在 [macOS 15 验证](https://github.com/zjy6789/StarStudio/actions/runs/50620548438) 离线处理、本机后台、启动器和 CCX 生成。**Mac 版 Photoshop 安装与画布交互仍待实机验证**，请用副本试验。当前没有经过 Apple 签名和公证的独立安装程序。
+
+## 在 Windows 版 Photoshop 中开始
 
 本次 Beta 保留 RC52 的独立面板和后台。适用于 Windows 10 / 11 x64、Photoshop 2024（25.0）或更高版本。安装面板需要 Adobe Creative Cloud 桌面应用，请先启动过一次 Photoshop。无需自行安装 Python。大批量 RAW 建议 32 GB 内存并预留 SSD 缓存空间。
 
