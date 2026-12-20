@@ -25,7 +25,7 @@ Star Studio 自有代码按 GPL-3.0-or-later 发布，完整许可在根目录 L
 | 组件 | 用途 | 许可与原项目 |
 | --- | --- | --- |
 | Astroalign | 三角星点匹配及变换估计 | MIT · [quatrope/astroalign](https://github.com/quatrope/astroalign) |
-| SEP | 星点背景估计、检测与质心 | LGPL-3.0 · [sep-developers/sep](https://github.com/sep-developers/sep) |
+| SEP | 星点背景估计、检测与质心 | LGPL-3.0-or-later · [sep-developers/sep](https://github.com/sep-developers/sep) |
 | rawpy | RAW 解码 Python 接口 | MIT · [letmaik/rawpy](https://github.com/letmaik/rawpy) |
 | LibRaw | RAW 解码库 | LGPL-2.1 / CDDL 双许可，分发按 LGPL-2.1 · [LibRaw](https://www.libraw.org/) |
 | OpenCV | 投影精化、Lanczos4 重采样及形态学 | Apache-2.0 · [opencv/opencv](https://github.com/opencv/opencv) |
@@ -41,6 +41,14 @@ Star Studio 自有代码按 GPL-3.0-or-later 发布，完整许可在根目录 L
 Nikon Z5_2 的九个校准矩阵整数取自 [RawSpeed 相机数据库](https://github.com/darktable-org/rawspeed/blob/develop/data/cameras.xml)，由 RawSpeed camera database contributors 贡献，按 [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) 使用。`vendor/stack-camera-calibrations.json` 转为 1/10000 小数单位并保留来源、署名及相同许可；仅用于该型号解码器返回空矩阵的情况。
 
 DNG 写出遵循 [Adobe DNG 规范](https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/digital-negative.html)。This product includes DNG technology under license by Adobe.
+
+## Windows 试用包可选的 SEP 构建
+
+若 `licenses/components.json` 中 SEP 带有 `modified`，本包采用 Star Studio 于 2026-12-20 修改的 [SEP 1.4.1](https://pypi.org/project/sep/1.4.1/)。原版权归 Emmanuel Bertin 和 SEP 开发者。只调整 `extract.c` 中 `addobjdeep` 追加对象和像素时的内存分配，许可见 `vendor/SEP-LGPL-3.0.txt` 与根目录 `LICENSE`。
+
+原始源码位于 `licenses/third-party-sources.zip`。修改与构建脚本为 `licenses/build_sep.py`。用独立的 64 位 Python 3.12 环境，安装 SEP 1.4.1、NumPy 2.5.3、setuptools 84.0.0、Cython 3.2.9，配合 MSVC 和 Windows SDK，在包的根目录运行 `python licenses/build_sep.py licenses/third-party-sources.zip sep-rebuild`。新目录包含修改后的源码和可替换的动态模块。脚本会与环境中的标准 SEP 独立对照。
+
+项目源码构建时，`python -m tools.build_candidate --number N --optimized-sep` 启用此构建。省略 `--optimized-sep` 使用标准模块。也可在退出试用后台后，在独立副本的 `runtime/_internal` 替换同名 SEP 扩展。允许为调试修改而进行逆向工程。
 
 ## Windows Release 的运行环境
 

@@ -1,6 +1,8 @@
 """Build a portable, side-by-side candidate. Does not contact or install into PS."""
 import argparse
+import base64
 from hashlib import sha256
+from importlib.machinery import EXTENSION_SUFFIXES
 import importlib.metadata as metadata
 import json
 from pathlib import Path
@@ -63,6 +65,31 @@ def licenses(stage, sources):
     shutil.copy2(sources, target)
 
 
+def optimized_sep(stage):
+    """Compile in a separate process. The venv and reusable frozen tree stay pristine."""
+    folder = stage/'licenses'
+    script = folder/'build_sep.py'
+    shutil.copy2(ROOT/'tools/build_sep.py', script)
+    internal = stage/'runtime/_internal'
+    module = internal/('sep'+EXTENSION_SUFFIXES[0])
+    record = internal/'sep-1.4.1.dist-info/RECORD'
+    rows = record.read_text(encoding='utf8').splitlines()
+    row, = (i for i, line in enumerate(rows) if line.startswith(module.name+','))
+    with tempfile.TemporaryDirectory(prefix='sep-build-', dir=stage.parent) as work:
+        dest = Path(work)/'source'
+        subprocess.run([sys.executable, str(script), str(folder/'third-party-sources.zip'), str(dest)], check=True)
+        shutil.copy2(dest/module.name, module)
+    digest = sha256(module.read_bytes())
+    encoded = base64.urlsafe_b64encode(digest.digest()).decode('ascii').rstrip('=')
+    rows[row] = f'{module.name},sha256={encoded},{module.stat().st_size}'
+    record.write_text('\n'.join(rows)+'\n', encoding='utf8')
+    index = folder/'components.json'
+    components = json.loads(index.read_bytes())
+    sep, = (component for component in components if component['name'].lower() == 'sep')
+    sep.update(modified='Star Studio Windows allocation, 2026-12-20', build='build_sep.py', sha256=digest.hexdigest())
+    index.write_text(json.dumps(components, indent=2), encoding='utf8')
+
+
 def build_runtime(build, plugin, reuse, qa=None):
     entry = build/'candidate_entry.py'
     template = (ROOT/'tools/candidate_entry.py').read_text(encoding='utf8')
@@ -93,6 +120,7 @@ def main():
     p.add_argument('--number', type=int, required=True)
     p.add_argument('--qa', action='store_true', help='Build a uniquely named QA panel on port 18766')
     p.add_argument('--skip-freeze', action='store_true')
+    p.add_argument('--optimized-sep', action='store_true', help='Build SEP with bounded allocation growth (MSVC and Cython)')
     p.add_argument('--sources', type=Path, help='Reuse a matching third-party source archive')
     args = p.parse_args()
     if sys.platform != 'win32' or sys.prefix == sys.base_prefix or args.number < 1:
@@ -120,6 +148,8 @@ def main():
         shutil.copytree(build/'frozen/StarStudioBridge', stage/'runtime')
         compile_cs('BridgeLauncher.cs', stage/'tools/StarStudioLauncher.exe')
         licenses(stage, args.sources)
+        if args.optimized_sep:
+            optimized_sep(stage)
         (stage/'使用说明.md').write_text(candidate_guide(version, qa), encoding='utf8')
         for guide in ('AGENT_GUIDE.md', 'CLI_REFERENCE.md', 'WORKFLOW_SCHEMA.md'):
             shutil.copy2(ROOT/'docs'/guide, stage/guide)

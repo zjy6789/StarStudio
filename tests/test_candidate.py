@@ -170,3 +170,61 @@ def test_frozen_entry_and_reuse_must_match_panel_and_backend(tmp_path, monkeypat
     (tmp_path/'runtime-source.sha256').write_text('outdated backend')
     with pytest.raises(ValueError, match='--skip-freeze'):
         build_candidate.build_runtime(tmp_path, directory, True)
+
+
+def test_optional_windows_sep_build_rejects_unverified_source_before_compilation(tmp_path):
+    from tools import build_sep
+
+    source = tmp_path/'third-party-sources.zip'
+    with zipfile.ZipFile(source, 'w') as archive:
+        archive.writestr('sep-1.4.1.tar.gz', b'not the verified sdist')
+    with pytest.raises(ValueError, match='SHA-256'):
+        build_sep.build(source, tmp_path/'compiled')
+    assert not (tmp_path/'compiled').exists()
+
+
+def test_windows_sep_verification_compares_isolated_catalogs_and_rejects_changes(tmp_path, monkeypatch):
+    from tools import build_sep
+
+    calls = []
+    def measure(cmd):
+        calls.append(cmd)
+        return b'other' if cmd[-1] == str(tmp_path) else b'original'
+
+    monkeypatch.setattr(subprocess, 'check_output', measure)
+    with pytest.raises(ValueError, match='SEP'):
+        build_sep.verify(tmp_path)
+    assert len(calls) == 2 and all('-I' in cmd for cmd in calls)
+
+
+def test_candidate_sep_changes_only_the_packaged_copy_and_tracks_its_hash(tmp_path, monkeypatch):
+    import base64
+    from hashlib import sha256
+    from importlib.machinery import EXTENSION_SUFFIXES
+
+    dest = tmp_path/'runtime/_internal'
+    dist = dest/'sep-1.4.1.dist-info'
+    dist.mkdir(parents=True)
+    module = dest/('sep'+EXTENSION_SUFFIXES[0])
+    module.write_bytes(b'original')
+    (dist/'RECORD').write_text('other,,\n'+module.name+',sha256=abc,8\n')
+    folder = tmp_path/'licenses'
+    folder.mkdir()
+    (folder/'components.json').write_text('[{"name":"sep","version":"1.4.1"}]')
+
+    def compile_sep(cmd, check):
+        assert check and cmd[-2] == str(folder/'third-party-sources.zip')
+        from pathlib import Path
+        output = Path(cmd[-1])
+        output.mkdir()
+        (output/module.name).write_bytes(b'compiled')
+
+    monkeypatch.setattr(subprocess, 'run', compile_sep)
+    build_candidate.optimized_sep(tmp_path)
+    assert module.read_bytes() == b'compiled'
+    digest = sha256(b'compiled')
+    text = base64.urlsafe_b64encode(digest.digest()).decode().rstrip('=')
+    assert (dist/'RECORD').read_text() == 'other,,\n'+module.name+',sha256='+text+',8\n'
+    assert json.loads((folder/'components.json').read_bytes())[0]['sha256'] == digest.hexdigest()
+    assert (folder/'build_sep.py').is_file()
+    assert not list(tmp_path.glob('sep-build-*'))
