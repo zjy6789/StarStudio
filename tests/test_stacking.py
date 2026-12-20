@@ -17,6 +17,34 @@ def stars(seed=52, size=384):
     return np.repeat(image[...,None],3,axis=2)
 
 
+def test_raw_normalization_preserves_all_codes_with_one_float_frame(monkeypatch):
+    import tracemalloc
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import rawpy
+
+    codes = np.arange(65536, dtype=np.uint16).reshape(256, 256)
+    pixels = np.tile(codes[..., None], (4, 4, 3))
+    pixels.flags.writeable = False
+    raw = SimpleNamespace(white_level=16383, postprocess=lambda **kw: pixels)
+    monkeypatch.setattr(rawpy, 'imread', lambda path: nullcontext(raw))
+    monkeypatch.setattr('backend.stack_io._raw_metadata', lambda *args: {'space':'camera'})
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        initial = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        frame, _ = read_frame('sample.nef')
+        allocated = tracemalloc.get_traced_memory()[1] - initial
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+    assert frame.dtype == np.float32
+    np.testing.assert_array_equal(frame, pixels.astype(np.float32)/65535)
+    assert allocated < frame.nbytes*1.5
+
+
 def test_dng_keeps_float_range_matrix_and_whitebalance(tmp_path):
     a=np.array([[[-.002,.1234567,1.8]]],dtype=np.float32)
     path=tmp_path/'result.dng'

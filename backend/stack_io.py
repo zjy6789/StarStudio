@@ -300,7 +300,8 @@ def read_frame(path, *, sensor=False):
                                 use_camera_wb=False, use_auto_wb=False, bright=1,
                                 adjust_maximum_thr=0, user_sat=raw.white_level,
                                 demosaic_algorithm=rawpy.DemosaicAlgorithm.AHD)
-            return a.astype(np.float32)/65535, meta
+        # Release the decoder before allocating a single normalized float frame.
+        return np.divide(a, 65535, dtype=np.float32), meta
     profile = None
     orientation = 1
     if path.suffix.lower() in {'.tif', '.tiff'}:
