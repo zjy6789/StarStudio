@@ -183,6 +183,16 @@ def test_optional_windows_sep_build_rejects_unverified_source_before_compilation
     assert not (tmp_path/'compiled').exists()
 
 
+def test_sep_compiler_is_not_a_runtime_dependency(tmp_path, monkeypatch):
+    from tools.build_release import freeze
+
+    command = []
+    monkeypatch.setattr(subprocess, 'run', lambda cmd, **kw: command.extend(cmd))
+    freeze(tmp_path, tmp_path/'entry.py', console=True)
+    excluded = [command[i+1].lower() for i, arg in enumerate(command) if arg == '--exclude-module']
+    assert 'cython' in excluded
+
+
 def test_windows_sep_verification_compares_isolated_catalogs_and_rejects_changes(tmp_path, monkeypatch):
     from tools import build_sep
 

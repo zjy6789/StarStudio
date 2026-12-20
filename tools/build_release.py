@@ -50,6 +50,7 @@ def freeze(build, entry, *, console=False):
                     '--collect-all', 'rawpy', '--hidden-import', 'pywt',
                     '--additional-hooks-dir', str(ROOT / 'tools/hooks'),
                     '--exclude-module', 'pytest', '--exclude-module', 'pip',
+                    '--exclude-module', 'Cython', '--exclude-module', 'cython',
                     '--exclude-module', 'tkinter', '--exclude-module', 'matplotlib',
                     '--exclude-module', 'colour', '--exclude-module', 'colour_demosaicing',
                     *extra, str(ROOT / 'tools' / entry)], check=True, cwd=ROOT)
@@ -97,7 +98,7 @@ def main():
 def runtime_licenses(stage):
     # Retain each installed runtime dependency's original license/notices, including
     # native libraries mentioned in wheel licenses. Development-only packages excluded.
-    excluded = {'pip', 'pytest', 'iniconfig', 'pluggy', 'colorama', 'pygments', 'colour-science', 'colour-demosaicing'}
+    excluded = {'pip', 'pytest', 'iniconfig', 'pluggy', 'colorama', 'pygments', 'colour-science', 'colour-demosaicing', 'cython'}
     components = []
     components.append({'name': 'Python', 'version': sys.version.split()[0], 'source': 'https://www.python.org/downloads/'})
     base = Path(sys.base_prefix)

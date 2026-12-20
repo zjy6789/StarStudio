@@ -102,7 +102,7 @@ def build_runtime(build, plugin, reuse, qa=None):
             raise ValueError('请核对独立验收版身份。')
         source = source.replace('QA_NUMBER = None', f'QA_NUMBER = {int(qa)}')
     digest = sha256(source.encode('utf8'))
-    for path in [ROOT/'tools/start_bridge.py', *sorted((ROOT/'backend').rglob('*.py'))]:
+    for path in [ROOT/'tools/start_bridge.py', ROOT/'tools/build_release.py', *sorted((ROOT/'backend').rglob('*.py'))]:
         digest.update(path.read_bytes())
     key = build/'runtime-source.sha256'
     if reuse:
