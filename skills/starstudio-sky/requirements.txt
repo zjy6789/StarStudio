@@ -1,0 +1,9 @@
+# Optional offline helpers, Windows x64 / Python 3.12. The packaged CLI runs without these.
+psd-tools[composite]==1.28.0
+attrs==25.4.0
+aggdraw==1.4.1
+numpy==2.5.3
+Pillow==12.3.0
+tifffile==2026.9.20
+opencv-python-headless==5.0.0.93
+scipy==1.18.1

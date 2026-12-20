@@ -2,6 +2,8 @@
 
 面向 Windows 项目源码和独立试用包。可用能力以当前版本的 info 为准。离线处理不需要打开 Photoshop、登录、令牌或启动后台。
 
+**只给素材位置和风格要求时**，可用源码目录 `skills/starstudio-sky/SKILL.md` 或另发的 Star Studio Agent 技能包。它复用此处的 CLI，并提供 PSD 图层检查、分层候选和 Photoshop 副本操作示例。独立试用包里的命令不依赖技能。先保留一份未调冷、未去绿的中性显影给气辉，检查 `signal.coverage` 和左右天空的实际差分。没有信号时先排查底图和保护蒙版。
+
 ## 首次使用
 
 **独立试用包**直接在解压根目录使用 `.\starstudio.cmd`，无需 Python。**仅源码开发**使用项目独立的 Python 3.12 x64 环境。已有 .venv 时先运行 doctor，缺少环境才按源码根目录 README.md 创建。

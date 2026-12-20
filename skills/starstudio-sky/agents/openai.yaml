@@ -1,0 +1,4 @@
+interface:
+  display_name: "Star Studio · 星野修图"
+  short_description: "识别星野工程图层，调用 Star Studio 和 Photoshop 创建可编辑的修图候选"
+  default_prompt: "请用 $starstudio-sky 查看指定星野工程中的天空和星点，优先复用已有工具，输出保留原图的分层候选供我挑选。"
