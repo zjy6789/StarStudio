@@ -34,6 +34,8 @@ jobs:
           .venv/bin/python -c 'import rawpy, cv2, sep, astropy, numpy, scipy, skimage, tifffile, pywt, astroalign, ccdproc'
           .venv/bin/python tools/starstudio.py doctor --json
           .venv/bin/python tools/starstudio.py info --json
+      - name: Check standalone service startup before the main tests
+        run: .venv/bin/python -m pytest -q -s --tb=short tests/test_server.py::test_component_stays_alive_for_panel_then_exits_without_client
       - name: Test image processing and bridge with synthetic fixtures
         run: |
           .venv/bin/python -m pytest -q --tb=short tests/test_cli*.py tests/test_workflow.py tests/test_server.py tests/test_sky_signal.py tests/test_star_natural.py tests/test_starnet_install.py tests/test_ground.py

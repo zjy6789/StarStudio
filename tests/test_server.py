@@ -1697,18 +1697,22 @@ def test_component_stays_alive_for_panel_then_exits_without_client(tmp_path):
         port = sock.getsockname()[1]
     bootstrap = "import sys; from pathlib import Path; import backend.paths as paths; paths.ROOT=Path(sys.argv.pop(1)); from backend.server import main; main()"
     process = subprocess.Popen([sys.executable, "-c", bootstrap, str(tmp_path), "--port", str(port), "--idle-seconds", "2"],
-                               cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               cwd=root, stdout=subprocess.DEVNULL)
     request = urllib.request.Request(f"http://127.0.0.1:{port}/health", headers={"X-Star-Token": config["token"]})
     try:
+        last_error = None
         for _ in range(40):
+            if process.poll() is not None:
+                raise AssertionError(f"Test component exited early ({process.returncode})")
             try:
                 with urllib.request.urlopen(request, timeout=.2) as response:
                     assert json.load(response)["ok"]
                 break
-            except OSError:
+            except OSError as exc:
+                last_error = exc
                 time.sleep(.1)
         else:
-            raise AssertionError("Test component did not start")
+            raise AssertionError(f"Test component did not start: {last_error}")
         create = urllib.request.Request(f"http://127.0.0.1:{port}/images",
                                         data=b'{"width":24,"height":24,"components":4}',
                                         headers={"X-Star-Token": config["token"]})
