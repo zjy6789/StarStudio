@@ -107,7 +107,8 @@ def test_invalid_modern_outputs_are_rejected(tmp_path, monkeypatch, failure):
         starnet(np.ones((20, 30, 1), dtype=np.float32), tmp_path, exe, license_sha256=accepted)
 
 
-def test_modern_progress_provider_and_high_stride_preserve_pixels(tmp_path, monkeypatch):
+@pytest.mark.parametrize('provider', ['DirectML', 'CoreML'])
+def test_modern_progress_provider_and_high_stride_preserve_pixels(tmp_path, monkeypatch, provider):
     exe = make_engine(tmp_path, True)
     (tmp_path / 'LICENSE.txt').write_text('Test license')
     image = np.full((512, 700, 3), .25, dtype=np.float32)
@@ -115,7 +116,7 @@ def test_modern_progress_provider_and_high_stride_preserve_pixels(tmp_path, monk
     events = ['plain log', '[]', '{broken', json.dumps({'schema': 'starnetastro.cli.progress.v1', 'stage': 'inference', 'percent': 50}),
               json.dumps({'schema': 'starnetastro.cli.progress.v1', 'stage': 'inference', 'percent': 999}),
               json.dumps({'schema': 'starnetastro.cli.progress.v1', 'stage': 'inference', 'percent': 'invalid'}),
-              json.dumps({'code': 'inference_backend', 'message': 'Backend: ONNX Runtime (DirectML execution provider)'})]
+              json.dumps({'code': 'inference_backend', 'message': f'Backend: ONNX Runtime ({provider} execution provider)'})]
     def execute(command, **options):
         assert command[-2:] == ['384', '--machine-progress']
         data = fits.getdata(options['cwd'] / command[2])
@@ -127,7 +128,7 @@ def test_modern_progress_provider_and_high_stride_preserve_pixels(tmp_path, monk
     np.testing.assert_array_equal(result, before)
     np.testing.assert_array_equal(image, before)
     assert progress == [.05, .475, 1]
-    assert any(state.get('provider') == 'DirectML' for state in states)
+    assert any(state.get('provider') == provider for state in states)
     assert {'prepareSeconds', 'engineSeconds', 'readSeconds'} <= {key for state in states for key in state}
     assert 'plain log' in (tmp_path / 'starnet.log').read_text()
 

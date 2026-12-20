@@ -85,7 +85,7 @@ def starnet(image, workdir, executable, stride=256, progress=lambda x: None, lic
                         progress(.05 + .85*percent/100)
                 elif event.get("code") == "inference_backend":
                     backend = str(event.get("message", ""))
-                    provider = next((name for name in ("DirectML", "CUDA", "CPU") if name.lower() in backend.lower()), "未知")
+                    provider = next((name for name in ("DirectML", "CUDA", "CoreML", "CPU") if name.lower() in backend.lower()), "未知")
                     report({"provider": provider, "message": "StarNet 推理（"+provider+"）…"})
                 elif event.get("code") == "output":
                     report({"message": "引擎保存结果…"})

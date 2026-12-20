@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import platform
 import plistlib
 import shutil
 import sys
@@ -32,6 +33,9 @@ def test_local_mac_panel_is_private_reusable_and_distinct(tmp_path):
     plist = plistlib.loads((contents/'Info.plist').read_bytes())
     launcher = contents/'MacOS'/plist['CFBundleExecutable']
     assert launcher.is_file() and plist['LSBackgroundOnly']
+    assert plist['LSArchitecturePriority'] == [platform.machine()]
+    for executable in (launcher, ccx.parent/'starstudio'):
+        assert '/usr/bin/arch -'+platform.machine() in executable.read_text(encoding='utf8')
     assert config['token'] not in launcher.read_text(encoding='utf8')
     with ZipFile(prepare(root, python)) as rebuilt:
         assert json.loads(rebuilt.read('bridge.json')) == config

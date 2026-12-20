@@ -1,6 +1,7 @@
 """Build a private CCX and local bridge launcher. This never installs into Adobe."""
 import json
 from pathlib import Path
+import platform
 import plistlib
 import secrets
 import shlex
@@ -36,21 +37,25 @@ def prepare(root, python):
     contents = launcher/'Contents'
     binary = contents/'MacOS/StarStudioBridge'
     binary.parent.mkdir(parents=True, exist_ok=True)
+    arch = platform.machine()
     (contents/'Info.plist').write_bytes(plistlib.dumps({
         'CFBundleIdentifier': APP_ID+'.bridge', 'CFBundleName': 'StarStudioBridge',
         'CFBundleExecutable': binary.name, 'CFBundlePackageType': 'APPL',
         'CFBundleVersion': spec['version'], 'CFBundleShortVersionString': spec['version'],
-        'LSBackgroundOnly': True,
+        'LSBackgroundOnly': True, 'LSArchitecturePriority': [arch],
     }))
     # Keep the venv interpreter path. Resolving the symlink would bypass the venv.
-    command = shlex.join([str(python), '-E', '-s', '-B', '-m', 'backend.server',
+    # LaunchServices may start a script bundle under Rosetta even though pip
+    # installed arm64 wheels. Match the interpreter that prepared this venv.
+    runtime = ['/usr/bin/arch', '-'+arch, str(python), '-E', '-s', '-B']
+    command = shlex.join([*runtime, '-m', 'backend.server',
                           '--port', str(PORT), '--config', str(config_path)])
     log = shlex.quote(str(output/'bridge.log'))
     binary.write_text(f'#!/bin/sh\nset -eu\numask 077\ncd {shlex.quote(str(root))}\n'
                       f'exec {command} >>{log} 2>&1\n', encoding='utf8', newline='\n')
     binary.chmod(0o700)
     cli = output/'starstudio'
-    cli.write_text('#!/bin/sh\nexec '+shlex.join([str(python), '-E', '-s', '-B',
+    cli.write_text('#!/bin/sh\nexec '+shlex.join([*runtime,
                    str(root/'tools/starstudio.py')])+' "$@"\n', encoding='utf8', newline='\n')
     cli.chmod(0o700)
     ccx = output/'StarStudio-Mac.ccx'
