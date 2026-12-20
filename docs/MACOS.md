@@ -18,11 +18,11 @@
 
 ## 处理已有 TIFF
 
-离线 CLI 无需启动 Photoshop。输入为已显影的正向、未压缩、带 ICC 的 RGB 16 位 TIFF。下面的 `stars.tif` 是黑底星点图，灰底线性光请额外指定 `--encoding gray`。将示例路径替换为自己的文件。目标目录必须是新名称，且上级目录已存在。
+离线 CLI 无需启动 Photoshop。输入为已显影的正向、未压缩、带 ICC 的 RGB 16 位 TIFF。下面的 `stars.tif` 是黑底星点图。灰底线性光请将 `--encoding black` 改为 `--encoding gray`。将示例路径替换为自己的文件。目标目录必须是新名称，且上级目录已存在。
 
 ```sh
 ./dist/macos/starstudio inspect "./stars.tif" --json
-./dist/macos/starstudio process "./stars.tif" --strength 0.35 --glow 1 --selection 0.78 --glow-color 1 --split-glow --output "./星点结果" --json
+./dist/macos/starstudio process "./stars.tif" --encoding black --strength 0.35 --glow 1 --selection 0.78 --glow-color 1 --split-glow --output "./星点结果" --json
 ./dist/macos/starstudio enhance "./starless.tif" --mode nebula --layers --output "./红云结果" --dry-run --json
 ```
 

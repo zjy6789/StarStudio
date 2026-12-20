@@ -45,7 +45,7 @@ icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
 tifffile.imwrite(source, pixels, photometric='rgb', metadata=None, iccprofile=icc)
 original = sha256(source.read_bytes()).digest()
 target = root/'星点 调整'
-args = ['process', source, '--strength', '0.35', '--glow', '1', '--glow-color', '1',
+args = ['process', source, '--encoding', 'black', '--strength', '0.35', '--glow', '1', '--glow-color', '1',
         '--selection', '0.78', '--split-glow', '--output', target]
 cli(*args, '--dry-run')
 assert not target.exists()
