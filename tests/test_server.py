@@ -1555,6 +1555,68 @@ def test_lost_status_and_source_switch_cannot_unmap_pixels_still_being_processed
     assert not store.processing_cache and not store.images
 
 
+@pytest.mark.parametrize('operation,kernel,purpose,field', [
+    ('backgroundFit', 'background.fit_background', 'image', 'image'),
+    ('colorFit', 'sky_color.fit_color', 'color-source', 'sampling'),
+    ('denoiseFit', 'background_denoise.noise_model', 'denoise-source', 'target'),
+    ('denoiseRender', 'background_denoise.mix_denoise', 'denoise-source', 'image'),
+    ('colorRender', 'sky_color.render_color', 'color-source', 'protection'),
+    ('maskGenerate', 'protection_masks.make_mask', 'mask-source', 'image'),
+])
+def test_lost_poll_defers_input_release_until_the_last_pixel_read(tmp_path, monkeypatch, operation, kernel, purpose, field):
+    store = Store(tmp_path)
+    image = store.save(np.ones((8, 12, 4), np.float32))
+    store.images[image]['purpose'] = purpose
+    mask = store.save(np.ones((8, 12, 1), np.float32))
+    request = dict(op=operation, image=image, options={})
+    if operation == 'colorFit':
+        request['sampling'] = mask
+    if operation == 'denoiseFit':
+        request['target'] = mask
+    if operation == 'denoiseRender':
+        store.denoise_models[image] = dict(model=dict(sigma=0), target=mask)
+    if operation == 'colorRender':
+        store.color_models[image] = dict(model={}, protection=mask)
+    key = image if field == 'image' else mask
+    mapping = store.images[key]['data']._mmap
+    started, finish = threading.Event(), threading.Event()
+
+    def hold(*args):
+        # Never read pixels through a mapping that an earlier version closed.
+        started.set()
+        assert finish.wait(5)
+        raise InterruptedError('stopped')
+
+    monkeypatch.setattr('backend.'+kernel, hold)
+    job = store.job(request)
+    try:
+        assert started.wait(3)
+        store.delete(key)
+        assert not mapping.closed
+        assert store.jobs[job]['cancel']
+    finally:
+        finish.set()
+        status = wait_for_job(store, job)
+    assert status['state'] == 'canceled'
+    assert mapping.closed and not (tmp_path/(key+'.npy')).exists()
+    assert set(store.images) == {image, mask} - {key}
+    store.release_images()
+
+
+def test_finished_job_can_release_its_report_then_its_input_before_reader_exit(tmp_path):
+    store = Store(tmp_path)
+    source = store.save(np.ones((8, 12, 4), np.float32))
+    job = store.jobs['fit'] = dict(id='fit', state='running')
+    with store.worker, store._job_inputs(job) as read:
+        image = read(source)
+        assert read(source) is image
+        job['state'] = 'done'
+        assert store.release_job('fit')
+        store.delete(source)
+        assert not image._mmap.closed and not job.get('cancel')
+    assert image._mmap.closed and not store.images
+
+
 @pytest.mark.parametrize('stage', ['_display_halo', 'star_basis', 'joint_basis'])
 def test_preview_filter_error_keeps_full_processing_available(tmp_path, monkeypatch, stage):
     import cv2

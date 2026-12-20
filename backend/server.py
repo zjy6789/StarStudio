@@ -1,6 +1,6 @@
 """Authenticated loopback bridge for Photoshop UXP (no remote service)."""
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import io
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -126,10 +126,13 @@ class Store:
         # source. Do not wait for an unrelated long processing job.
         with self.basis_lock:
             entry = self.images[key]
-            if 'starReader' in entry:
-                # A disconnected poller can release the input while native
-                # kernels still read it. Let the last reader unmap the file.
-                self.signal_job(entry['starReader']['id'], cancel=True)
+            if 'reader' in entry:
+                # A panel may release an input after losing a status reply.
+                # A completed job's report may already have been released.
+                with self.changed:
+                    reader = entry['reader']
+                    if reader['state'] in ('running', 'queued'):
+                        self.signal_job(reader['id'], cancel=True)
                 entry['discard'] = True
                 return
             if self.basis and key in (self.basis['image'], self.basis['source']):
@@ -159,19 +162,27 @@ class Store:
             self.processing_cache.clear()
 
     @contextmanager
-    def _star_reader(self, key, job):
-        # Only one computation can hold self.worker. Keep deletion of other
-        # files, polling and cancellation independent of this long operation.
-        with self.basis_lock:
-            entry = self.images[key]
-            entry['starReader'] = job
+    def _job_inputs(self, job):
+        # self.worker allows one job at a time. Pin only the images it actually
+        # reads, including masks selected indirectly through a fitted model.
+        inputs = {}
+
+        def read(key, purpose="image"):
+            with self.basis_lock:
+                pixels = self.get(key, purpose)
+                inputs[key] = entry = self.images[key]
+                entry['reader'] = job
+                return pixels
+
         try:
-            yield
+            yield read
         finally:
             with self.basis_lock:
-                del entry['starReader']
-                if entry.pop('discard', False):
-                    self.delete(key)
+                for entry in inputs.values():
+                    del entry['reader']
+                for key, entry in inputs.items():
+                    if entry.get('discard') and key in self.images:
+                        self.delete(key)
 
     def release_images(self):
         """Release only this worker's handles, after its request threads have drained."""
@@ -331,8 +342,7 @@ class Store:
 
         def run():
             try:
-                reader = self._star_reader(request["image"], job) if operation in ("processStars", "enhance", "extract") else nullcontext()
-                with self.worker, reader:
+                with self.worker, self._job_inputs(job) as read:
                     if operation == "stack" and job.get("cancel"):
                         job["state"] = "canceled"
                         return
@@ -393,7 +403,7 @@ class Store:
                             source_id = request["image"]
                             if source_id not in self.stretch_sources:
                                 raise ValueError("线性来源快照已失效，请重新读取准备副本。")
-                            source, info = self.get(source_id), self.stretch_sources[source_id]
+                            source, info = read(source_id), self.stretch_sources[source_id]
                             output_id = self.create(source.shape[1], source.shape[0], 3)
                             try:
                                 entry = self.images[output_id]
@@ -410,19 +420,19 @@ class Store:
                             result = self.stretch_results.get(result_id)
                             if not result or result["source"] not in self.stretch_sources:
                                 raise ValueError("拉伸结果或来源已失效，请重新预览后保存。")
-                            job["result"] = save_stretch(self.get(result_id), self.stretch_sources[result["source"]],
+                            job["result"] = save_stretch(read(result_id), self.stretch_sources[result["source"]],
                                                          result["details"], request["output"], canceled)
                     elif operation in ("backgroundFit", "backgroundRender"):
                         from .background import fit_background, render_background
                         image_id = request["image"]
-                        image = self.get(image_id)
+                        image = read(image_id)
                         canceled = lambda: job.get("cancel", False)
                         job["message"] = "生成背景取样与稳健平面…" if operation == "backgroundFit" else "渲染完整尺寸背景预览…"
                         if operation == "backgroundFit":
                             self.background_models.pop(image_id, None)
                             model = fit_background(image,
-                                self.get(request["protection"]) if request.get("protection") else None,
-                                self.get(request["sampling"]) if request.get("sampling") else None, progress, canceled)
+                                read(request["protection"]) if request.get("protection") else None,
+                                read(request["sampling"]) if request.get("sampling") else None, progress, canceled)
                             self.background_models[image_id] = model
                             job["result"] = model
                         else:
@@ -443,7 +453,7 @@ class Store:
                         from .background_denoise import noise_model, filter_delta, mix_denoise
                         from .star_processing import number
                         image_id = request["image"]
-                        image = self.get(image_id, "denoise-source")
+                        image = read(image_id, "denoise-source")
                         canceled = lambda: job.get("cancel", False)
                         if canceled():raise InterruptedError("背景降噪已取消")
                         if operation == "denoiseFit":
@@ -457,7 +467,7 @@ class Store:
                                 raise ValueError("整层处理需明确确认为无星背景")
                             target = target if scope == "selection" else None
                             job["message"] = "估计背景局部噪声…"
-                            model = noise_model(image, self.get(target) if target else None, progress, canceled)
+                            model = noise_model(image, read(target) if target else None, progress, canceled)
                             self.denoise_models[image_id] = dict(model=model, target=target)
                             job["result"] = model
                         else:
@@ -472,7 +482,7 @@ class Store:
                             if options.get("mode", "chroma") not in ("chroma", "joint") or (color_count(image) == 1 and options.get("mode", "chroma") != "joint"):
                                 raise ValueError("灰度请使用亮度降噪；RGB可选择仅色噪或联合模式")
                             view = request.get("view", "result")
-                            target = self.get(entry["target"]) if entry["target"] else None
+                            target = read(entry["target"]) if entry["target"] else None
                             cached = entry.get("candidate")
                             reused = bool(cached and cached["detail"] == detail and cached["sigma"] == model["sigma"])
                             computed = False
@@ -492,7 +502,7 @@ class Store:
                             output_id = self.create(image.shape[1], image.shape[0], image.shape[2])
                             try:
                                 output = self.images[output_id]
-                                stats = mix_denoise(image, model, self.get(cached["image"], "denoise-delta") if cached else None,
+                                stats = mix_denoise(image, model, read(cached["image"], "denoise-delta") if cached else None,
                                     output["data"], options, target, view, lambda x:progress(.85+.15*x if computed else x), canceled)
                                 output["data"].flush();output.update(ready=True, rows=image.shape[0])
                                 job["result"] = dict(image=output_id, stats=stats, filterReused=reused)
@@ -501,13 +511,13 @@ class Store:
                     elif operation in ("colorFit", "colorRender"):
                         from .sky_color import fit_color, render_color
                         image_id = request["image"]
-                        image = self.get(image_id, "color-source")
+                        image = read(image_id, "color-source")
                         canceled = lambda: job.get("cancel", False)
                         if operation == "colorFit":
                             self.color_models.pop(image_id, None)
                             job["message"] = "分析指定天空背景颜色…"
                             protection = request.get("protection")
-                            model = fit_color(image, self.get(request["sampling"]), self.get(protection) if protection else None, progress, canceled)
+                            model = fit_color(image, read(request["sampling"]), read(protection) if protection else None, progress, canceled)
                             self.color_models[image_id] = dict(model=model, protection=protection)
                             job["result"] = model
                         else:
@@ -519,7 +529,7 @@ class Store:
                             try:
                                 entry = self.images[output_id]
                                 stats = render_color(image, cached["model"], entry["data"], request["options"],
-                                                     self.get(cached["protection"]) if cached["protection"] else None,
+                                                     read(cached["protection"]) if cached["protection"] else None,
                                                      request.get("view", "result"), progress, canceled)
                                 entry["data"].flush()
                                 entry.update(ready=True, rows=image.shape[0])
@@ -534,7 +544,7 @@ class Store:
                             job["message"] = "生成完整尺寸保护蒙版…"
                             options = request["options"]
                             purpose = "image" if options.get("mode") == "subject" else "mask-source"
-                            image, details = make_mask(self.get(request["image"], purpose), options, progress, canceled)
+                            image, details = make_mask(read(request["image"], purpose), options, progress, canceled)
                             output_id = self.save(image)
                             if canceled():
                                 self.delete(output_id)
@@ -546,11 +556,11 @@ class Store:
                             image_id = request["image"]
                             if image_id not in self.protection_masks:
                                 raise ValueError("蒙版结果已失效，请重新生成")
-                            job["result"] = save_mask(self.get(image_id), self.protection_masks[image_id], request["output"], canceled)
+                            job["result"] = save_mask(read(image_id), self.protection_masks[image_id], request["output"], canceled)
                     elif operation == "enhance":
                         from .sky_detail import from_tiff
                         from .sky_signal import local_enhance
-                        source = self.get(request['image'])
+                        source = read(request['image'])
                         if source.shape[2] != 4 or not self.images[request['image']].get('opaque16'):
                             raise ValueError('云气增强需要完全不透明的 16 位 RGB 无星底图。')
                         mode = request.get('mode', 'siril')
@@ -561,17 +571,16 @@ class Store:
                         mask = request.get('protection')
                         if mask == request['image'] or (mode != 'siril' and request.get('source')):
                             raise ValueError('请使用单独的保护选区，仅导入模式可以指定参考图。')
-                        with self._star_reader(mask, job) if mask else nullcontext():
-                            options['protection'] = self.get(mask) if mask else None
-                            if mode == 'siril':
-                                job['message'] = '核对无星图配准并提取云气细节…'
-                                output, stats = from_tiff(source, request['source'],
-                                                          auto_align=request.get('autoAlign', True), **options)
-                                details = dict(alignment=stats)
-                            else:
-                                job['message'] = '分析无星底图的局部信号…'
-                                output, weights, stats = local_enhance(source, mode, **options)
-                                details = dict(signal=stats)
+                        options['protection'] = read(mask) if mask else None
+                        if mode == 'siril':
+                            job['message'] = '核对无星图配准并提取云气细节…'
+                            output, stats = from_tiff(source, request['source'],
+                                                      auto_align=request.get('autoAlign', True), **options)
+                            details = dict(alignment=stats)
+                        else:
+                            job['message'] = '分析无星底图的局部信号…'
+                            output, weights, stats = local_enhance(source, mode, **options)
+                            details = dict(signal=stats)
                         if layers is None and request.get('difference') is True:
                             # A second clipped effect adds only its own change in Linear Light.
                             # Preserve the original source and its alpha for later adjustments.
@@ -624,7 +633,7 @@ class Store:
                             job.update(cataloging=True, message=title)
                         options["cataloging"] = cataloging
                         purpose = "star-source" if encoding == "signed" and self.images[request["image"]]["purpose"] == "star-source" else "image"
-                        pixels = self.get(request["image"], purpose)
+                        pixels = read(request["image"], purpose)
                         if encoding in ('black', 'gray') and self.images[request["image"]].get('opaque16'):
                             self.processing_cache['opaque16'] = pixels
                         mode = 'glow' if request.get("glowBasis") is True else 'reduction'
@@ -759,7 +768,7 @@ class Store:
                             return job.get('cancel', False)
                         if canceled():
                             raise InterruptedError()
-                        original = self.get(request["image"])
+                        original = read(request["image"])
                         validate_image(original)
                         colors = np.asarray(original[..., :color_count(original)])
                         if request.get("engine", "starnet") != "starnet":
@@ -810,8 +819,8 @@ class Store:
                                 self.images[image_id].update(transfer)
                         timings["separateSeconds"] = time.perf_counter()-separate_started
                     elif operation == "mix":
-                        b = self.get(request["background"])
-                        s = self.get(request["stars"])
+                        b = read(request["background"])
+                        s = read(request["stars"])
                         if b.shape != s.shape:
                             raise ValueError("图层尺寸或通道不一致")
                         result = np.empty_like(b)
