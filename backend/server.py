@@ -558,25 +558,29 @@ class Store:
                                 raise ValueError("蒙版结果已失效，请重新生成")
                             job["result"] = save_mask(read(image_id), self.protection_masks[image_id], request["output"], canceled)
                     elif operation == "enhance":
-                        from .sky_detail import from_tiff
-                        from .sky_signal import local_enhance
+                        from .sky_detail import reference_tiff
+                        from .sky_signal import local_enhance, reference_enhance
                         source = read(request['image'])
                         if source.shape[2] != 4 or not self.images[request['image']].get('opaque16'):
                             raise ValueError('云气增强需要完全不透明的 16 位 RGB 无星底图。')
-                        mode = request.get('mode', 'siril')
+                        mode = request.get('mode', 'milkyway')
+                        reference = request.get('source')
                         layers = {} if request.get('layers') is True else None
                         options = dict(strength=request.get('strength', .35), progress=progress, layers=layers,
                                        canceled=lambda: job.get('cancel', False))
                         weights = None
                         mask = request.get('protection')
-                        if mask == request['image'] or (mode != 'siril' and request.get('source')):
-                            raise ValueError('请使用单独的保护选区，仅导入模式可以指定参考图。')
+                        if mask == request['image']:
+                            raise ValueError('请使用单独的保护选区。')
+                        if (mode == 'siril' or reference is not None) and not reference:
+                            raise ValueError('请指定 Siril 无星参考图。')
                         options['protection'] = read(mask) if mask else None
-                        if mode == 'siril':
-                            job['message'] = '核对无星图配准并提取云气细节…'
-                            output, stats = from_tiff(source, request['source'],
-                                                      auto_align=request.get('autoAlign', True), **options)
-                            details = dict(alignment=stats)
+                        if reference:
+                            job['message'] = '核对 Siril 无星图配准并提取信号…'
+                            with reference_tiff(reference) as (pixels, meta):
+                                output, weights, details = reference_enhance(
+                                    source, pixels, mode, auto_align=request.get('autoAlign', True), **options)
+                            details['alignment']['sourceICC'] = (meta['icc'] or {}).get('name')
                         else:
                             job['message'] = '分析无星底图的局部信号…'
                             output, weights, stats = local_enhance(source, mode, **options)

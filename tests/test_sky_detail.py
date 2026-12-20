@@ -12,6 +12,7 @@ from backend.cli import main
 from backend.cli_files import InvalidInput
 from backend.server import Store
 from backend.sky_detail import enhance
+from backend.sky_signal import reference_enhance
 
 
 def field(seed=4, shape=(480, 720)):
@@ -24,6 +25,73 @@ def field(seed=4, shape=(480, 720)):
     base = mono[..., None]*np.array([.72, 1, 1.23], 'f4')
     source = np.clip((mono-.18)*2+.05, .005, .95)[..., None]*np.array([1., .8, .3], 'f4')
     return base, np.rint(source*65535).astype('u2')
+
+
+def color_pair(channel):
+    base, _ = field()
+    y, x = np.indices(base.shape[:2], dtype='f4')
+    signal = np.repeat(base[...,1:2],3,axis=2)
+    # A field not present in the target, recorded only in the reference.
+    signal[...,channel] += .05*np.exp(-((x-250)**2+(y-245)**2)/(2*16**2))
+    return base, np.rint(signal*65535).astype('u2')
+
+
+@pytest.mark.parametrize('mode,channel', [('nebula',0), ('airglow-red',0), ('airglow-green',1)])
+def test_reference_color_depends_on_measured_excess_protects_alpha_and_feather(mode,channel):
+    base, ref = color_pair(channel)
+    base = np.dstack([base, np.ones_like(base[...,0])])
+    original, external = base.copy(), ref.copy()
+    full, weights, details = reference_enhance(base,ref,mode,1)
+    assert details['signal']['source']=='reference' and not details['signal']['spectralIdentification']
+    assert weights[245,250]>.1 and full[245,250,channel]-base[245,250,channel]>.003
+    assert 0 <= full.min() <= full.max() <= 1
+    np.testing.assert_array_equal(full[...,3],base[...,3])
+    np.testing.assert_array_equal(original,base)
+    np.testing.assert_array_equal(external,ref)
+    # A neutral or uniformly offset reference supplies no local color.
+    uniform = np.repeat(ref[...,2:],3,axis=2)
+    uniform[...,channel] += 2300
+    neutral, zeros, _ = reference_enhance(base,uniform,mode,1)
+    np.testing.assert_array_equal(neutral,base)
+    assert not zeros.any()
+    protect = np.zeros_like(base[...,:1])
+    protect[:, :195] = 1
+    protect[:, 195:290] = .5
+    result, scope, _ = reference_enhance(base,ref,mode,.4,protection=protect)
+    np.testing.assert_array_equal(result[:,:195],base[:,:195])
+    assert np.all(scope <= weights*(1-protect[...,0])+1e-6)
+    assert np.all(np.abs(result-base) <= .4*np.abs(full-base)*(1-protect)+1e-7)
+    assert result[245,250,channel] > base[245,250,channel]
+    with pytest.raises(InterruptedError):
+        reference_enhance(base,ref,mode,1,canceled=lambda:True)
+
+
+def test_nebula_reference_keeps_red_over_green_even_when_blue_is_stronger():
+    base, ref = color_pair(0)
+    ref[...,2] = ref[...,0]+800
+    result, weights, _ = reference_enhance(base,ref,'nebula',1)
+    delta = result[245,250]-base[245,250]
+    assert weights[245,250]>.1 and delta[0]>.003
+    np.testing.assert_allclose(delta/delta[0],np.array([.53,.08,.15])/.53,atol=1e-5)
+    np.testing.assert_array_equal(result[:,450:],base[:,450:])
+
+
+def test_color_reference_rejects_misregistration_and_keeps_invalid_tiles_neutral():
+    base, ref = color_pair(0)
+    shifted = np.roll(ref,15,axis=1)
+    with pytest.raises(InvalidInput, match='配准'):
+        reference_enhance(base,shifted,'nebula',.5)
+    result, weights, stats = reference_enhance(base,shifted,'nebula',.5,auto_align=True)
+    assert stats['alignment']['alignment']=='registered'
+    assert weights[245,250] > weights[245,280]
+    np.testing.assert_array_equal(result[:,-12:],base[:,-12:])
+    unrelated = field(7)[1]
+    with pytest.raises(InvalidInput, match='配准'):
+        reference_enhance(base,unrelated,'nebula',1,auto_align=True)
+    ref[:140,:170]=unrelated[:140,:170]
+    result, weights, stats = reference_enhance(base,ref,'nebula',.5)
+    assert not weights[:100,:100].any()
+    np.testing.assert_array_equal(result[:100,:100],base[:100,:100])
 
 
 def test_detail_respects_base_color_levels_strength_and_hidden_source():
@@ -189,8 +257,9 @@ def test_file_and_bridge_match_keep_icc_and_do_not_overwrite(tmp_path, capsys):
     store.release_images()
 
 
-@pytest.mark.parametrize('mode', ['siril', 'milkyway', 'nebula', 'airglow-green', 'airglow-red'])
-def test_editable_layers_match_rgb16_cli_and_release_all_children(tmp_path, capsys, mode):
+@pytest.mark.parametrize('mode,external', [('siril', True)] + [
+    (mode, external) for mode in ('milkyway', 'nebula', 'airglow-green', 'airglow-red') for external in (False, True)])
+def test_editable_layers_match_rgb16_cli_and_release_all_children(tmp_path, capsys, mode, external):
     base, signal = field()
     raw = np.rint(base*65535).astype('<u2')
     src, ref, out = tmp_path/'无星 底图.tif', tmp_path/'参考图.tif', tmp_path/'分层'
@@ -198,7 +267,7 @@ def test_editable_layers_match_rgb16_cli_and_release_all_children(tmp_path, caps
     tifffile.imwrite(src, raw, photometric='rgb', metadata=None, iccprofile=icc)
     tifffile.imwrite(ref, signal, photometric='rgb', metadata=None)
     args = ['enhance', str(src), '--mode', mode, '--layers', '--strength', '0.4', '--output', str(out), '--json']
-    if mode == 'siril':
+    if external:
         args += ['--source', str(ref)]
     roles = ['structure', 'texture'] if mode in ('siril', 'milkyway') else [mode]
     assert main([*args,'--dry-run']) == 0 and not out.exists()
@@ -214,7 +283,7 @@ def test_editable_layers_match_rgb16_cli_and_release_all_children(tmp_path, caps
     store.images[key]['upload16'] = True
     store.upload_band(key, 'image', dict(y=0, rows=h, format='u16', opaque='1'), raw.tobytes())
     protection = store.save(np.zeros((h,w,1), 'f4'))
-    jid = store.job(dict(op='enhance', mode=mode, image=key, source=str(ref) if mode=='siril' else None,
+    jid = store.job(dict(op='enhance', mode=mode, image=key, source=str(ref) if external else None,
                          protection=protection, strength=1, layers=True))
     end = time.monotonic()+10
     while store.jobs[jid]['state'] in ('queued', 'running') and time.monotonic()<end:
@@ -222,6 +291,13 @@ def test_editable_layers_match_rgb16_cli_and_release_all_children(tmp_path, caps
     assert store.jobs[jid]['state'] == 'done', store.jobs[jid]
     result = store.jobs[jid]['result']
     assert [item['role'] for item in result['layers']] == roles
+    if external:
+        assert result['alignment'] == report['alignment']
+    if not external or mode not in ('milkyway','siril'):
+        assert result['signal']['mode'] == mode
+        weights = store.image_band(result['weightImage'],'image',0,h,'rgb16')
+        np.testing.assert_array_equal(np.frombuffer(weights,'<u2').reshape(raw.shape)[...,0],
+                                      tifffile.imread(out/'weights.tif'))
     combined = raw.astype('f8')
     for item in result['layers']:
         path = out/(item['role']+'.tif')
@@ -239,11 +315,16 @@ def test_editable_layers_match_rgb16_cli_and_release_all_children(tmp_path, caps
     store.release_images()
 
 
-def test_siril_workflow_keeps_reference_and_mask_independent_of_json_key_order(tmp_path,capsys):
+@pytest.mark.parametrize('mode', ['siril', 'nebula', 'airglow-green'])
+def test_siril_workflow_keeps_reference_and_mask_independent_of_json_key_order(tmp_path,capsys,mode):
     from tests.test_workflow import pair, run
     folder = tmp_path/'云气素材'
     spec = pair(folder)
     base, ref = field(shape=(270,384))
+    if mode != 'siril':
+        channel = 1 if mode == 'airglow-green' else 0
+        ref = np.repeat(np.rint(base[...,1:2]*65535).astype('u2'), 3, axis=2)
+        ref[65:105,120:175,channel] += 2700
     with tifffile.TiffFile(folder/'底图.tif') as t:
         icc = t.pages[0].tags.valueof(34675)
     raw = np.rint(base*65535).astype('u2')
@@ -252,7 +333,7 @@ def test_siril_workflow_keeps_reference_and_mask_independent_of_json_key_order(t
     mask = np.zeros(raw.shape[:2],'u1')
     mask[181:] = 255
     tifffile.imwrite(folder/'地景.tif',mask,metadata=None)
-    sky = dict(mode='siril',strength=.4,protectMask='地景.tif',source='参考.tif',layers=True)
+    sky = dict(mode=mode,strength=.4,protectMask='地景.tif',source='参考.tif',layers=True)
     spec['variants'] = [dict(sky=sky),dict(sky=dict(reversed(list(sky.items()))))]
     out = tmp_path/'含保护'
     done = run(folder/'工作流.json',spec,capsys,out)

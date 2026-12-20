@@ -1,4 +1,5 @@
-"""Transfer only measured, spatially verified luminance detail from a starless TIFF."""
+"""Register starless references and transfer spatially verified sky detail."""
+from contextlib import contextmanager
 from pathlib import Path
 
 import cv2
@@ -21,6 +22,8 @@ def linear_light_bands(base, role, field):
         rgb = base[rows, :, :3]
         if role in ('structure', 'texture'):
             light = .5 + .5*field[rows, :, None]*rgb
+        elif field.ndim == 3:
+            light = .5 + .5*field[rows]
         else:
             light = np.full(rgb.shape, .5, 'f4')
             light[..., 1 if role == 'airglow-green' else 0] += .5*field[rows]
@@ -227,8 +230,7 @@ def _detail_fields(signal, valid, sample, check):
     return dict(structure=middle, texture=fine)
 
 
-def _transfer(base, signal, mask, strength, check, layers, protection):
-    # Use neither the stretched image's DC component nor its chroma.
+def reference_support(signal, mask):
     h, w = signal.shape
     valid = ((signal > .003) & (signal < .98)).astype('f4')
     coverage = None
@@ -244,9 +246,22 @@ def _transfer(base, signal, mask, strength, check, layers, protection):
         fade = np.minimum(fade/min(96, .35*w/mask.shape[1]), 1.)
         margin *= fade*fade*(3-2*fade)
         del coverage, fade
-    sample = margin[::4, ::4] > .75
-    if not sample.any():
+    if not (margin[::4, ::4] > .75).any():
         raise InvalidInput(ALIGN_ERROR)
+    return valid, margin
+
+
+def protect_cores(base, margin):
+    mono = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
+    mono -= _smooth(mono, max(3., min(mono.shape)*.0025), np.ones_like(mono))
+    margin *= 1-smooth((mono-.02)/.09)
+
+
+def _transfer(base, signal, mask, strength, check, layers, protection):
+    # Use neither the stretched image's DC component nor its chroma.
+    h, w = signal.shape
+    valid, margin = reference_support(signal, mask)
+    sample = margin[::4, ::4] > .75
     fields = _detail_fields(signal, valid, sample, check)
     if protection is not None:
         if protection.max() != protection.min():
@@ -261,10 +276,7 @@ def _transfer(base, signal, mask, strength, check, layers, protection):
     del valid
     middle, fine = fields['structure'], fields['texture']
     # Keep local bright cores on the target out of both frequency bands.
-    mono = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
-    mono -= _smooth(mono, max(3., min(h, w)*.0025), np.ones_like(mono))
-    margin *= 1-smooth((mono-.02)/.09)
-    del mono
+    protect_cores(base, margin)
     result = base.copy()
     for y in range(0, h, 128):
         check()
@@ -289,6 +301,23 @@ def validate_base(base, strength):
         raise InvalidInput('需要已显影的 0 到 1 范围无星底图。')
 
 
+def align_reference(base, source, auto_align, check):
+    if not isinstance(auto_align, bool):
+        raise InvalidInput('自动配准必须为开关。')
+    if source.dtype != np.uint16 or source.ndim != 3 or source.shape[2] != 3:
+        raise InvalidInput('参考图需要 16 位 RGB 无星 TIFF。')
+    if min(*base.shape[:2], *source.shape[:2]) < 192:
+        raise InvalidInput('图像太小，无法可靠配准。短边至少需要 192 像素。')
+    # Registration always uses luminance. Never assign the reference ICC to the target.
+    mono = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
+    signal = np.empty(source.shape[:2], 'f4')
+    for y in range(0, len(signal), 256):
+        check()
+        band = source[y:y+256].astype('f4')/65535
+        signal[y:y+256] = cv2.cvtColor(band, cv2.COLOR_RGB2GRAY)
+    return _register(mono, signal, auto_align, check)
+
+
 def enhance(base, source, strength, *, auto_align=False, layers=None, protection=None,
             canceled=lambda: False, progress=lambda x: None):
     def check():
@@ -297,23 +326,8 @@ def enhance(base, source, strength, *, auto_align=False, layers=None, protection
     check()
     validate_base(base, strength)
     protect = mask_data(protection, base.shape[:2])
-    if not isinstance(auto_align, bool):
-        raise InvalidInput('自动配准必须为开关。')
-    if source.dtype != np.uint16 or source.ndim != 3 or source.shape[2] != 3:
-        raise InvalidInput('参考图需要 16 位 RGB 无星 TIFF。')
-    if min(*base.shape[:2], *source.shape[:2]) < 192:
-        raise InvalidInput('图像太小，无法可靠配准。短边至少需要 192 像素。')
     progress(.1)
-    # The reference supplies only spatial contrast. Never assign its ICC
-    # to the target or assume an untagged image is a specific RGB space.
-    mono = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
-    signal = np.empty(source.shape[:2], 'f4')
-    for y in range(0, len(signal), 256):
-        check()
-        band = source[y:y+256].astype('f4')/65535
-        signal[y:y+256] = cv2.cvtColor(band, cv2.COLOR_RGB2GRAY)
-    aligned, mask, report = _register(mono, signal, auto_align, check)
-    del mono, signal
+    aligned, mask, report = align_reference(base, source, auto_align, check)
     progress(.6)
     result = _transfer(base, aligned, mask, strength, check, layers, protect)
     check()
@@ -321,17 +335,16 @@ def enhance(base, source, strength, *, auto_align=False, layers=None, protection
     return result, report
 
 
-def from_tiff(base, path, strength, **options):
+@contextmanager
+def reference_tiff(path):
     path = Path(path)
     if path.suffix.lower() not in TIFF or not path.is_file():
         raise InvalidInput('请重新选择 Siril 导出的 16 位无星 TIFF。')
     before = fingerprint(path)
     try:
         with star_input(path, allow_untagged=True) as (data, _, meta):
-            result, stats = enhance(base, data, strength, **options)
+            yield data, meta
     except (tifffile.TiffFileError, IndexError, KeyError) as exc:
         raise InvalidInput('读不到有效的 16 位无星 TIFF。') from exc
     if fingerprint(path) != before:
         raise InvalidInput('参考图在处理时发生变化。请重新选择文件。')
-    stats['sourceICC'] = (meta['icc'] or {}).get('name')
-    return result, stats

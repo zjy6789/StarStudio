@@ -22,7 +22,7 @@ COMMANDS = dict(info='查询可用能力和参数', doctor='只读检查本机�
                 ground='独立地景降噪，默认固定机位不插值',
                 separate='调用指定 StarNet CLI 分离已显影 RGB16 TIFF，生成星点、无星底图和工作流',
                 process='RGB16 星点 TIFF 自然缩星和亮星辉光，另存 stars.tif',
-                enhance='无星底图的银河、红色星云和气辉候选增强，或导入 Siril 明暗细节',
+                enhance='增强银河、红色星云或气辉，可选 Siril 无星参考图',
                 run='运行本地 JSON 工作流，批量输出星点、无星背景和合成对照',
                 benchmark='比较冷算、复用、改变强度、半径及换源的离线时间',
                 compare='为黑底 RGB16 星点 TIFF 输出缩星候选和相同位置的原像素对照')
@@ -79,8 +79,8 @@ def parser():
         if cmd in ('process', 'enhance', 'separate'):
             p.add_argument('--allow-untagged', action='store_true', help='允许输入底图无 ICC，输出保留无配置状态')
         if cmd == 'enhance':
-            p.add_argument('--mode', choices=ENHANCE_MODES, default='siril', help='默认为 siril，其他模式直接处理底图')
-            p.add_argument('--source', type=Path, help='siril 模式必填，外部未压缩 RGB16 无星 TIFF')
+            p.add_argument('--mode', choices=ENHANCE_MODES, default='milkyway', help='默认 milkyway。兼容旧 siril 配方（需 --source）')
+            p.add_argument('--source', type=Path, help='各模式可选 Siril 参考图，未压缩 RGB16 无星 TIFF')
             p.add_argument('--strength', type=float, default=.35, help='增强强度 0..1，默认 0.35')
             p.add_argument('--aligned-only', action='store_true', help='只核对现有对齐，禁止自动重采样参考图')
             p.add_argument('--layers', action='store_true', help='另存灰底线性光 RGB16 分层，组不透明度使用增强强度')
@@ -205,7 +205,8 @@ def execute(args, result):
                                       encodings=['black','gray'], defaultEncoding='black')
             result['enhance'] = dict(strength=dict(min=0, max=1, default=.35, unit='ratio'),
                                      autoAlign=True, format='RGB16 TIFF', source='starless',
-                                     modes=ENHANCE_MODES, defaultMode='siril', layers='linearLight',
+                                     modes=ENHANCE_MODES, defaultMode='milkyway', layers='linearLight',
+                                     optionalReferenceModes=LOCAL_MODES, legacyMode='siril',
                                      protectMask=dict(format='grayscale TIFF', dtype=['uint8','uint16','float32'],
                                                       whiteMeans='protect'))
     elif args.command == 'doctor':

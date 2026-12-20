@@ -216,7 +216,7 @@ def test_direct_cli_and_bridge_offer_matching_weights_and_respect_selections(tmp
     file, out = tmp_path/'无星 底图.tif', tmp_path/'增强'
     tifffile.imwrite(file, raw, photometric='rgb', metadata=None)
     args = ['enhance', str(file), '--allow-untagged', '--mode', 'nebula', '--output', str(out), '--json']
-    assert main([*args, '--source', str(file)]) == 2 and not out.exists()
+    assert main([*args, '--aligned-only']) == 2 and not out.exists()
     capsys.readouterr()
     assert main([*args, '--dry-run']) == 0 and not out.exists()
     capsys.readouterr()

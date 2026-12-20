@@ -4,7 +4,8 @@ import numpy as np
 
 from .background import mask_data
 from .cli_files import InvalidInput, LOCAL_MODES
-from .sky_detail import _limit_protected, _smooth, validate_base
+from .sky_detail import (_limit_protected, _smooth, _warp, align_reference, enhance,
+                         protect_cores, reference_support, validate_base)
 from .star_processing import smooth
 
 
@@ -53,20 +54,7 @@ def _bands(base, mode, check, protect):
     # Ratios suppress achromatic structures under an overall color cast.
     target, a, b = (g, r, b) if mode == 'airglow-green' else (r, g, b)
     narrow, wide = ((.005, .069) if mode == 'nebula' else (.018, .14))
-    # Exclude unresolved, strongly colored flashes from BOTH filters. Masking
-    # just the core after smoothing leaves a bright colored ring around it.
-    chroma = target-np.maximum(a,b)
-    if off is not None:
-        chroma[off] = 0
-    spot = cv2.GaussianBlur(chroma, (0,0), .8)
-    spot -= cv2.GaussianBlur(chroma, (0,0), max(2., side*.0035))
-    cutoff = max(.095, 9*float(np.median(np.abs(spot[::3,::3]))))
-    seeds = (spot > cutoff) & (chroma > .06)
-    if seeds.any():
-        distance = cv2.distanceTransform((~seeds).astype('u1'), cv2.DIST_L2, 5)
-        reach = max(3., side*.005)
-        valid *= smooth((distance-reach)/reach)
-    del chroma, spot, seeds
+    _exclude_flashes(target-np.maximum(a,b), valid, side, off)
     def contrast(other):
         diff = (target-other)/np.maximum(target+other, .16)
         local = _smooth(diff, max(1.75, side*narrow), valid)
@@ -81,6 +69,127 @@ def _bands(base, mode, check, protect):
     # A very bright point or a black frame edge must not originate a halo.
     signal *= smooth((_smooth(valid, max(1.75, side*narrow), np.ones_like(valid))-.62)/.36)
     return {mode: .18*np.tanh(signal/.095)}, valid
+
+
+def _exclude_flashes(chroma, valid, side, off):
+    # Exclude unresolved, strongly colored flashes from BOTH filters. Masking
+    # just the core after smoothing leaves a bright colored ring around it.
+    if off is not None:
+        chroma[off] = 0
+    spot = cv2.GaussianBlur(chroma, (0,0), .8)
+    spot -= cv2.GaussianBlur(chroma, (0,0), max(2., side*.0035))
+    cutoff = max(.095, 9*float(np.median(np.abs(spot[::3,::3]))))
+    seeds = (spot > cutoff) & (chroma > .06)
+    if seeds.any():
+        distance = cv2.distanceTransform((~seeds).astype('u1'), cv2.DIST_L2, 5)
+        reach = max(3., side*.005)
+        valid *= smooth((distance-reach)/reach)
+
+
+def _reference_color(source, mode, report, valid, protection, check):
+    # Half size on a 24 MP frame, as in the original Orion and Polaris edits.
+    h, w = valid.shape
+    scale = min(1., 3072/max(h, w), max(.5, 640/min(h, w)))
+    size = max(1, round(w*scale)), max(1, round(h*scale))
+    side = min(size)
+    if 'targetToReference' in report:
+        source = _warp(source, np.asarray(report['targetToReference']), (h, w))
+    check()
+    low = cv2.resize(source, size, interpolation=cv2.INTER_AREA).astype('f4')/65535
+    r, g, b = cv2.split(low)
+    del low, source
+    green = mode == 'airglow-green'
+    target, other = (g, r) if green else (r, g)
+    valid = (cv2.resize(valid, size, interpolation=cv2.INTER_AREA) >= .999).astype('f4')
+    valid *= 1-smooth((np.maximum(np.maximum(r,g),b)-.8)/.16)
+    # Stretched TIFFs can have single-pixel chroma noise above the lamp
+    # threshold. Only coherent compact peaks should exclude a neighborhood.
+    flashes = cv2.GaussianBlur(target-np.maximum(other,b), (0,0), 1.35)
+    _exclude_flashes(flashes, valid, side, valid==0)
+    if mode == 'nebula':
+        # In Orion, blue continuum can mask a genuine local red-green excess.
+        color = r-g
+        narrow, wide, floor, cap = .003, .043, .006, .1
+    else:
+        # Measure broad green or red excess, without baking in the horizon of
+        # a specific photograph or transferring the reference's overall tint.
+        color = target-(other+b)*.5
+        narrow, wide, floor, cap = .014, .14, .35/255, 10/255
+    def estimate(weights):
+        local = _smooth(color, max(1.75, side*narrow), weights)
+        check()
+        excess = local-_smooth(local, max(10., side*wide), weights)
+        check()
+        delta = np.clip(excess-floor, 0, cap)
+        if mode != 'nebula':
+            delta *= smooth(delta/(3/255))
+        return delta*weights
+    field = estimate(valid)
+    if protection is not None and protection.max() == 1 and protection.min() < 1:
+        excluded = cv2.resize((protection==1).astype('f4'), size, interpolation=cv2.INTER_AREA)
+        valid[excluded>0] = 0
+        np.minimum(field, estimate(valid), out=field)
+    return cv2.resize(field, (w,h), interpolation=cv2.INTER_LINEAR)
+
+
+def reference_enhance(base, source, mode, strength, *, auto_align=False, protection=None,
+                      layers=None, canceled=lambda: False, progress=lambda x: None):
+    if mode in ('milkyway', 'siril'):
+        result, alignment = enhance(base, source, strength, auto_align=auto_align, protection=protection,
+                                    layers=layers, canceled=canceled, progress=progress)
+        return result, None, dict(alignment=alignment)
+    if mode not in LOCAL_MODES:
+        raise InvalidInput('请选择有效的云气增强内容。')
+    def check():
+        if canceled():
+            raise InterruptedError('云气增强已取消。')
+    check()
+    validate_base(base, strength)
+    protect = mask_data(protection, base.shape[:2])
+    progress(.1)
+    aligned, mask, stats = align_reference(base, source, auto_align, check)
+    check()
+    progress(.55)
+    valid, margin = reference_support(aligned, mask)
+    del aligned
+    field = _reference_color(source, mode, stats, valid, protect, check)
+    del valid
+    protect_cores(base, margin)
+    field *= margin
+    del margin
+    # Independent, full-strength Linear Light corrections. Preserve channel
+    # ratios at highlights by bounding the common amount before splitting.
+    tint = np.array({'nebula': (.53,.08,.15), 'airglow-green': (-.43,2.05,.11),
+                     'airglow-red': (2.05,0,0)}[mode], 'f4')
+    result = base.copy()
+    layer = np.empty((*base.shape[:2],3),'f4') if layers is not None else None
+    for y in range(0,len(base),128):
+        check()
+        rows = slice(y,y+128)
+        rgb = result[rows,:,:3]
+        amount = field[rows]
+        amount *= smooth((rgb.max(axis=2)-.02)/.08)
+        for k, gain in enumerate(tint):
+            if gain:
+                bound = (1-rgb[...,k])/gain if gain>0 else rgb[...,k]/-gain
+                np.minimum(amount, bound, out=amount)
+        delta = amount[...,None]*tint
+        # Bound color and the scope independently before feathering, so a
+        # half selection always receives at most half of each full result.
+        amount[:] = np.minimum(amount*(tint.max()/.025),1.)
+        if protect is not None:
+            delta *= 1-protect[rows,:,None]
+            amount *= 1-protect[rows]
+        if layer is not None:
+            layer[rows] = delta
+        rgb += strength*delta
+        progress(.8+.2*min(1, (y+128)/len(base)))
+    if layers is not None:
+        layers[mode] = layer
+    signal = dict(mode=mode, coverage=round(float(np.mean(field>.05)),6),
+                  protected=protect is not None, spectralIdentification=False, source='reference')
+    check()
+    return result, field, dict(alignment=stats, signal=signal)
 
 
 def local_enhance(base, mode, strength, *, protection=None, layers=None, canceled=lambda: False, progress=lambda x: None):

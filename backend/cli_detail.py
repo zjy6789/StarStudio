@@ -8,8 +8,8 @@ import tifffile
 
 from .cli_files import TIFF, InvalidInput, UsageError, check_destination, staging, star_input
 from .linear_preparation import fingerprint
-from .sky_detail import enhance, linear_light_bands
-from .sky_signal import local_enhance
+from .sky_detail import linear_light_bands
+from .sky_signal import local_enhance, reference_enhance
 from .stack_quality import file_sha256
 from .star_processing import encode16
 
@@ -38,9 +38,10 @@ def read_protection(path, shape):
 def run_detail(args, report, progress):
     if not 0 <= args.strength <= 1:
         raise UsageError('云气强度 --strength 需要在 0 到 1 之间。')
-    external = args.mode == 'siril'
-    if external != bool(args.source) or not external and args.aligned_only:
-        raise UsageError('仅 siril 模式需要 --source，可加 --aligned-only。直接增强请省略这两个参数。')
+    external = args.source is not None
+    luminance = args.mode in ('milkyway','siril')
+    if not external and (args.mode == 'siril' or args.aligned_only):
+        raise UsageError('旧 siril 模式和 --aligned-only 均需要 --source。')
     check_destination(args.output)
     paths = [args.input, args.source] if external else [args.input]
     if any(p.suffix.lower() not in TIFF or not p.is_file() for p in paths):
@@ -55,7 +56,10 @@ def run_detail(args, report, progress):
         if not icc:
             report['warnings'].append('底图无嵌入 ICC，输出保留无配置状态。')
         if external and (not other['icc'] or meta['icc'] != other['icc']):
-            report['warnings'].append('参考图无 ICC 或与底图配置不同，仅使用相对明暗细节。')
+            report['warnings'].append('参考图无 ICC 或与底图配置不同，'+
+                                      ('仅使用相对明暗细节。' if luminance else '仅参考局部色差，请检查作用范围。'))
+        if external and min(*base.shape[:2], *reference.shape[:2]) < 192:
+            raise InvalidInput('图像太小，无法可靠配准。短边至少需要 192 像素。')
         if args.aligned_only and base.shape != reference.shape:
             raise InvalidInput('无星图尺寸不符。请对齐或启用自动配准。')
         protection = None
@@ -65,10 +69,10 @@ def run_detail(args, report, progress):
                       plannedOutputs=['enhanced.tif', 'report.json'])
         layers = {} if args.layers else None
         if args.layers:
-            roles = ['structure','texture'] if args.mode in ('siril','milkyway') else [args.mode]
+            roles = ['structure','texture'] if luminance else [args.mode]
             report['layers'] = dict(blend='linearLight', opacity=args.strength, bottomToTop=roles)
             report['plannedOutputs'].extend(role+'.tif' for role in roles)
-        if not external:
+        if not external or not luminance:
             if min(base.shape[:2]) < 128:
                 raise InvalidInput('直接增强需要短边至少 128 像素。')
             report['plannedOutputs'].append('weights.tif')
@@ -85,9 +89,10 @@ def run_detail(args, report, progress):
             progress(int(90*f), 100)
         options = dict(progress=update, layers=layers, protection=protection)
         if external:
-            result, stats = enhance(data, reference, args.strength, auto_align=not args.aligned_only, **options)
-            stats['sourceICC'] = (other['icc'] or {}).get('name')
-            report['alignment'] = stats
+            result, weights, details = reference_enhance(data, reference, args.mode, args.strength,
+                                                         auto_align=not args.aligned_only, **options)
+            details['alignment']['sourceICC'] = (other['icc'] or {}).get('name')
+            report.update(details)
         else:
             result, weights, report['signal'] = local_enhance(data, args.mode, args.strength, **options)
         report['timings']['computeMs'] = round((perf_counter()-start)*1000, 3)
@@ -108,7 +113,7 @@ def run_detail(args, report, progress):
             del result
             for role, field in (layers or {}).items():
                 save(role+'.tif', linear_light_bands(data, role, field))
-            if not external:
+            if weights is not None:
                 path = folder/'weights.tif'
                 tifffile.imwrite(path, encode16(weights), photometric='minisblack', metadata=None)
                 report['hashes'][path.name] = file_sha256(path)
