@@ -110,7 +110,7 @@ def test_layer_save_failure_preserves_other_files_and_removes_own_partial_output
     preserved = tmp_path/'keep.txt'
     preserved.write_bytes(b'keep')
     cancelled = False
-    write, rename = stack_layers.write_result, Path.rename
+    write, rename = stack_layers.write_result, stack_layers.rename_new
     def writing(path, *args, **kwargs):
         nonlocal cancelled
         if Path(path).name == targets['reference'].name:
@@ -143,7 +143,7 @@ def test_layer_save_failure_preserves_other_files_and_removes_own_partial_output
         if cancelled:
             raise ValueError('已取消')
     monkeypatch.setattr(stack_layers, 'write_result', writing)
-    monkeypatch.setattr(Path, 'rename', renaming)
+    monkeypatch.setattr(stack_layers, 'rename_new', renaming)
     with pytest.raises((ValueError, OSError)) as error:
         stack_layers.save_layers(targets, image, image, {'space': 'prophoto'}, 'dng',
                                  {'calibration': None, 'reference': 'middle.raw'}, time.monotonic(), check)

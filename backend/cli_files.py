@@ -7,6 +7,8 @@ import re
 import secrets
 import shutil
 
+from .paths import rename_new
+
 TIFF = {'.tiff', '.tif'}
 LOCAL_MODES = ('milkyway', 'nebula', 'airglow-green', 'airglow-red')
 
@@ -142,7 +144,7 @@ def check_destination(path):
 
 @contextmanager
 def staging(out):
-    """Only publish a complete new directory. Windows rename refuses a competing writer."""
+    """Only publish a complete new directory. Refuse a competing writer."""
     check_destination(out)
     # Windows tempfile.mkdtemp retries PermissionError as a name collision
     # even if every candidate is denied. Request one private directory.
@@ -152,7 +154,7 @@ def staging(out):
     try:
         yield path
         check_destination(out)
-        path.rename(out)
+        rename_new(path, out)
     except BaseException:
         if path.is_dir() and path.resolve() == path and path.parent == parent:
             shutil.rmtree(path)

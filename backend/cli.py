@@ -57,7 +57,7 @@ def parser():
         if cmd in ('inspect', 'process', 'compare', 'benchmark', 'enhance', 'separate'):
             p.add_argument('input', type=Path, help='输入照片或星点文件，inspect 也可用目录')
         if cmd == 'separate':
-            p.add_argument('--engine', type=Path, required=True, help='自己的 StarNet CLI 程序，starnet2.exe 或 starnet++.exe')
+            p.add_argument('--engine', type=Path, required=True, help='StarNet CLI 程序，Windows 用 starnet2.exe 或 starnet++.exe，macOS 用 starnet2')
             p.add_argument('--stride', type=int, choices=(64,128,256,384), default=256, help='默认 256，384 仅限新版')
             p.add_argument('--encoding', choices=['black','gray'], default='black', help='默认黑底滤色。gray 保留模型背景，用灰底线性光修正')
             p.add_argument('--license-sha256', help='新版需由用户先阅读并接受对应许可，再指定该版许可文件的 SHA-256')

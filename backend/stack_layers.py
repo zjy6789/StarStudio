@@ -6,6 +6,7 @@ import tempfile
 import time
 
 from .linear_preparation import fingerprint
+from .paths import rename_new
 from .stack_io import write_result
 from .stack_quality import file_sha256
 
@@ -35,7 +36,7 @@ def publish_stack_files(staged, check):
                 raise ValueError(f'输出文件已存在：{path}；本次未覆盖。')
             # Record our file before exposing its name to other applications.
             revision = fingerprint(source)
-            source.rename(path)
+            rename_new(source, path)
             committed.append((path, revision))
         check()
     except BaseException:

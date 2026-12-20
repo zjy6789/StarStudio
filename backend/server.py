@@ -1021,8 +1021,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--idle-seconds", type=float, default=90)
+    parser.add_argument("--config", type=Path, default=ROOT / "plugin/bridge.json")
     args = parser.parse_args()
-    config = json.loads((ROOT / "plugin/bridge.json").read_text(encoding="utf-8"))
+    config = json.loads(args.config.read_text(encoding="utf-8"))
     folder = ROOT / "artifacts/jobs" / time.strftime("%Y%m%d-%H%M%S")
     server = LoopbackServer(("127.0.0.1", args.port), Handler)
     # server_close must wait for any last image read/upload before unmapping.

@@ -1,9 +1,10 @@
-"""Read-only checks for the two supported Windows StarNet CLI layouts."""
+"""Read-only checks for portable and installed StarNet CLI layouts."""
 import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
+import sys
 
 from .paths import ROOT
 
@@ -16,7 +17,9 @@ def starnet_info(executable):
     exe = Path(executable).resolve()
     if not present(exe):
         raise ValueError(f'找不到 StarNet: {exe}（程序不存在或为空，请完整解压）')
-    if exe.stem.lower() not in ('starnet2', 'starnet++'):
+    if exe.name in ('starnet2', 'starnet++') and sys.platform == 'darwin' and not os.access(exe, os.X_OK):
+        raise ValueError('StarNet 没有执行权限，请检查官方安装包。')
+    if exe.name.lower() not in ('starnet2', 'starnet++', 'starnet2.exe', 'starnet++.exe'):
         raise ValueError('请选择官方 starnet2.exe 或旧版 starnet++.exe，保留原始文件名。')
     modern = exe.stem.lower() == 'starnet2'
     name = 'StarNet2_weights.onnx' if modern else 'starnet2_weights.pb'
@@ -24,6 +27,8 @@ def starnet_info(executable):
     licenses = [exe.parent/'LICENSE.txt']
     if modern and exe.parent.name.lower() == 'bin':
         models.append(exe.parent.parent/'lib/starnet2'/name)
+        if exe.name == 'starnet2':
+            licenses.append(exe.parent.parent/'share/doc/starnet2/LICENSE.txt')
         licenses.append(exe.parent.parent/'LICENSE.txt')
     model = next((p for p in models if present(p)), None)
     license_file = next((p for p in licenses if present(p)), None) if modern else None
@@ -41,6 +46,11 @@ def starnet_info(executable):
 
 
 def known_locations():
+    if sys.platform == 'darwin':
+        entries = [Path('/usr/local/bin/starnet2'), Path('/opt/homebrew/bin/starnet2'),
+                   ROOT/'engines/starnet/starnet2']
+        found = shutil.which('starnet2')
+        return entries + ([Path(found)] if found else [])
     modern = [ROOT/'engines/starnet/starnet2.exe', ROOT/'engines/StarNet2/starnet2.exe',
               Path(os.environ.get('ProgramFiles', 'C:/Program Files'))/'StarNet2/bin/starnet2.exe']
     legacy = [ROOT/'engines/starnet/starnet++.exe', Path('D:/StarNetv2CLI_Win/starnet++.exe'),

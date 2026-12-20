@@ -23,12 +23,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check architecture and install dependencies
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build and prepare a clean source ZIP
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
-          python -m venv .venv
-          .venv/bin/python -m pip install --only-binary=:all: -r requirements.txt
-          .venv/bin/python -m pip check
+          python tools/package_mac.py
+          test_folder="$RUNNER_TEMP/星空 Demo's"
+          mkdir -p "$test_folder"
+          unzip -q dist/StarStudio-*-macOS-source-*.zip -d "$test_folder"
+          package=$(find "$test_folder" -mindepth 1 -maxdepth 1 -type d)
+          echo "PACKAGE=$package" >> "$GITHUB_ENV"
+          cd "$package"
+          /bin/sh setup-macos.sh
+      - name: Check released CLI, native app startup and private CCX
+        run: '"$PACKAGE/.venv/bin/python" tools/check_mac_package.py "$PACKAGE"'
+      - name: Reuse the tested package environment
+        run: |
+          ln -s "$PACKAGE/.venv" .venv
       - name: Check native extensions and CLI
         run: |
           .venv/bin/python -c 'import rawpy, cv2, sep, astropy, numpy, scipy, skimage, tifffile, pywt, astroalign, ccdproc'
@@ -36,4 +49,4 @@ jobs:
           .venv/bin/python tools/starstudio.py info --json
       - name: Test image processing and bridge with synthetic fixtures
         run: |
-          .venv/bin/python -m pytest -q --tb=short tests/test_cli*.py tests/test_workflow.py tests/test_server.py tests/test_sky_signal.py tests/test_star_natural.py tests/test_starnet_install.py tests/test_ground.py
+          .venv/bin/python -m pytest -q --tb=short tests/test_cli*.py tests/test_workflow.py tests/test_server.py tests/test_sky_signal.py tests/test_star_natural.py tests/test_starnet_install.py tests/test_ground.py tests/test_macos.py tests/test_stack_layers.py tests/test_starnet.py

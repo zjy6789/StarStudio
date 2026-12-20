@@ -1,5 +1,4 @@
 from hashlib import sha256
-from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import subprocess
@@ -15,7 +14,7 @@ import tifffile
 
 from backend.cli import main
 from backend.cli_files import star_input
-from backend.server import Handler, Store
+from backend.server import Handler, LoopbackServer, Store
 from backend.star_processing import process_stars
 
 
@@ -445,7 +444,7 @@ def test_http_formal_job_matches_cli_at_ps16_precision(capsys, tmp_path, source,
     result = cli(capsys, *compare(source, out), '--strengths', .39, '--radius', 1.6, *extra)
     input_pixels = tifffile.imread(source).astype(np.float32)/65535
     h, w, _ = input_pixels.shape
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = LoopbackServer(('127.0.0.1', 0), Handler)
     server.store, server.token = Store(tmp_path/'separate-runtime'), 'test-only'
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

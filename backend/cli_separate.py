@@ -18,8 +18,8 @@ def run_separate(args, report, progress):
     check_destination(args.output)
     if args.input.suffix.lower() not in TIFF or not args.input.is_file():
         raise InvalidInput('请指定已显影的 16 位 RGB TIFF。')
-    if args.engine.name.lower() not in ('starnet2.exe', 'starnet++.exe') or not args.engine.is_file():
-        raise InvalidInput('请指定完整解压的 starnet2.exe 或 starnet++.exe。')
+    if args.engine.name.lower() not in ('starnet2.exe', 'starnet++.exe', 'starnet2', 'starnet++') or not args.engine.is_file():
+        raise InvalidInput('请指定完整安装的 StarNet CLI，Windows 选择 starnet2.exe 或 starnet++.exe，macOS 选择 starnet2。')
     info = starnet_info(args.engine)
     if not info['installation']['ready']:
         raise InvalidInput('StarNet 缺少文件：'+'、'.join(info['installation']['missing']))
