@@ -281,6 +281,49 @@ def protect_cores(base, margin):
     margin *= 1-smooth((mono-.02)/.09)
 
 
+def terrain_distance(luma):
+    """Distance above a sustained dark skyline, in frame heights. No skyline is OK."""
+    h, w = luma.shape
+    step = max(2, round(h*.018))
+    blurred = cv2.GaussianBlur(luma, (0,0), max(1., step*.37))
+    above = blurred[:-2*step]
+    drop = above-blurred[2*step:] > np.maximum(.085, above*.24)
+    drop[:h//3] = False
+    # A single star or thin dark lane should not hide everything below it.
+    horizontal = np.ones((2, max(3,round(w*.012))), 'u1')
+    edge = cv2.morphologyEx(drop.astype('u1'), cv2.MORPH_OPEN, horizontal)
+    found = edge.any(axis=0)
+    if found.mean() < .075:
+        return None
+    top = edge.argmax(axis=0)
+    below = top+2*step
+    columns = np.arange(w)
+    tail = np.cumsum(blurred[::-1],axis=0)[::-1]
+    found &= tail[below,columns]/(h-below) < .85*blurred[top,columns]
+    if found.mean() < .075:
+        return None
+    sky = np.arange(h)[:,None] < np.where(found,top+step,h)
+    return cv2.distanceTransform(sky.astype('u1'),cv2.DIST_L2,5)/h
+
+
+def _fade_horizon(base, margin):
+    h, w = margin.shape
+    scale = min(1., 1280/max(h,w))
+    small = cv2.resize(base,(max(1,round(w*scale)),max(1,round(h*scale))),interpolation=cv2.INTER_AREA)
+    luma = cv2.cvtColor(small,cv2.COLOR_RGB2GRAY)
+    distance = terrain_distance(luma)
+    if distance is None:
+        return
+    # Valleys can contain only sky and a broad light dome. Fade that rise
+    # without inferring a horizon from a bright Milky Way in a sky-only frame.
+    n = len(luma)
+    broad = _smooth(luma, n*.028, np.ones_like(luma))
+    rise = broad-np.median(broad[int(n*.35):int(n*.50)])
+    low = smooth((np.arange(n,dtype='f4')[:,None]/n-.665)/.12)
+    weight = smooth((distance-.012)/.085)*(1-low*smooth((rise-.07)/.06))
+    margin *= cv2.resize(weight,(w,h),interpolation=cv2.INTER_LINEAR)
+
+
 def _transfer(base, signal, mask, strength, check, layers, protection):
     # Use neither the stretched image's DC component nor its chroma.
     h, w = signal.shape
@@ -301,6 +344,7 @@ def _transfer(base, signal, mask, strength, check, layers, protection):
     middle, fine = fields['structure'], fields['texture']
     # Keep local bright cores on the target out of both frequency bands.
     protect_cores(base, margin)
+    _fade_horizon(base, margin)
     result = base.copy()
     for y in range(0, h, 128):
         check()

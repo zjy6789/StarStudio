@@ -177,6 +177,24 @@ def test_detail_respects_base_color_levels_strength_and_hidden_source():
     np.testing.assert_array_equal(signal[50:], external[50:])
 
 
+def test_reference_detail_rolls_off_over_a_bright_horizon_but_not_an_open_star_field():
+    from backend.sky_detail import _transfer
+    y, x = np.indices((548,830), dtype='f4')
+    signal = .32+.04*np.cos(x/14)+.023*np.sin(x/3)+.015*np.sin(y/5)
+    sky = np.full((*y.shape,3),.33,'f4')
+    sky += (.37*np.clip((y-320)/200,0,1))[...,None]
+    terrain = sky.copy()
+    terrain[(x>600) & (y>450-.2*(x-600))] = .11
+    planes = [{}, {}]
+    for base, bands in zip([sky, terrain], planes):
+        _transfer(base,signal,np.ones((4,6),'f4'),.4,lambda:None,bands,None)
+    for name, original in planes[0].items():
+        assert original[470:,:500].std() > .003
+        assert not np.any(planes[1][name][470:, :500])
+        assert not np.any(planes[1][name][490:, 700:])
+        np.testing.assert_array_equal(planes[1][name][:280],original[:280])
+
+
 def test_separate_bands_reconstruct_the_same_image_and_ignore_unverified_area():
     base, ref = field(shape=(640, 960))
     ref[:210, :240] = field(17, shape=(210, 240))[1]
