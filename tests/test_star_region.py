@@ -120,10 +120,15 @@ def test_region_matches_full_frame_including_transparent_edges_and_seams(tmp_pat
         roi = process_region(image, box, settings, tmp_path, encoding=encoding)
         expected = exact[y:b, x:r]
         assert roi.dtype == np.float32 and roi.flags.owndata
-        if radius >= 12:
+        # Cropped and full-width RGB rows can take different vectorized kernels.
+        # This bound is below 0.066 of a 16-bit code, including at tile seams.
+        if channels >= 3 or radius >= 12:
             np.testing.assert_allclose(roi, expected, rtol=0, atol=1e-6)
         else:
             np.testing.assert_array_equal(roi, expected)
+        if channels in (2, 4):
+            np.testing.assert_array_equal(roi[..., -1], image[y:b, x:r, -1])
+            np.testing.assert_array_equal(roi[expected[..., -1] == 0], expected[expected[..., -1] == 0])
     np.testing.assert_array_equal(image, original)
 
 

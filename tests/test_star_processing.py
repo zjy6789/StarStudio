@@ -157,7 +157,9 @@ def test_corrected_stars_keep_negative_signal_and_alpha_during_processing(tmp_pa
         expected[..., :3] = (expected[..., :3]+1)/2
     expected[0] = image[0]
     result, _ = process_stars(image, settings, tmp_path, encoding=encoding)
-    np.testing.assert_array_equal(result, expected)
+    # SIMD rounding of processed RGB can differ by one float32 epsilon.
+    np.testing.assert_allclose(result[..., :3], expected[..., :3], rtol=0, atol=np.finfo(np.float32).eps)
+    np.testing.assert_array_equal(result[0], image[0])
     np.testing.assert_array_equal(result[..., 3], image[..., 3])
 
 
