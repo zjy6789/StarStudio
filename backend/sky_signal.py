@@ -86,7 +86,32 @@ def _exclude_flashes(chroma, valid, side, off):
         valid *= smooth((distance-reach)/reach)
 
 
-def _reference_color(source, mode, report, valid, protection, check):
+def _registered_rgb(source, aligned, matrix):
+    """Use linear samples only for false clipping inside a valid source patch."""
+    rgb = _warp(source, matrix, aligned.shape)
+    clipped = (aligned <= .003) | (aligned >= .98)
+    if not clipped.any():
+        return rgb
+    # Cubic interpolation can overshoot the measured range. Check the
+    # original luminance around the whole kernel before relaxing protection.
+    mono = cv2.cvtColor(source, cv2.COLOR_RGB2GRAY)
+    safe = cv2.erode(((mono > .003*65535) & (mono < .98*65535)).astype('u1'),
+                     np.ones((13,13),'u1'), borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    checked = cv2.warpPerspective(safe, matrix, aligned.shape[::-1],
+                                  flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP)
+    y, x = np.nonzero(clipped & checked)
+    del mono, safe, checked, clipped
+    for i in range(0, len(x), 16384):
+        at = y[i:i+16384], x[i:i+16384]
+        points = np.column_stack(at[::-1]).astype('f4')[None]
+        coords = cv2.perspectiveTransform(points, matrix)
+        samples = cv2.remap(source, coords, None, cv2.INTER_LINEAR)
+        rgb[at] = samples[0]
+        aligned[at] = cv2.cvtColor(samples, cv2.COLOR_RGB2GRAY)[0]/65535
+    return rgb
+
+
+def _reference_color(source, mode, report, valid, protection, check, *, original_shape=None):
     # Half size on a 24 MP frame, as in the original Orion and Polaris edits.
     h, w = valid.shape
     scale = min(1., 3072/max(h, w), max(.5, 640/min(h, w)))
@@ -98,7 +123,7 @@ def _reference_color(source, mode, report, valid, protection, check):
         # A stretched TIFF can contain a colored stacking rim. Fade only
         # where its actual footprint ends inside the target, not at every
         # dark pixel, user selection or edge of an already aligned crop.
-        footprint = cv2.warpPerspective(np.ones(source.shape[:2],'u1'),
+        footprint = cv2.warpPerspective(np.ones(original_shape or source.shape[:2],'u1'),
             matrix @ np.diag([w/size[0], h/size[1], 1.]), size,
             flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP)
         if not footprint.all():
@@ -106,7 +131,6 @@ def _reference_color(source, mode, report, valid, protection, check):
             edge = smooth((distance/side-.01)/.05)
             del distance
         del footprint
-        source = _warp(source, matrix, (h, w))
     check()
     low = cv2.resize(source, size, interpolation=cv2.INTER_AREA).astype('f4')/65535
     r, g, b = cv2.split(low)
@@ -165,10 +189,14 @@ def reference_enhance(base, source, mode, strength, *, auto_align=False, protect
     aligned, mask, stats = align_reference(base, source, auto_align, check)
     check()
     progress(.55)
+    shape = source.shape[:2]
+    if 'targetToReference' in stats:
+        source = _registered_rgb(source, aligned, np.asarray(stats['targetToReference']))
+        check()
     valid, margin = reference_support(aligned, mask)
     del aligned
-    field = _reference_color(source, mode, stats, valid, protect, check)
-    del valid
+    field = _reference_color(source, mode, stats, valid, protect, check, original_shape=shape)
+    del valid, source
     protect_cores(base, margin)
     field *= margin
     del margin

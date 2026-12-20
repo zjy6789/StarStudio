@@ -113,6 +113,31 @@ def test_registered_clipping_fades_inward_without_cutting_a_square_hole():
     assert opacity[240,260] == 1
 
 
+def test_color_registration_distinguishes_cubic_overshoot_from_real_clipping():
+    # On a half-pixel shift a valid 2x2 dark patch can go negative, or a
+    # bright one above white. A real clipped neighborhood stays excluded.
+    from backend.sky_detail import _warp
+    from backend.sky_signal import _registered_rgb
+    matrix = np.array([[1.,0.,.5],[0.,1.,.5],[0.,0.,1.]])
+    ref = np.full((192,320,3), 20000, 'u2')
+    samples = [(40,2250), (110,61000), (180,0), (250,65535)]
+    for x,value in samples:
+        ref[80:82,x:x+2] = value
+    mono = cv2.cvtColor(ref.astype('f4')/65535,cv2.COLOR_RGB2GRAY)
+    aligned = _warp(mono,matrix,mono.shape)
+    assert aligned[80,40]<0 and aligned[80,110]>1
+    rgb = _registered_rgb(ref,aligned,matrix)
+    valid,opacity = reference_support(aligned,np.ones((2,3),'f4'))
+    for x,value in samples:
+        if value in (0,65535):
+            assert valid[80,x]==opacity[80,x]==0
+        else:
+            assert aligned[80,x] == pytest.approx(value/65535,abs=.00002)
+            assert np.all(rgb[80,x]==value)
+            assert opacity[80,x]==1
+    assert rgb[60,45,1] == 20000
+
+
 def test_reference_color_rolls_off_at_mapped_source_border_only():
     # Position the top of the reference 80 px inside the target. A narrow
     # chromatic edge in the stretched TIFF must not become a bright stripe.
@@ -123,7 +148,7 @@ def test_reference_color_rolls_off_at_mapped_source_border_only():
     direct = _reference_color(ref,'nebula',{},valid,None,lambda:None)
     report = {'targetToReference': [[1.,0.,0.],[0.,1.,-80.],[0.,0.,1.]]}
     valid[:80] = 0
-    shifted = _reference_color(ref,'nebula',report,valid,None,lambda:None)
+    shifted = _reference_color(np.roll(ref,80,axis=0),'nebula',report,valid,None,lambda:None)
     assert direct[14,450] > .01
     assert shifted[94,450] < .1*direct[14,450]
     assert shifted[414,450] == pytest.approx(direct[334,450],abs=.0001)
